@@ -19,7 +19,7 @@ import { forgetNetwork, loadNetwork, networkKey, saveNetwork, sceneHash, usableN
 import { cameraKey } from '../realtime/chain-math.ts';
 import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import type { PtLookAtCamera } from '@pmndrs/pathtracer';
-import { uploadImage } from '../runner/page-client.ts';
+import { getArgs, numberArg, reportError, reportResult, uploadImage } from '../runner/page-client.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { cornell } from '../scenes/tier0/index.ts';
 import { phase10Settings } from '../nrc/phase10.ts';
@@ -439,8 +439,10 @@ function svgfOptions(): Record<string, unknown> {
   if (value('reflectionReprojection') !== 'surface') spec.reflectionReprojection = value('reflectionReprojection');
   if (checked('reflectionHitTest')) spec.reflectionHitTest = true;
   if (Object.keys(spec).length) o.specular = spec;
-  return o;
+  return { ...o, ...extraSvgf };
 }
+/** Extra SVGF options from the page argument `svgf=<json>` (headless runs, issue #51): merged over the controls. */
+let extraSvgf: Record<string, unknown> = {};
 
 function applyDenoiser(): void {
   const l = live;
@@ -1319,9 +1321,11 @@ pick('denoiserSel', args.get('denoiser'));
 pick('layout', args.get('layout'));
 pick('arm', args.get('arm'));
 pick('motion', args.get('motion'));
+pick('antiLag', args.get('antiLag'));   // 'gradient' also makes the session retrace gradient samples (applyFrameSettings)
 const defaultViews = (args.get('views') ?? 'final,history,denoised,raw').split(',');
 for (const k of [0, 1, 2, 3]) pick(`view${k}`, defaultViews[k] ?? null);
 pick('flickerSrc', args.get('flickerSrc') ?? 'final');
+if (args.get('svgf')) extraSvgf = JSON.parse(args.get('svgf') as string) as Record<string, unknown>;
 syncLayout();
 syncRange();
 fillPins();
@@ -1612,11 +1616,11 @@ let edgeRef: { key: string; mean: Float32Array; width: number; height: number; c
  * filter's bias), and the still flicker (mean |dL| / mean L per frame) of the denoised and final stages. Many readbacks: a measurement,
  * not a frame loop.
  */
-async function edgeQuality(o: { frames?: number; refFrames?: number; refSpp?: number } = {}): Promise<Record<string, number> | string> {
+async function edgeQuality(o: { frames?: number; refFrames?: number; refSpp?: number; flipOnly?: boolean } = {}): Promise<Record<string, number> | string> {
   const l = live;
   if (!l) return 'no session';
   const a0 = l.session.arms[arm()];
-  const key = `${cameraKey(frameCamera())}|${l.jitter}|${arm()}|${a0.tex.raw.width}|${value('textureLod')}`;
+  const key = `${cameraKey(frameCamera())}|${l.jitter}|${arm()}|${a0.tex.raw.width}|${value('textureLod')}|${o.flipOnly ? 'flip' : 'hist'}`;
   if (edgeRef?.key !== key) {
     const e = await edgeHistory({ frames: 24 });
     if (typeof e === 'string') return e;
@@ -1624,7 +1628,9 @@ async function edgeQuality(o: { frames?: number; refFrames?: number; refSpp?: nu
     const acc = a0.denoiserDebug('accum');
     const hist = acc ? await dumpTexture(l.session.device, acc) : null;
     const cls = new Uint8Array(flips.length);
-    for (let i = 0; i < flips.length; i++) cls[i] = (flips[i] as number) > 0 ? (hist && (hist[4 * i + 3] as number) < 63.5 ? 2 : 1) : 0;
+    // flipOnly (issue #51, option A/B): class 2 = every pixel whose guides flipped, so the classes do not depend on the
+    // SVGF options under test (the history length does); class 1 stays empty.
+    for (let i = 0; i < flips.length; i++) cls[i] = (flips[i] as number) > 0 ? (o.flipOnly || (hist && (hist[4 * i + 3] as number) < 63.5) ? 2 : 1) : 0;
     const spp = $<HTMLInputElement>('spp').value;
     $<HTMLInputElement>('spp').value = String(o.refSpp ?? 16);
     const r = await stageMean(l, (a) => a.tex.raw, o.refFrames ?? 128);
@@ -1660,8 +1666,10 @@ async function edgeQuality(o: { frames?: number; refFrames?: number; refSpp?: nu
   }
   const r4 = (v: number) => Number(v.toPrecision(4));
   const out: Record<string, number> = {};
-  names.forEach((k, c) => {
-    const s = acc[c]!;
+  const all = acc.reduce((t, s) => ({ n: t.n + s.n, ch: t.ch + s.ch, l: t.l + s.l, bias: t.bias + s.bias, refL: t.refL + s.refL, abs: t.abs + s.abs, fch: t.fch + s.fch, fl: t.fl + s.fl }));
+  [...names, 'all'].forEach((k, c) => {
+    const s = k === 'all' ? all : acc[c]!;
+    if (!s.n) return;
     out[`${k}_share`] = r4(s.n / Math.max(1, hitN));
     out[`${k}_absErr`] = r4(s.abs / s.refL);
     out[`${k}_bias`] = r4(s.bias / s.refL);
@@ -1670,4 +1678,204 @@ async function edgeQuality(o: { frames?: number; refFrames?: number; refSpp?: nu
   });
   return out;
 }
-(window as unknown as { __chainDebug: unknown }).__chainDebug = { step, measureFlicker, measureLag, sharpness, readProbe, passStats, edgeHistory, guideChange, edgeQuality, setProbe: (u: number, v: number) => { probe = [u, v]; }, pause: (p: boolean) => { if (p !== paused) togglePause(); }, get live() { return live; }, fly, cameraKey: () => cameraKey(frameCamera()) };
+/**
+ * À-trous edge weights on flipped pixels (issue #51 q3). Over `frames` frames at a still camera, for every hit pixel whose guides
+ * changed surface since the last frame (normal cosine < `cos`, depth off by > `dz`, or hit / miss changed), the GEOMETRIC part of the
+ * diffuse à-trous weight of its 8 taps at each stride 1, 2, 4, 8, 16, recomputed on the CPU from this frame's guides with the
+ * Denoiser's formulas (depth weight on 1 / z against the one-sided depth slope, sigma 1; normal weight cos^p with the young-pixel
+ * exponent ramp 16 -> 128 over 4 frames of history). Taps are split into "same surface" (the same cosine / depth test as the history)
+ * and "other surface". The luminance weight is left out (it can only lower these weights), and each stride is scored on its own
+ * (the real filter cascades). Readbacks: a measurement only.
+ */
+async function atrousProbe(o: { frames?: number; cos?: number; dz?: number } = {}): Promise<Record<string, number> | string> {
+  const l = live;
+  if (!l) return 'no session';
+  const frames = o.frames ?? 8;
+  const cosT = o.cos ?? 0.95;
+  const dzT = o.dz ?? 0.02;
+  const a = l.session.arms[arm()];
+  const dev = l.session.device;
+  const w = a.tex.normal.width, h = a.tex.normal.height, n = w * h;
+  const strides = [1, 2, 4, 8, 16];
+  const dirs = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]] as const;
+  const st = { flip: 0, young: 0, stable: 0, stableSame1: 0, histC: 0, histNb: 0, histNbW: 0, iso1: 0, iso12: 0, isoAll: 0, leak1: 0, otherOnly1: 0, isoAllYoung: 0, lowHistNb: 0 };
+  const same = strides.map(() => 0), other = strides.map(() => 0);
+  // anti-lag lambda (1/3 resolution) on flipped pixels, on stable pixels within 4 px of one ("band") and on the rest
+  const lam = { flip: [0, 0, 0], band: [0, 0, 0], far: [0, 0, 0] } as Record<string, number[]>;
+  const fmask = new Uint8Array(n);
+  let pn: Float32Array | null = null, pz: Float32Array | null = null;
+  for (let f = 0; f <= frames; f++) {
+    await step(1);
+    await idle();
+    building = true;
+    let cn: Float32Array, cz: Float32Array, hist: Float32Array | null, lamT: Float32Array | null = null;
+    const gTex = a.denoiserDebug('gradient');
+    try {
+      if (gTex) lamT = await dumpTexture(dev, gTex);
+      cn = await dumpTexture(dev, a.tex.normal);
+      cz = await dumpTexture(dev, a.tex.viewZ);
+      const acc = a.denoiserDebug('accum');
+      hist = acc ? await dumpTexture(dev, acc) : null;
+    } finally {
+      building = false;
+    }
+    if (!hist) return 'no SVGF history (denoiser not SVGF?)';
+    const Z = (i: number) => {
+      const z = -(cz[4 * i] as number);
+      const ok = z > 0 && Math.hypot(cn[4 * i] as number, cn[4 * i + 1] as number, cn[4 * i + 2] as number) > 0.1;
+      return ok ? z : 0;
+    };
+    const N = (i: number) => {
+      const x = cn[4 * i] as number, y = cn[4 * i + 1] as number, z = cn[4 * i + 2] as number;
+      const L = Math.hypot(x, y, z) || 1;
+      return [x / L, y / L, z / L] as const;
+    };
+    fmask.fill(0);
+    if (pn && pz) {
+      const slope = (zc: number, zm: number, zp: number) => {
+        const dm = zm > 0 ? zc - zm : 1e30, dp = zp > 0 ? zp - zc : 1e30;
+        const s = Math.abs(dm) < Math.abs(dp) ? dm : dp;
+        return Math.abs(s) >= 1e29 ? 0 : s;
+      };
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const z = Z(i);
+        if (!(z > 0)) continue;
+        const z0 = -(pz[4 * i] as number);
+        const l0 = Math.hypot(pn[4 * i] as number, pn[4 * i + 1] as number, pn[4 * i + 2] as number);
+        const nc = N(i);
+        let flipped = !(z0 > 0 && l0 > 0.1);
+        if (!flipped) flipped = (nc[0] * (pn[4 * i] as number) + nc[1] * (pn[4 * i + 1] as number) + nc[2] * (pn[4 * i + 2] as number)) / l0 < cosT || Math.abs(z - z0) > dzT * Math.max(z, z0);
+        const hc = hist[4 * i + 3] as number;
+        const t = Math.min(1, Math.max(0, (hc - 1) / 3));
+        const power = 2 ** ((1 - t) * Math.log2(16) + t * Math.log2(128));
+        const gx = slope(z, x > 0 ? Z(i - 1) : 0, x + 1 < w ? Z(i + 1) : 0), gy = slope(z, y > 0 ? Z(i - w) : 0, y + 1 < h ? Z(i + w) : 0);
+        const q = 1 / z;
+        const ws = strides.map(() => 0), wo = strides.map(() => 0);
+        let hn = 0, hw = 0;
+        strides.forEach((s, k) => {
+          for (const [dx, dy] of dirs) {
+            const xx = x + dx * s, yy = y + dy * s;
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+            const j = yy * w + xx;
+            const zq = Z(j);
+            if (!(zq > 0)) continue;
+            const sd = Math.abs(-gx * q * q * dx * s - gy * q * q * dy * s) + 1e-3 * q;
+            const wz = Math.exp(-Math.abs(1 / zq - q) / sd);
+            const nq = N(j);
+            const c = nc[0] * nq[0] + nc[1] * nq[1] + nc[2] * nq[2];
+            const wgt = wz * Math.max(0, c) ** power;
+            if (c >= cosT && Math.abs(zq - z) <= dzT * Math.max(z, zq)) {
+              ws[k]! += wgt;
+              if (k === 0) { hn += wgt * (hist[4 * j + 3] as number); hw += wgt; }
+            } else wo[k]! += wgt;
+          }
+        });
+        if (flipped) fmask[i] = 1;
+        if (!flipped) {
+          st.stable++;
+          st.stableSame1 += ws[0]!;
+          continue;
+        }
+        st.flip++;
+        if (hc <= 8) st.young++;
+        st.histC += hc;
+        if (hw > 0) { st.histNb += hn; st.histNbW += hw; if (hn / hw <= 8) st.lowHistNb++; }
+        strides.forEach((_, k) => { same[k]! += ws[k]!; other[k]! += wo[k]!; });
+        const iso = (k: number) => ws[k]! < 0.25;
+        if (iso(0)) st.iso1++;
+        if (iso(0) && iso(1)) st.iso12++;
+        const isoAll = ws.reduce((s2, v) => s2 + v, 0) < 0.25;
+        if (isoAll) { st.isoAll++; if (hc <= 8) st.isoAllYoung++; }
+        st.leak1 += wo[0]! / (1 + ws[0]! + wo[0]!);
+        if (ws[0]! < 0.25 && wo[0]! >= 0.25) st.otherOnly1++;
+      }
+      if (lamT && gTex) {
+        const gw = gTex.width;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (!(Z(i) > 0)) continue;
+          let near = 0;
+          if (!fmask[i]) for (let dy = -4; dy <= 4 && !near; dy++) for (let dx = -4; dx <= 4; dx++) {
+            const xx = x + dx, yy = y + dy;
+            if (xx >= 0 && yy >= 0 && xx < w && yy < h && fmask[yy * w + xx]) { near = 1; break; }
+          }
+          const v = lamT[4 * (Math.floor(y / 3) * gw + Math.floor(x / 3))] as number;
+          const c = lam[fmask[i] ? 'flip' : near ? 'band' : 'far']!;
+          c[0]! += v; c[1]! += v > 0.1 ? 1 : 0; c[2]!++;
+        }
+      }
+    }
+    pn = cn;
+    pz = cz;
+  }
+  const F = Math.max(1, st.flip);
+  const r4 = (v: number) => Number(v.toPrecision(4));
+  const out: Record<string, number> = {
+    flipPixelFrames: st.flip, flipShareOfHitFrames: r4(st.flip / Math.max(1, st.flip + st.stable)),
+    flip_young8: r4(st.young / F), flip_histMean: r4(st.histC / F),
+    flip_sameNbHistMean: r4(st.histNb / Math.max(1e-9, st.histNbW)), flip_sameNbHistLe8: r4(st.lowHistNb / F),
+    flip_iso_s1: r4(st.iso1 / F), flip_iso_s1s2: r4(st.iso12 / F), flip_iso_all: r4(st.isoAll / F), flip_iso_all_young: r4(st.isoAllYoung / F),
+    flip_leakShare_s1: r4(st.leak1 / F), flip_otherOnly_s1: r4(st.otherOnly1 / F),
+    stable_sameW_s1: r4(st.stableSame1 / Math.max(1, st.stable)),
+  };
+  for (const [k, c] of Object.entries(lam)) if (c[2]) {
+    out[`lambda_${k}_mean`] = r4(c[0]! / c[2]!);
+    out[`lambda_${k}_over01`] = r4(c[1]! / c[2]!);
+    out[`lambda_${k}_share`] = r4(c[2]! / Math.max(1, lam.flip![2]! + lam.band![2]! + lam.far![2]!));
+  }
+  strides.forEach((s, k) => { out[`flip_sameW_s${s}`] = r4(same[k]! / F); out[`flip_otherW_s${s}`] = r4(other[k]! / F); });
+  return out;
+}
+
+(window as unknown as { __chainDebug: unknown }).__chainDebug = { step, measureFlicker, measureLag, sharpness, readProbe, passStats, edgeHistory, guideChange, edgeQuality, atrousProbe, setProbe: (u: number, v: number) => { probe = [u, v]; }, pause: (p: boolean) => { if (p !== paused) togglePause(); }, get live() { return live; }, fly, cameraKey: () => cameraKey(frameCamera()) };
+
+/**
+ * Headless runs (issue #51, `node bench/runner/run.ts --page chain-debug --gpu nvidia --args scene=sponza-white res=640x360 arm=plain
+ * jitter=upscaler run=still|motion|all [svgf=<json>] [settle=200] [frames=64] [refFrames=64] [refSpp=16] [probeFrames=8]
+ * [motionKind=strafe] [lagSettle=96]`): still camera = edgeHistory (24 frames), atrousProbe, edgeQuality with the classes "flipped" /
+ * "stable" (option-independent); motion = reprojected flicker over 60 frames of the scripted motion and the ghosting part of measureLag.
+ * Reports every number through reportResult. Without `run` the page is the interactive bench as before.
+ */
+async function headless(run: string): Promise<void> {
+  // paused first (synchronously, before the first rAF): only step() renders, so every run sees the same frames and jitter phases
+  if (!paused) togglePause();
+  const A = getArgs();
+  const metrics: Record<string, number> = {};
+  const notes: Record<string, unknown> = { svgf: extraSvgf };
+  try {
+    if (!live) throw new Error(`no session: ${statusEl.textContent}`);
+    const l = live;
+    notes.adapter = 'see run.json';
+    notes.denoiser = l.session.arms[arm()].lastDenoiser;
+    await step(numberArg(A, 'settle', 200));
+    if (run === 'still' || run === 'all') {
+      const e = await edgeHistory({ frames: 24 });
+      if (typeof e === 'string') throw new Error(e);
+      for (const k of ['hitPixels', 'belowCap', 'atOrBelow8', 'flippedShare', 'belowCapFlipped', 'low8Flipped'] as const) metrics[`edge_${k}`] = e[k] as number;
+      const fh = e.flippedHistory as Record<string, number>;
+      metrics.edge_flipHist_p10 = fh.p10!; metrics.edge_flipHist_p50 = fh.p50!; metrics.edge_flipHist_belowCap = fh.belowCap!;
+      const p = await atrousProbe({ frames: numberArg(A, 'probeFrames', 8) });
+      if (typeof p === 'string') throw new Error(p);
+      for (const [k, v] of Object.entries(p)) metrics[`probe_${k}`] = v;
+      const q = await edgeQuality({ frames: numberArg(A, 'frames', 64), refFrames: numberArg(A, 'refFrames', 64), refSpp: numberArg(A, 'refSpp', 16), flipOnly: true });
+      if (typeof q === 'string') throw new Error(q);
+      for (const [k, v] of Object.entries(q)) metrics[`q_${k.replace(/^lost_/, 'flip_')}`] = v;
+    }
+    if (run === 'motion' || run === 'all') {
+      $<HTMLSelectElement>('motion').value = A.motionKind ?? 'strafe';
+      motionFrame = 0;
+      l.session.cutNext();
+      await step(numberArg(A, 'lagSettle', 96));
+      const fl = await measureFlicker(60, ['denoised', 'final']);
+      for (const [k, v] of Object.entries(fl)) metrics[`motion_flicker_${k}`] = v;
+      const lag = await measureLag({ light: 'none', settle: numberArg(A, 'lagSettle', 96), keep: [8, 20, 40, 59] });
+      for (const [k, v] of Object.entries(lag)) metrics[`lag_${k}`] = v;
+      $<HTMLSelectElement>('motion').value = 'off';
+    }
+    reportResult({ scene: l.scene.name, renderer: 'svgf', config: { run, svgf: extraSvgf, res: value('res'), jitter: value('jitter'), arm: arm() }, metrics, notes });
+  } catch (error) {
+    reportError(error);
+  }
+}
+if (args.get('run')) void headless(args.get('run') as string);
