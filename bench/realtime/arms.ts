@@ -75,7 +75,28 @@ export interface ShootoutArm extends Partial<ArmEntry> {
   disabled?: string;
 }
 
+/** The paper's SVGF as den's `svgf` id pins it (the package defaults moved on since: anti-lag, young-pixel weights, soft normal test, f16 rounding). */
+const SVGF_PINNED = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store' };
+
 export const ARMS: ShootoutArm[] = [
+  {
+    id: 'chain',
+    label: "Chain's own SVGF",
+    blurb: "The filter the real-time chain ships with: it averages the last frames, drops history where the light changed, and blurs what is left. Look for soft detail and short trails behind moving things.",
+    builtin: { kind: 'svgf' },
+  },
+  {
+    id: 'svgf',
+    label: 'SVGF (paper)',
+    blurb: 'The classic filter from the SVGF paper: it averages the last frames, then blurs the leftover noise along edges. Look for smeared lighting when the lights or the camera change.',
+    create: async (device) => new JointArm('svgf', 'svgf (paper)', device, SVGF_PINNED),
+  },
+  {
+    id: 'svgf-auto',
+    label: 'A-SVGF (lag detector)',
+    blurb: 'The same filter with a built-in lag detector that throws away old frames when the light changes. Look for fewer trails than plain SVGF, and a bit more noise right after a change.',
+    create: async (device) => new JointArm('svgf-auto', 'a-svgf', device, { antiLag: 'auto' }),
+  },
   {
     id: 'recurrent',
     label: 'Recurrent filter',
