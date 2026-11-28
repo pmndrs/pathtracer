@@ -20,6 +20,7 @@ import { DiffuseSpecularDenoiser } from 'denoiser/realtime';
 import { ScalarReduction } from '@pmndrs/downsampler/webgpu';
 import { UpscalerCore, type JitterOffset } from '@pmndrs/upscaler/core';
 import type { PtLookAtCamera } from '@pmndrs/pathtracer';
+import type { ArmOutput, DenoiserArm } from './denoiser-arm.ts';
 import { AUTO_EXPOSURE, cameraKey, cross, norm, PIPE_FAR, PIPE_NEAR, projectionMatrix, sub, viewMatrix } from './chain-math.ts';
 
 export { PIPE_FAR, PIPE_NEAR, projectionMatrix, resample, viewMatrix, worldMatrix } from './chain-math.ts';
@@ -169,6 +170,32 @@ fn pipeComposite(@builtin(global_invocation_id) gid: vec3u) {
   // Pack wrote the mean of "seen" flags into specF.w: a pixel whose samples all missed keeps its raw (sky) value.
   var c = textureLoad(raw, q, 0).xyz;
   if (seen) { c = textureLoad(diffuse, q, 0).xyz + textureLoad(specular, q, 0).xyz + textureLoad(emission, q, 0).xyz; }
+  textureStore(outColor, q, vec4f(max(c, vec3f(0.0)), 1.0));
+}
+`;
+
+/**
+ * The same composite for an external arm that returns demodulated signals (`ArmOutput` `split` with `remodulated: false`): diffuse x albedo factor + specular x specular factor
+ * + emission, where the primary ray hit; the raw beauty elsewhere.
+ */
+const COMPOSITE_REMOD_WGSL = /* wgsl */ `
+@group(0) @binding(0) var diffuse: texture_2d<f32>;
+@group(0) @binding(1) var specular: texture_2d<f32>;
+@group(0) @binding(2) var raw: texture_2d<f32>;
+@group(0) @binding(3) var specF: texture_2d<f32>;
+@group(0) @binding(4) var outColor: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var emission: texture_2d<f32>;
+@group(0) @binding(6) var albedo: texture_2d<f32>;
+@compute @workgroup_size(8, 8)
+fn pipeCompositeRemod(@builtin(global_invocation_id) gid: vec3u) {
+  let size = textureDimensions(outColor);
+  if (gid.x >= size.x || gid.y >= size.y) { return; }
+  let q = gid.xy;
+  let sf = textureLoad(specF, q, 0);
+  var c = textureLoad(raw, q, 0).xyz;
+  if (sf.w > 0.5) {
+    c = textureLoad(diffuse, q, 0).xyz * textureLoad(albedo, q, 0).xyz + textureLoad(specular, q, 0).xyz * sf.xyz + textureLoad(emission, q, 0).xyz;
+  }
   textureStore(outColor, q, vec4f(max(c, vec3f(0.0)), 1.0));
 }
 `;
@@ -491,6 +518,11 @@ export class PipelineArm {
   reactiveEnabled = true;
   /** What the last `post` ran (the OIDN network and spp, or the denoiser kind). */
   lastDenoiser = '';
+  /** The external arm (`setArm`), or null for the built-in `kind` branches. */
+  private external: DenoiserArm | null = null;
+  /** Wall ms around the external arm's `dispatch` in the last `post` (null with no arm). The number to read for async arms; sync ones also have `arm.gpuMs()`. */
+  lastArmMs: number | null = null;
+  private compositeRemodPipe: GPUComputePipeline | null = null;
 
   private constructor(init: Record<string, unknown>) {
     Object.assign(this, init);
@@ -589,6 +621,23 @@ export class PipelineArm {
     }
   }
 
+  /**
+   * Runs `arm` in place of the built-in denoiser (null goes back to the built-in `kind` branches). The previous arm is disposed, the new one is
+   * configured for this arm's render size, and every history restarts on the next `post`.
+   */
+  setArm(arm: DenoiserArm | null): void {
+    this.external?.dispose();
+    this.external = arm;
+    this.lastArmMs = null;
+    arm?.configure(this.s.width, this.s.height);
+    this.resetNext = true;
+  }
+
+  /** The external arm, if any. */
+  get arm(): DenoiserArm | null {
+    return this.external;
+  }
+
   private signalHistoryLimit = 0;
   setSignalHistoryLimit(limit: number): void {
     if (limit === this.signalHistoryLimit) return;
@@ -622,6 +671,58 @@ export class PipelineArm {
     this.denoiser.configure({ width: this.s.width, height: this.s.height });
     this.lastSvgf = null;
     this.resetHistory();
+  }
+
+  /**
+   * The composite of a split denoiser output into `color`: the emission plane (optionally temporally accumulated, V7.4) added back after the filter;
+   * `remodulated` false multiplies by the albedo and specular factors first (an external arm that returns demodulated signals).
+   */
+  private encodeComposite(encoder: GPUCommandEncoder, diffuse: GPUTexture, specular: GPUTexture, reset: boolean, remodulated: boolean): void {
+    const { width: w, height: h } = this.s;
+    const t = this.tex;
+    let emission = t.emission;
+    if (this.emisHist && this.emisPipe && this.emisParams) {
+      // V7.4: temporal accumulation of the emission plane (a disabled pass restarts the history every frame: the plain plane)
+      const w2 = this.emisIndex;
+      const pp = new ArrayBuffer(32);
+      new Uint32Array(pp, 0, 2).set([w, h]);
+      new Float32Array(pp, 8, 2).set([this.emissionTemporal.alpha, this.emissionTemporal.clip]);
+      new Uint32Array(pp, 16, 1).set([reset || !this.emissionTemporal.enabled ? 1 : 0]);
+      this.device.queue.writeBuffer(this.emisParams, 0, pp);
+      const eg = this.device.createBindGroup({ layout: this.emisPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.emisParams } }, { binding: 1, resource: t.emission.createView() }, { binding: 2, resource: t.motion.createView() }, { binding: 3, resource: (this.emisHist[w2] as GPUTexture).createView() }, { binding: 4, resource: (this.emisHist[1 - w2] as GPUTexture).createView() }] });
+      const ep = encoder.beginComputePass({ label: 'pipe emission temporal' });
+      ep.setPipeline(this.emisPipe);
+      ep.setBindGroup(0, eg);
+      ep.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      ep.end();
+      this.emisIndex = 1 - w2;
+      emission = this.emisHist[this.emisIndex] as GPUTexture;
+    }
+    let pipe = this.compositePipe;
+    const views = [diffuse.createView(), specular.createView(), t.raw.createView(), t.specF.createView(), this.color.createView(), emission.createView()];
+    if (!remodulated) {
+      this.compositeRemodPipe ??= this.device.createComputePipeline({ label: 'arm composite remodulate', layout: 'auto', compute: { module: this.device.createShaderModule({ label: 'arm composite remodulate', code: COMPOSITE_REMOD_WGSL }), entryPoint: 'pipeCompositeRemod' } });
+      pipe = this.compositeRemodPipe;
+      views.push(t.albedo.createView());
+    }
+    const group = this.device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: views.map((resource, binding) => ({ binding, resource })) });
+    const pass = encoder.beginComputePass({ label: 'pipe composite' });
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+    pass.end();
+  }
+
+  /** An external arm's output into `color` (a split one is composited, a beauty one is copied: it must be rgba16float at the render size). */
+  private applyArmOutput(out: ArmOutput, reset: boolean): void {
+    const encoder = this.device.createCommandEncoder({ label: 'pipe arm output' });
+    if (out.kind === 'split') this.encodeComposite(encoder, out.diffuse, out.specular, reset, out.remodulated);
+    else {
+      const { width: w, height: h } = this.s;
+      if (out.color.format !== 'rgba16float' || out.color.width !== w || out.color.height !== h) throw new Error(`arm beauty output must be rgba16float at ${w}x${h}, got ${out.color.format} ${out.color.width}x${out.color.height}`);
+      encoder.copyTextureToTexture({ texture: out.color }, { texture: this.color }, { width: w, height: h });
+    }
+    this.device.queue.submit([encoder.finish()]);
   }
 
   /** The SVGF outputs of the last `post` (diffuse and specular, remodulated, render res); null before the first SVGF frame. */
@@ -730,7 +831,21 @@ export class PipelineArm {
     }
     const t = this.tex;
     const kind: DenoiserKind = options.denoise === false ? 'none' : this.kind;
-    if (kind === 'svgf') {
+    const external = options.denoise === false ? null : this.external;
+    if (external) {
+      if (reset) external.resetHistory();
+      const t0 = performance.now();
+      const out = await external.dispatch({
+        tex: t,
+        depth: this.depth,
+        camera: { view, projection: proj, prevView: this.prevView as Float32Array, prevProjection: this.prevProj as Float32Array, near, far, jitter: [this.jitter.x, this.jitter.y], position: [...camera.position] as [number, number, number] },
+        ptCamera: camera,
+        reset,
+      });
+      this.lastArmMs = performance.now() - t0;
+      this.applyArmOutput(out, reset);
+      this.lastDenoiser = external.label;
+    } else if (kind === 'svgf') {
       const dOut = this.denoiser.dispatchBoth(
         { diffuse: { radiance: t.diffuse, hitDistance: t.hitD, ...(this.gradient ? { gradient: this.gradient.diffuse } : {}) }, specular: { radiance: t.specular, hitDistance: t.hitS, demodulation: t.specF, ...(this.gradient ? { gradient: this.gradient.specular } : {}) } } as never,
         { depth: this.depth, normal: t.normal, motion: t.motion, roughness: t.roughness, albedo: t.albedo, viewZ: t.viewZ, motionZ: t.motionZ },
@@ -738,30 +853,7 @@ export class PipelineArm {
       ) as unknown as { diffuse: GPUTexture; specular: GPUTexture };
       this.lastSvgf = dOut;
       const encoder = this.device.createCommandEncoder({ label: 'pipe composite' });
-      let emission = t.emission;
-      if (this.emisHist && this.emisPipe && this.emisParams) {
-        // V7.4: temporal accumulation of the emission plane (a disabled pass restarts the history every frame: the plain plane)
-        const w2 = this.emisIndex;
-        const pp = new ArrayBuffer(32);
-        new Uint32Array(pp, 0, 2).set([w, h]);
-        new Float32Array(pp, 8, 2).set([this.emissionTemporal.alpha, this.emissionTemporal.clip]);
-        new Uint32Array(pp, 16, 1).set([reset || !this.emissionTemporal.enabled ? 1 : 0]);
-        this.device.queue.writeBuffer(this.emisParams, 0, pp);
-        const eg = this.device.createBindGroup({ layout: this.emisPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.emisParams } }, { binding: 1, resource: t.emission.createView() }, { binding: 2, resource: t.motion.createView() }, { binding: 3, resource: (this.emisHist[w2] as GPUTexture).createView() }, { binding: 4, resource: (this.emisHist[1 - w2] as GPUTexture).createView() }] });
-        const ep = encoder.beginComputePass({ label: 'pipe emission temporal' });
-        ep.setPipeline(this.emisPipe);
-        ep.setBindGroup(0, eg);
-        ep.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
-        ep.end();
-        this.emisIndex = 1 - w2;
-        emission = this.emisHist[this.emisIndex] as GPUTexture;
-      }
-      const group = this.device.createBindGroup({ layout: this.compositePipe.getBindGroupLayout(0), entries: [dOut.diffuse.createView(), dOut.specular.createView(), t.raw.createView(), t.specF.createView(), this.color.createView(), emission.createView()].map((resource, binding) => ({ binding, resource })) });
-      const pass = encoder.beginComputePass({ label: 'pipe composite' });
-      pass.setPipeline(this.compositePipe);
-      pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
-      pass.end();
+      this.encodeComposite(encoder, dOut.diffuse, dOut.specular, reset, true);
       if (this.reactivePipe && this.reactiveMask && this.reactiveParams) {
         // History length (alpha of the diffuse signal's accumulation texture) -> the upscaler's reactive mask.
         const accum = (this.denoiser as unknown as { pipes: { debugTexture(n: string): GPUTexture | undefined }[] }).pipes[0]?.debugTexture('accum');
@@ -789,7 +881,7 @@ export class PipelineArm {
       await this.upscaler.prepare();
       this.tonemapGroup = null;
     }
-    if (options.upscale !== false) this.upscale(camera, reset, options.deltaTime ?? 1 / 60, kind === 'svgf' && this.reactiveEnabled);
+    if (options.upscale !== false) this.upscale(camera, reset, options.deltaTime ?? 1 / 60, !external && kind === 'svgf' && this.reactiveEnabled);
     if (options.tonemap) this.tonemap();
     this.prevView = view;
     this.prevProj = proj;
@@ -974,6 +1066,7 @@ export class PipelineArm {
   }
 
   destroy(): void {
+    this.external?.dispose();
     this.denoiser.dispose();
     this.upscaler.dispose();
     for (const b of [...(this.emisParams ? [this.emisParams] : []), this.sums, this.packBuf, this.packParams, this.accumParams, this.oidnParams, this.oidnProg, this.tonemapParams, ...(this.reactiveParams ? [this.reactiveParams] : [])]) b.destroy();
