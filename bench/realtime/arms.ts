@@ -226,8 +226,12 @@ export interface ShootoutArm extends Partial<ArmEntry> {
   disabled?: string;
 }
 
-/** The paper's SVGF as den's `svgf` id pins it (the package defaults moved on since: anti-lag, young-pixel weights, soft normal test, f16 rounding). */
-const SVGF_PINNED = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store' };
+/**
+ * The paper's SVGF as den's `svgf` id pins it (the package defaults moved on since: anti-lag, young-pixel weights, soft normal test, f16 rounding,
+ * and, since 2026-11-29, the steadier lag detector `antiLagRobust` and the diffuse output stabilizer `stabilize`). Both new ones are pinned off here
+ * on purpose: without them the arm no longer depends on what the package defaults are.
+ */
+const SVGF_PINNED = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store', stabilize: false, antiLagRobust: false };
 
 export const ARMS: ShootoutArm[] = [
   {
@@ -239,13 +243,13 @@ export const ARMS: ShootoutArm[] = [
   {
     id: 'svgf',
     label: 'SVGF (paper)',
-    blurb: 'The classic filter from the SVGF paper: it averages the last frames, then blurs the leftover noise along edges. Look for smeared lighting when the lights or the camera change.',
+    blurb: 'The classic filter from the SVGF paper, with every later addition switched off (no lag detector, no output smoothing): it averages the last frames, then blurs the leftover noise along edges. Look for smeared lighting when the lights or the camera change.',
     create: async (device) => new JointArm('svgf', 'svgf (paper)', device, SVGF_PINNED),
   },
   {
     id: 'svgf-auto',
     label: 'A-SVGF (lag detector)',
-    blurb: 'The same filter with a built-in lag detector that throws away old frames when the light changes. Look for fewer trails than plain SVGF, and a bit more noise right after a change.',
+    blurb: "The same filter at the package's own settings: a lag detector that throws away old frames when the light changes, and a steadier version of it on noisy areas (its output smoothing stays off in this arm, because the filter also puts the surface colour back). Look for fewer trails than plain SVGF, and a bit more noise right after a change.",
     create: async (device) => new JointArm('svgf-auto', 'a-svgf', device, { antiLag: 'auto' }),
   },
   {
@@ -257,7 +261,7 @@ export const ARMS: ShootoutArm[] = [
   {
     id: 'gi1+svgf-auto',
     label: 'GI-1.0 + A-SVGF reflections',
-    blurb: "AMD's GI-1.0 denoiser for bounce light, with the lag-detecting filter on reflections. Look for smooth, stable light on the walls and floor.",
+    blurb: "AMD's GI-1.0 denoiser for bounce light, with the lag-detecting filter on reflections at the package's own settings. Look for smooth, stable light on the walls and floor.",
     create: async (device) =>
       new PairArm(
         'gi1+svgf-auto',
@@ -270,7 +274,7 @@ export const ARMS: ShootoutArm[] = [
   {
     id: 'svgf-auto+ffx',
     label: 'A-SVGF + FFX reflections',
-    blurb: "The lag-detecting filter on bounce light and AMD's reflection denoiser on shiny surfaces. Look for sharper, steadier reflections on the metal floor (Sponza glossy).",
+    blurb: "The lag-detecting filter on bounce light, at the package's own settings including its output smoothing, and AMD's reflection denoiser on shiny surfaces. Look for sharper, steadier reflections on the metal floor (Sponza glossy).",
     create: async (device) =>
       new PairArm(
         'svgf-auto+ffx',

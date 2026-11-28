@@ -267,9 +267,9 @@ export type DenoiserKind = 'svgf' | 'oidn' | 'none';
 /** `accumulate`: the plain running mean of a still camera's frames, no denoiser (it restarts when the camera moves). */
 export type ChainDenoiser = DenoiserKind | 'accumulate';
 /**
- * The filters behind `svgf` (all from `denoiser/realtime` and `denoiser/ffx`): `default` the package's own settings; `paper` the SVGF paper's;
- * `auto` with the lag detector; `recurrent` the one-history filter; `auto+ffx` the lag-detecting filter on bounce light and AMD's reflection
- * denoiser on shiny surfaces; `gi1+auto` AMD's GI-1.0 denoiser on bounce light (needs a `denoiser` that exports `Gi1Denoiser`: `chainFeatures`).
+ * The filters behind `svgf` (all from `denoiser/realtime` and `denoiser/ffx`): `default` the package's own settings; `paper` the SVGF paper's
+ * (everything newer pinned off); `auto` the package's settings with the lag detector named (the same as `default` today); `recurrent` the one-history filter; `auto+ffx` the lag-detecting filter on bounce light (package settings; this one has no `remodulate`, so its diffuse output stabilizer is on)
+ * and AMD's reflection denoiser on shiny surfaces; `gi1+auto` AMD's GI-1.0 denoiser on bounce light (needs a `denoiser` that exports `Gi1Denoiser`: `chainFeatures`).
  */
 export type SvgfVariant = 'default' | 'paper' | 'auto' | 'recurrent' | 'auto+ffx' | 'gi1+auto';
 
@@ -288,8 +288,11 @@ interface SignalDenoiser {
   dispose(): void;
 }
 
-/** SVGF as the paper has it (what the bench's `svgf` arm pins; newer package defaults added anti-lag, young-pixel weights and a soft normal test). */
-const SVGF_PAPER = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store' };
+/**
+ * SVGF as the paper has it (what the bench's `svgf` arm pins). Newer package defaults added anti-lag, young-pixel weights, a soft normal test and,
+ * since 2026-11-29, the steadier lag detector and the diffuse output stabilizer: all pinned off here, so this stays the paper's filter.
+ */
+const SVGF_PAPER = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store', stabilize: false, antiLagRobust: false };
 
 /** Sum of the last per-pass GPU times of a denoiser (ms); null when it has none (no `timestamp-query`). */
 function sumTimings(timings: ReadonlyMap<string, number> | undefined): number | null {

@@ -323,11 +323,11 @@ bench version has settled.
 | id | den class | preset | output |
 |---|---|---|---|
 | `chain` | built-in SVGF branch | the chain as today (package defaults = A-SVGF) | built-in |
-| `svgf` | `DiffuseSpecularDenoiser` | `antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store'` (den `SVGF_PINNED`), `remodulate: true, timestamps: true` | split, remodulated |
-| `svgf-auto` | `DiffuseSpecularDenoiser` | `antiLag: 'auto', remodulate: true, timestamps: true` (= den `svgf-auto` = the chain's SVGF) | split, remodulated |
+| `svgf` | `DiffuseSpecularDenoiser` | `antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store', stabilize: false, antiLagRobust: false` (den `SVGF_PINNED`; the last two pinned off since den's 2026-11-29 defaults), `remodulate: true, timestamps: true` | split, remodulated |
+| `svgf-auto` | `DiffuseSpecularDenoiser` | `antiLag: 'auto', remodulate: true, timestamps: true` (= den `svgf-auto` = the chain's SVGF = package defaults; `stabilize` is off through `remodulate`, `antiLagRobust` is on) | split, remodulated |
 | `recurrent` | `DiffuseSpecularDenoiser` | `filter: 'recurrent'`, per-signal `diffuse` / `specular` as den's `recurrentJoint` with empty settings, `remodulate: true` | split, remodulated |
 | `gi1+svgf-auto` | `Gi1Denoiser` (diffuse) + `SpecularDenoiser` (`antiLag: 'auto'`) | port defaults | split, demodulated |
-| `svgf-auto+ffx` | `DiffuseDenoiser` (`antiLag: 'auto'`) + `FfxReflectionDenoiser` (specular, needs `roughness`) | defaults | split, demodulated |
+| `svgf-auto+ffx` | `DiffuseDenoiser` (`antiLag: 'auto'`) + `FfxReflectionDenoiser` (specular, needs `roughness`) | defaults (no `remodulate`, so the diffuse `stabilize` is on) | split, demodulated |
 | `oidn2` | built-in OIDN branch | `moving: 'fast', stillSamples: Infinity, hold: false` (preview config) | built-in |
 | `oidn2-progressive` | built-in OIDN branch | `DEFAULT_OIDN_ARM` (fast while moving, balanced after 8 still frames, held) | built-in |
 | `accumulate` | built-in: the OIDN prep's progressive mean of raw beauty, without the network | resets on motion (still camera only) | beauty |

@@ -35,7 +35,7 @@ export const ARMS: ShootoutArm[] = [
     id: 'svgf-paper',
     label: 'Temporal filter (paper settings)',
     blurb:
-      'The same kind of filter with the settings from the original paper, which trusts old frames the longest. It is calm when nothing moves but can leave ghosts when light does, so hold still, then orbit, and watch how long the old picture lingers.',
+      'The same kind of filter with the settings from the original paper, with every later addition switched off, which trusts old frames the longest. It is calm when nothing moves but can leave ghosts when light does, so hold still, then orbit, and watch how long the old picture lingers.',
     kind: 'svgf',
     variant: 'paper',
   },
@@ -68,7 +68,7 @@ export const ARMS: ShootoutArm[] = [
     id: 'svgf-ffx',
     label: 'Lag detector + AMD reflections',
     blurb:
-      "The lag-detecting filter on bounce light and AMD's reflection denoiser on shiny surfaces, which should keep reflections sharper and steadier than one filter for everything. Pick a glossy model in Scene and watch the mirror-like parts; a plain Cornell box has little to show.",
+      "The lag-detecting filter on bounce light (at its package settings, including its output smoothing) and AMD's reflection denoiser on shiny surfaces, which should keep reflections sharper and steadier than one filter for everything. Pick a glossy model in Scene and watch the mirror-like parts; a plain Cornell box has little to show.",
     kind: 'svgf',
     variant: 'auto+ffx',
   },
