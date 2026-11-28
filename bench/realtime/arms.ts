@@ -8,6 +8,7 @@
  */
 import { DiffuseDenoiser, DiffuseSpecularDenoiser, SpecularDenoiser } from 'denoiser/realtime';
 import { FfxReflectionDenoiser, Gi1Denoiser } from 'denoiser/ffx';
+import { cameraKey } from './chain-math.ts';
 import type { OidnArmSettings } from './chain.ts';
 import type { ArmCamera, ArmEntry, ArmInputs, ArmOutput, DenoiserArm } from './denoiser-arm.ts';
 
@@ -122,6 +123,98 @@ class PairArm implements DenoiserArm {
   }
 }
 
+/**
+ * Plain accumulation of the raw frame while the camera stays still (the OIDN prep's progressive mean, without a network); any change of the
+ * camera or a cut restarts it. The reference for how clean a still image gets; as soon as you move it is the raw 1-spp frame again.
+ */
+const ACCUMULATE_WGSL = /* wgsl */ `
+struct P { reset: u32, w: u32, h: u32, count: f32 }
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var raw: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> mean: array<vec4f>;
+@group(0) @binding(3) var outColor: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8)
+fn armAccumulate(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= p.w || gid.y >= p.h) { return; }
+  let i = gid.y * p.w + gid.x;
+  let c = textureLoad(raw, gid.xy, 0).xyz;
+  var m = c;
+  if (p.reset == 0u) { m = mix(mean[i].xyz, c, 1.0 / p.count); }
+  mean[i] = vec4f(m, 1.0);
+  textureStore(outColor, gid.xy, vec4f(m, 1.0));
+}
+`;
+
+class AccumulateArm implements DenoiserArm {
+  readonly id = 'accumulate';
+  readonly label = 'accumulate';
+  private pipe: GPUComputePipeline | null = null;
+  private params: GPUBuffer | null = null;
+  private mean: GPUBuffer | null = null;
+  private out: GPUTexture | null = null;
+  private group: GPUBindGroup | null = null;
+  private raw: GPUTexture | null = null;
+  private w = 0;
+  private h = 0;
+  private count = 0;
+  private key = '';
+  constructor(private readonly device: GPUDevice) {}
+
+  configure(width: number, height: number): void {
+    this.dispose();
+    const d = this.device;
+    this.w = width;
+    this.h = height;
+    this.pipe = d.createComputePipeline({ label: 'arm accumulate', layout: 'auto', compute: { module: d.createShaderModule({ label: 'arm accumulate', code: ACCUMULATE_WGSL }), entryPoint: 'armAccumulate' } });
+    this.params = d.createBuffer({ label: 'arm accumulate params', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.mean = d.createBuffer({ label: 'arm accumulate mean', size: width * height * 16, usage: GPUBufferUsage.STORAGE });
+    this.out = d.createTexture({ label: 'arm accumulate out', size: { width, height }, format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC });
+    this.group = null;
+    this.count = 0;
+  }
+
+  dispatch(i: ArmInputs): ArmOutput {
+    const moved = i.reset || cameraKey(i.ptCamera) !== this.key;
+    this.key = cameraKey(i.ptCamera);
+    this.count = moved ? 1 : this.count + 1;
+    const p = new ArrayBuffer(16);
+    new Uint32Array(p, 0, 3).set([moved ? 1 : 0, this.w, this.h]);
+    new Float32Array(p, 12, 1).set([this.count]);
+    this.device.queue.writeBuffer(this.params as GPUBuffer, 0, p);
+    if (!this.group || this.raw !== i.tex.raw) {
+      this.raw = i.tex.raw;
+      this.group = this.device.createBindGroup({
+        layout: (this.pipe as GPUComputePipeline).getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: this.params as GPUBuffer } }, { binding: 1, resource: i.tex.raw.createView() }, { binding: 2, resource: { buffer: this.mean as GPUBuffer } }, { binding: 3, resource: (this.out as GPUTexture).createView() }],
+      });
+    }
+    const encoder = this.device.createCommandEncoder({ label: 'arm accumulate' });
+    const pass = encoder.beginComputePass({ label: 'arm accumulate' });
+    pass.setPipeline(this.pipe as GPUComputePipeline);
+    pass.setBindGroup(0, this.group);
+    pass.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8));
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+    return { kind: 'beauty', color: this.out as GPUTexture };
+  }
+
+  resetHistory(): void {
+    this.key = '';
+    this.count = 0;
+  }
+
+  gpuMs(): number | null {
+    return null;
+  }
+
+  dispose(): void {
+    this.params?.destroy();
+    this.mean?.destroy();
+    this.out?.destroy();
+    this.params = this.mean = this.out = this.group = this.raw = null;
+  }
+}
+
 /** One arm of the shoot-out list. `builtin` arms run the chain's own branches; the others are `DenoiserArm`s made by `create`; `disabled` says why an arm cannot run. */
 export interface ShootoutArm extends Partial<ArmEntry> {
   id: string;
@@ -186,6 +279,12 @@ export const ARMS: ShootoutArm[] = [
         (d) => new DiffuseDenoiser(d, { antiLag: 'auto', timestamps: true } as never) as unknown as SignalDenoiser,
         (d) => new FfxReflectionDenoiser(d, { timestamps: true }) as unknown as SignalDenoiser,
       ),
+  },
+  {
+    id: 'accumulate',
+    label: 'Accumulate (no denoiser)',
+    blurb: 'Just averages frames while the camera is still, with no denoiser at all. It shows how clean a still picture gets, and the moment you move it is grainy again.',
+    create: async (device) => new AccumulateArm(device),
   },
 ];
 
