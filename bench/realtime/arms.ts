@@ -6,8 +6,8 @@
  * Inputs for every den arm: the chain's packed textures. Diffuse `{ radiance: tex.diffuse, hitDistance: tex.hitD }`, specular
  * `{ radiance: tex.specular, hitDistance: tex.hitS, demodulation: tex.specF }`, guides `{ depth, normal, motion, roughness, albedo, viewZ, motionZ }`.
  */
-import { DiffuseSpecularDenoiser, SpecularDenoiser } from 'denoiser/realtime';
-import { Gi1Denoiser } from 'denoiser/ffx';
+import { DiffuseDenoiser, DiffuseSpecularDenoiser, SpecularDenoiser } from 'denoiser/realtime';
+import { FfxReflectionDenoiser, Gi1Denoiser } from 'denoiser/ffx';
 import type { OidnArmSettings } from './chain.ts';
 import type { ArmCamera, ArmEntry, ArmInputs, ArmOutput, DenoiserArm } from './denoiser-arm.ts';
 
@@ -172,6 +172,19 @@ export const ARMS: ShootoutArm[] = [
         device,
         (d) => new Gi1Denoiser(d, { timestamps: true }) as unknown as SignalDenoiser,
         (d) => new SpecularDenoiser(d, { antiLag: 'auto', timestamps: true } as never) as unknown as SignalDenoiser,
+      ),
+  },
+  {
+    id: 'svgf-auto+ffx',
+    label: 'A-SVGF + FFX reflections',
+    blurb: "The lag-detecting filter on bounce light and AMD's reflection denoiser on shiny surfaces. Look for sharper, steadier reflections on the metal floor (Sponza glossy).",
+    create: async (device) =>
+      new PairArm(
+        'svgf-auto+ffx',
+        'a-svgf + ffx reflections',
+        device,
+        (d) => new DiffuseDenoiser(d, { antiLag: 'auto', timestamps: true } as never) as unknown as SignalDenoiser,
+        (d) => new FfxReflectionDenoiser(d, { timestamps: true }) as unknown as SignalDenoiser,
       ),
   },
 ];
