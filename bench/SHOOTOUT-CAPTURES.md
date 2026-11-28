@@ -55,3 +55,20 @@ A fresh checkout also needs `bench/assets/generated` and `bench/assets/downloads
 
 `scene`, `path` (`still`, `orbit`, `switch`), `frames` (48), `refSpp` (most you want: 2048, or 256 for `orbit`),
 `minSpp` (64), `budget` (470 s), `switchFrame` (24), `name`, `res` (960x540).
+
+## Made so far (RTX 3060 laptop, 2026-11-29)
+
+All seven validate. Reference size depends on how fast the GPU was when the run started (a hot card runs the kernel
+3 to 4 times slower), so the orbits that came out at 64 spp could do more on a cool card.
+
+| capture | size | frames | reference spp | page time |
+|---|---|---|---|---|
+| `pt-sponza-lamps-still` | 960x540 | 48 | 2048 | 254 s |
+| `pt-sponza-lamps-orbit` | 960x540 | 48 | 64 | 354 s |
+| `pt-sponza-lamps-switch` | 960x540 | 48 | 2048 | 287 s |
+| `pt-sponza-glossy-still` | 960x540 | 48 | 2048 | 247 s |
+| `pt-sponza-glossy-orbit` | 960x540 | 48 | 64 | 245 s |
+| `pt-cornell-still` | 512x512 | 48 | 2048 | 24 s |
+| `pt-cornell-orbit` | 512x512 | 48 | 256 | 69 s |
+
+One reference sample of Sponza at 960x540 took 35 to 160 ms depending on the card's temperature.
