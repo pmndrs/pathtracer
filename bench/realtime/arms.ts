@@ -6,7 +6,8 @@
  * Inputs for every den arm: the chain's packed textures. Diffuse `{ radiance: tex.diffuse, hitDistance: tex.hitD }`, specular
  * `{ radiance: tex.specular, hitDistance: tex.hitS, demodulation: tex.specF }`, guides `{ depth, normal, motion, roughness, albedo, viewZ, motionZ }`.
  */
-import { DiffuseSpecularDenoiser } from 'denoiser/realtime';
+import { DiffuseSpecularDenoiser, SpecularDenoiser } from 'denoiser/realtime';
+import { Gi1Denoiser } from 'denoiser/ffx';
 import type { OidnArmSettings } from './chain.ts';
 import type { ArmCamera, ArmEntry, ArmInputs, ArmOutput, DenoiserArm } from './denoiser-arm.ts';
 
@@ -64,6 +65,63 @@ class JointArm implements DenoiserArm {
   }
 }
 
+/** The part of a one-signal den denoiser the pair arm uses. */
+interface SignalDenoiser {
+  readonly gpuTimings?: ReadonlyMap<string, number>;
+  configure(config: { width: number; height: number }): void;
+  dispatch(inputs: never, guides: never, camera: never): GPUTexture;
+  resetHistory(): void;
+  dispose(): void;
+}
+
+/** Two different denoisers, one per signal. They return demodulated signals: the chain multiplies by the albedo and specular factors. */
+class PairArm implements DenoiserArm {
+  private d: SignalDenoiser | null = null;
+  private s: SignalDenoiser | null = null;
+  constructor(
+    readonly id: string,
+    readonly label: string,
+    private readonly device: GPUDevice,
+    private readonly makeDiffuse: (device: GPUDevice) => SignalDenoiser,
+    private readonly makeSpecular: (device: GPUDevice) => SignalDenoiser,
+  ) {}
+
+  configure(width: number, height: number): void {
+    this.dispose();
+    this.d = this.makeDiffuse(this.device);
+    this.s = this.makeSpecular(this.device);
+    this.d.configure({ width, height });
+    this.s.configure({ width, height });
+  }
+
+  dispatch(i: ArmInputs): ArmOutput {
+    const t = i.tex;
+    const guides = armGuides(i) as never;
+    const camera = i.camera as ArmCamera as never;
+    const diffuse = (this.d as SignalDenoiser).dispatch({ radiance: t.diffuse, hitDistance: t.hitD } as never, guides, camera);
+    const specular = (this.s as SignalDenoiser).dispatch({ radiance: t.specular, hitDistance: t.hitS } as never, guides, camera);
+    return { kind: 'split', diffuse, specular, remodulated: false };
+  }
+
+  resetHistory(): void {
+    this.d?.resetHistory();
+    this.s?.resetHistory();
+  }
+
+  gpuMs(): number | null {
+    const a = sumTimings(this.d?.gpuTimings);
+    const b = sumTimings(this.s?.gpuTimings);
+    return a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+  }
+
+  dispose(): void {
+    this.d?.dispose();
+    this.s?.dispose();
+    this.d = null;
+    this.s = null;
+  }
+}
+
 /** One arm of the shoot-out list. `builtin` arms run the chain's own branches; the others are `DenoiserArm`s made by `create`; `disabled` says why an arm cannot run. */
 export interface ShootoutArm extends Partial<ArmEntry> {
   id: string;
@@ -102,6 +160,19 @@ export const ARMS: ShootoutArm[] = [
     label: 'Recurrent filter',
     blurb: 'A newer filter that keeps one blurred history and follows reflections back to where they came from. Look for steadier reflections; edges can go soft.',
     create: async (device) => new JointArm('recurrent', 'recurrent', device, { filter: 'recurrent', diffuse: { filter: 'recurrent' }, specular: { filter: 'recurrent' } }),
+  },
+  {
+    id: 'gi1+svgf-auto',
+    label: 'GI-1.0 + A-SVGF reflections',
+    blurb: "AMD's GI-1.0 denoiser for bounce light, with the lag-detecting filter on reflections. Look for smooth, stable light on the walls and floor.",
+    create: async (device) =>
+      new PairArm(
+        'gi1+svgf-auto',
+        'gi-1.0 + a-svgf',
+        device,
+        (d) => new Gi1Denoiser(d, { timestamps: true }) as unknown as SignalDenoiser,
+        (d) => new SpecularDenoiser(d, { antiLag: 'auto', timestamps: true } as never) as unknown as SignalDenoiser,
+      ),
   },
 ];
 
