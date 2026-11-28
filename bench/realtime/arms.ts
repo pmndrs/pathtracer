@@ -281,10 +281,34 @@ export const ARMS: ShootoutArm[] = [
       ),
   },
   {
+    id: 'oidn2',
+    label: 'OIDN 2 (fast, every frame)',
+    blurb: "Intel's neural network denoiser with the small network, run on every frame. Look for very clean flat areas and a loss of fine texture.",
+    builtin: { kind: 'oidn', oidn: { moving: 'fast', stillSamples: Infinity, hold: false } },
+  },
+  {
+    id: 'oidn2-progressive',
+    label: 'OIDN 2 (progressive)',
+    blurb: 'The same network, but it averages frames while the camera is still and switches to a bigger network once there are enough. Hold the camera still and watch the picture sharpen.',
+    builtin: { kind: 'oidn' },
+  },
+  {
     id: 'accumulate',
     label: 'Accumulate (no denoiser)',
     blurb: 'Just averages frames while the camera is still, with no denoiser at all. It shows how clean a still picture gets, and the moment you move it is grainy again.',
     create: async (device) => new AccumulateArm(device),
+  },
+  {
+    id: 'raw',
+    label: 'Raw (1 sample per pixel)',
+    blurb: 'The noisy frame straight from the path tracer. Look at it to see how much noise every other entry has to remove (it is for looking only, not for numbers).',
+    builtin: { kind: 'none' },
+  },
+  {
+    id: 'oidn3',
+    label: 'OIDN 3',
+    blurb: 'The next version of the neural denoiser.',
+    disabled: 'not released yet',
   },
 ];
 
