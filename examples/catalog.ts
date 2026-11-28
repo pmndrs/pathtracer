@@ -516,6 +516,29 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     check: { samples: 8 },
   },
   {
+    slug: 'realtime-shootout',
+    path: 'realtime/shootout/',
+    title: 'Denoiser shoot-out',
+    summary: 'Two denoisers on the same one-sample-per-pixel frames, side by side with a draggable divider: temporal filters, a neural network, plain averaging and the raw frame.',
+    description:
+      'The path tracer takes one sample per pixel per frame once; two copies of the real-time chain pack the same planes and each runs the denoiser picked for its side, then the upscaler. ' +
+      'The entries are the temporal filters of `denoiser/realtime` (plain, with the SVGF paper settings, with a lag detector, recurrent), the AMD reflection denoiser of `denoiser/ffx`, the OIDN network ' +
+      '(small every frame, or averaging while still), the plain average of a still camera and the raw frame. An entry the installed `denoiser` package does not have is listed as disabled with the reason. ' +
+      'Under each picker are two plain sentences on what to look for, and a small readout of the denoiser\'s GPU time.',
+    brief: {
+      kind: 'quality',
+      shows: 'How much the choice of denoiser matters at one sample per pixel: the same frames come out calm, sharp or laggy depending on the denoiser, and no entry is best at all three. The raw frame and the plain average are the baselines.',
+      tryThis: ['Drag the divider and hold the camera still: look for flicker (calm) and for how sharp the walls and the box edges are (detail)', 'Turn on orbit by itself: look for trails behind moving shadows and edges (lag)', 'Put a neural network on one side and a temporal filter on the other, then stop orbiting and watch the network sharpen'],
+      compare: 'The raw 1 sample per pixel frame on one side, or the plain average of frames while the camera is still (what a denoiser is trying to reach); then any two entries against each other',
+    },
+    category: 'realtime',
+    status: 'experimental',
+    tags: ['realtime', 'denoiser', 'SVGF', 'OIDN', 'comparison', 'split view'],
+    docs: 'pathtracer/realtime',
+    source: 'examples/realtime/shootout',
+    check: { samples: 8 },
+  },
+  {
     slug: 'realtime-restir',
     path: 'realtime/restir/',
     title: 'ReSTIR DI in real time',

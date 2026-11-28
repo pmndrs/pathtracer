@@ -167,13 +167,21 @@ const COMPOSITE_WGSL = /* wgsl */ `
 @group(0) @binding(3) var specF: texture_2d<f32>;
 @group(0) @binding(4) var outColor: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var emission: texture_2d<f32>;
+@group(0) @binding(6) var albedo: texture_2d<f32>;
+// x = 1: the denoiser's outputs are already remodulated (the joint SVGF); 0: they are lighting only, multiplied by the surface colour here.
+@group(0) @binding(7) var<uniform> mode: vec4u;
 @compute @workgroup_size(8, 8)
 fn chainComposite(@builtin(global_invocation_id) gid: vec3u) {
   let size = textureDimensions(outColor);
   if (gid.x >= size.x || gid.y >= size.y) { return; }
   let q = gid.xy;
   var c = textureLoad(raw, q, 0).xyz;
-  if (textureLoad(specF, q, 0).w > 0.5) { c = textureLoad(diffuse, q, 0).xyz + textureLoad(specular, q, 0).xyz + textureLoad(emission, q, 0).xyz; }
+  if (textureLoad(specF, q, 0).w > 0.5) {
+    var d = textureLoad(diffuse, q, 0).xyz;
+    var s = textureLoad(specular, q, 0).xyz;
+    if (mode.x == 0u) { d = d * textureLoad(albedo, q, 0).xyz; s = s * textureLoad(specF, q, 0).xyz; }
+    c = d + s + textureLoad(emission, q, 0).xyz;
+  }
   textureStore(outColor, q, vec4f(max(c, vec3f(0.0)), 1.0));
 }
 `;
@@ -249,11 +257,47 @@ export interface OidnSettings {
   stillFrames: number;
   /** After the `still` network ran, keep that frame: no tracing or denoising until the camera moves. */
   hold: boolean;
+  /** Average the frames of a still camera before the network sees them (default true). Off: the network gets every raw frame as it is. */
+  average?: boolean;
 }
 
 export const DEFAULT_OIDN: OidnSettings = { moving: 'fast', still: 'balanced', stillFrames: 8, hold: true };
 
 export type DenoiserKind = 'svgf' | 'oidn' | 'none';
+/** `accumulate`: the plain running mean of a still camera's frames, no denoiser (it restarts when the camera moves). */
+export type ChainDenoiser = DenoiserKind | 'accumulate';
+/**
+ * The filters behind `svgf` (all from `denoiser/realtime` and `denoiser/ffx`): `default` the package's own settings; `paper` the SVGF paper's;
+ * `auto` with the lag detector; `recurrent` the one-history filter; `auto+ffx` the lag-detecting filter on bounce light and AMD's reflection
+ * denoiser on shiny surfaces; `gi1+auto` AMD's GI-1.0 denoiser on bounce light (needs a `denoiser` that exports `Gi1Denoiser`: `chainFeatures`).
+ */
+export type SvgfVariant = 'default' | 'paper' | 'auto' | 'recurrent' | 'auto+ffx' | 'gi1+auto';
+
+/** What the installed `denoiser` package has: pages show the arms that need more as disabled. */
+export async function chainFeatures(): Promise<{ gi1: boolean; ffxReflection: boolean }> {
+  const ffx = (await import('denoiser/ffx')) as Record<string, unknown>;
+  return { gi1: typeof ffx['Gi1Denoiser'] === 'function', ffxReflection: typeof ffx['FfxReflectionDenoiser'] === 'function' };
+}
+
+/** The part of a one-signal denoiser the pair variants use. */
+interface SignalDenoiser {
+  readonly gpuTimings?: ReadonlyMap<string, number>;
+  configure(config: { width: number; height: number }): void;
+  dispatch(inputs: never, guides: never, camera: never): GPUTexture;
+  resetHistory(): void;
+  dispose(): void;
+}
+
+/** SVGF as the paper has it (what the bench's `svgf` arm pins; newer package defaults added anti-lag, young-pixel weights and a soft normal test). */
+const SVGF_PAPER = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store' };
+
+/** Sum of the last per-pass GPU times of a denoiser (ms); null when it has none (no `timestamp-query`). */
+function sumTimings(timings: ReadonlyMap<string, number> | undefined): number | null {
+  if (!timings || timings.size === 0) return null;
+  let sum = 0;
+  for (const v of timings.values()) sum += v;
+  return sum;
+}
 export type ChainStage = 'raw' | 'denoised' | 'final';
 export type UpscalePath = 'temporal' | 'spatial' | 'bilinear';
 
@@ -263,12 +307,20 @@ export class RealtimeChain {
   readonly device: GPUDevice;
   readonly s: RealtimeChainSettings;
   /** The denoiser: SVGF (temporal, demodulated), OIDN (neural, per frame) or none (the raw frame goes to the upscaler). Switch with `setDenoiser`. */
-  private kindValue: DenoiserKind = 'svgf';
+  private kindValue: ChainDenoiser = 'svgf';
+  /** Which filter `svgf` runs (`setSvgfVariant`). */
+  variant: SvgfVariant = 'default';
+  /** Off: the denoised frame is not upscaled (read the `denoised` stage at render size). */
+  upscaleOn = true;
+  /** Wall ms of the last `post` call up to its return (an OIDN `post` waits for its network, so that includes the network). */
+  lastPostMs = 0;
+  private pair: { diffuse: SignalDenoiser; specular: SignalDenoiser } | null = null;
+  private readonly compositeParams: GPUBuffer;
   oidn: OidnSettings = { ...DEFAULT_OIDN };
   /** What the last `post` ran (the OIDN network and frame count, or the denoiser kind). */
   lastDenoiser = '';
   private path: UpscalePath = 'temporal';
-  private readonly svgf: DiffuseSpecularDenoiser;
+  private svgf: DiffuseSpecularDenoiser;
   private readonly oidnPrepPipe: GPUComputePipeline;
   private readonly oidnParams: GPUBuffer;
   private readonly oidnProg: GPUBuffer;
@@ -303,6 +355,8 @@ export class RealtimeChain {
   private prevView: Float32Array | null = null;
   private prevProj: Float32Array | null = null;
   private resetNext = true;
+  /** The upscaler skipped frames (it was off): its history restarts when it is back. */
+  private upscalerStale = false;
 
   private constructor(device: GPUDevice, s: RealtimeChainSettings, parts: {
     svgf: DiffuseSpecularDenoiser; oidnPrepPipe: GPUComputePipeline; oidnParams: GPUBuffer; oidnProg: GPUBuffer; oidnTex: RealtimeChain['oidnTex']; upscaler: UpscalerCore; sums: GPUBuffer; packBuf: GPUBuffer; packParams: GPUBuffer; accumParams: GPUBuffer;
@@ -312,6 +366,8 @@ export class RealtimeChain {
     this.device = device;
     this.s = s;
     this.svgf = parts.svgf;
+    this.compositeParams = device.createBuffer({ label: 'chain composite params', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(this.compositeParams, 0, new Uint32Array([1, 0, 0, 0]));
     this.oidnPrepPipe = parts.oidnPrepPipe;
     this.oidnParams = parts.oidnParams;
     this.oidnProg = parts.oidnProg;
@@ -368,7 +424,7 @@ export class RealtimeChain {
       }),
       device.createComputePipelineAsync({ label: 'chain oidn prep', layout: 'auto', compute: { module: module(OIDN_PREP_WGSL, 'oidn prep'), entryPoint: 'chainOidnPrep' } }),
     ]);
-    const storageTex = TEX | GPUTextureUsage.STORAGE_BINDING;
+    const storageTex = TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T;
     const oidnTex = { color: mk('oidn color', 'rgba16float', storageTex), albedo: mk('oidn albedo', 'rgba16float', storageTex), normal: mk('oidn normal', 'rgba16float', storageTex) };
     const oidnProg = device.createBuffer({ label: 'chain oidn mean', size: n * 3 * 16, usage: GPUBufferUsage.STORAGE });
     const oidnParams = device.createBuffer({ label: 'chain oidn params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -384,18 +440,79 @@ export class RealtimeChain {
     return new RealtimeChain(device, s, { svgf, oidnPrepPipe, oidnParams, oidnProg, oidnTex, upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthGroup, stride8, stride4, base4, tex, depth, color });
   }
 
-  get denoiser(): DenoiserKind {
+  get denoiser(): ChainDenoiser {
     return this.kindValue;
   }
 
   /** Switches the denoiser; the histories and OIDN's average restart. Picking OIDN starts loading its networks. */
-  setDenoiser(kind: DenoiserKind): void {
+  setDenoiser(kind: ChainDenoiser): void {
     this.kindValue = kind;
     this.oidnCount = 0;
     this.oidnCamera = '';
     this.oidnHeld = false;
     this.resetNext = true;
     if (kind === 'oidn') void this.ready();
+  }
+
+  /**
+   * Picks the filter `svgf` runs. Async because the AMD denoisers load from `denoiser/ffx` on demand; rejects when the installed `denoiser`
+   * lacks one (`chainFeatures`) or does not take an option. The old filter stays until the new one is built.
+   */
+  async setSvgfVariant(variant: SvgfVariant): Promise<void> {
+    const { width, height } = this.s;
+    const device = this.device;
+    const { DiffuseDenoiser, DiffuseSpecularDenoiser, SpecularDenoiser } = await import('denoiser/realtime');
+    const ffx = (await import('denoiser/ffx')) as Record<string, unknown>;
+    let joint: DiffuseSpecularDenoiser | null = null;
+    let pair: { diffuse: SignalDenoiser; specular: SignalDenoiser } | null = null;
+    const jointWith = (options: Record<string, unknown>) => new DiffuseSpecularDenoiser(device, { ...options, remodulate: true, timestamps: true } as never);
+    if (variant === 'default') joint = jointWith({});
+    else if (variant === 'paper') joint = jointWith(SVGF_PAPER);
+    else if (variant === 'auto') joint = jointWith({ antiLag: 'auto' });
+    else if (variant === 'recurrent') joint = jointWith({ filter: 'recurrent', diffuse: { filter: 'recurrent' }, specular: { filter: 'recurrent' } });
+    else if (variant === 'auto+ffx') {
+      const Reflection = ffx['FfxReflectionDenoiser'] as (new (d: GPUDevice, o: unknown) => SignalDenoiser) | undefined;
+      if (!Reflection) throw new Error('the installed denoiser has no FfxReflectionDenoiser');
+      pair = { diffuse: new DiffuseDenoiser(device, { antiLag: 'auto', timestamps: true } as never) as unknown as SignalDenoiser, specular: new Reflection(device, { timestamps: true }) };
+    } else {
+      const Gi1 = ffx['Gi1Denoiser'] as (new (d: GPUDevice, o: unknown) => SignalDenoiser) | undefined;
+      if (!Gi1) throw new Error('the installed denoiser has no Gi1Denoiser');
+      pair = { diffuse: new Gi1(device, { timestamps: true }), specular: new SpecularDenoiser(device, { antiLag: 'auto', timestamps: true } as never) as unknown as SignalDenoiser };
+    }
+    try {
+      if (joint) joint.configure({ width, height });
+      else {
+        pair!.diffuse.configure({ width, height });
+        pair!.specular.configure({ width, height });
+      }
+    } catch (error) {
+      joint?.dispose();
+      pair?.diffuse.dispose();
+      pair?.specular.dispose();
+      throw error;
+    }
+    this.pair?.diffuse.dispose();
+    this.pair?.specular.dispose();
+    this.pair = pair;
+    // A pair leaves the joint filter in place (idle, never dispatched while the pair is set), so `svgf` always holds a live one.
+    if (joint) {
+      this.svgf.dispose();
+      this.svgf = joint;
+    }
+    this.variant = variant;
+    this.device.queue.writeBuffer(this.compositeParams, 0, new Uint32Array([pair ? 0 : 1, 0, 0, 0]));
+    this.resetNext = true;
+  }
+
+  /** Sum of the last per-pass GPU times of the current filter (ms): null for OIDN, accumulate, none, or without `timestamp-query`. */
+  gpuMs(): number | null {
+    if (this.kindValue !== 'svgf') return null;
+    if (this.pair) {
+      const a = sumTimings(this.pair.diffuse.gpuTimings);
+      const b = sumTimings(this.pair.specular.gpuTimings);
+      return a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+    }
+    return sumTimings((this.svgf as unknown as { gpuTimings?: ReadonlyMap<string, number> }).gpuTimings);
   }
 
   /** Loads the OIDN networks of the current settings (the first `post` waits for them anyway). */
@@ -492,40 +609,78 @@ export class RealtimeChain {
     this.resetNext = false;
     if (reset) {
       this.svgf.resetHistory();
+      this.pair?.diffuse.resetHistory();
+      this.pair?.specular.resetHistory();
       this.prevView = view;
       this.prevProj = proj;
     }
-    if (this.kindValue === 'oidn') return this.postOidn(camera, reset, deltaTime, view, proj);
+    const started = performance.now();
+    if (this.kindValue === 'oidn') return this.postOidn(camera, reset, deltaTime, view, proj, started);
     const t = this.tex;
     const encoder = this.device.createCommandEncoder({ label: 'chain composite' });
     if (this.kindValue === 'svgf') {
-      const out = this.svgf.dispatchBoth(
-        { diffuse: { radiance: t.diffuse, hitDistance: t.hitD }, specular: { radiance: t.specular, hitDistance: t.hitS, demodulation: t.specF } } as never,
-        { depth: this.depth, normal: t.normal, motion: t.motion, roughness: t.roughness, albedo: t.albedo, viewZ: t.viewZ, motionZ: t.motionZ },
-        { view, projection: proj, prevView: this.prevView!, prevProjection: this.prevProj!, near, far, jitter: [0, 0], position: [...camera.position] as [number, number, number] },
-      ) as unknown as { diffuse: GPUTexture; specular: GPUTexture };
-      const group = this.device.createBindGroup({ layout: this.compositePipe.getBindGroupLayout(0), entries: [out.diffuse.createView(), out.specular.createView(), t.raw.createView(), t.specF.createView(), this.color.createView(), t.emission.createView()].map((resource, binding) => ({ binding, resource })) });
+      const guides = { depth: this.depth, normal: t.normal, motion: t.motion, roughness: t.roughness, albedo: t.albedo, viewZ: t.viewZ, motionZ: t.motionZ };
+      const frameCamera = { view, projection: proj, prevView: this.prevView!, prevProjection: this.prevProj!, near, far, jitter: [0, 0] as [number, number], position: [...camera.position] as [number, number, number] };
+      let out: { diffuse: GPUTexture; specular: GPUTexture };
+      if (this.pair) {
+        // Two denoisers, one per signal: they return lighting only, the composite multiplies by the surface colour.
+        out = {
+          diffuse: this.pair.diffuse.dispatch({ radiance: t.diffuse, hitDistance: t.hitD } as never, guides as never, frameCamera as never),
+          specular: this.pair.specular.dispatch({ radiance: t.specular, hitDistance: t.hitS } as never, guides as never, frameCamera as never),
+        };
+      } else {
+        out = this.svgf.dispatchBoth(
+          { diffuse: { radiance: t.diffuse, hitDistance: t.hitD }, specular: { radiance: t.specular, hitDistance: t.hitS, demodulation: t.specF } } as never,
+          guides,
+          frameCamera,
+        ) as unknown as { diffuse: GPUTexture; specular: GPUTexture };
+      }
+      const group = this.device.createBindGroup({
+        layout: this.compositePipe.getBindGroupLayout(0),
+        entries: [out.diffuse.createView(), out.specular.createView(), t.raw.createView(), t.specF.createView(), this.color.createView(), t.emission.createView(), t.albedo.createView(), { buffer: this.compositeParams }].map((resource, binding) => ({ binding, resource: resource as GPUBindingResource })),
+      });
       const pass = encoder.beginComputePass({ label: 'chain composite' });
       pass.setPipeline(this.compositePipe);
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
       pass.end();
+    } else if (this.kindValue === 'accumulate') {
+      // The OIDN prep pass holds the running mean of the raw frames of a still camera; the mean is the picture.
+      this.prepOidn(encoder, camera, reset);
+      encoder.copyTextureToTexture({ texture: this.oidnTex.color }, { texture: this.color }, { width: w, height: h });
+      this.lastDenoiser = `accumulate, ${this.oidnCount} frame${this.oidnCount === 1 ? '' : 's'} averaged`;
     } else {
       encoder.copyTextureToTexture({ texture: t.raw }, { texture: this.color }, { width: w, height: h });
     }
     this.device.queue.submit([encoder.finish()]);
-    this.lastDenoiser = this.kindValue;
-    this.upscale(camera, reset, deltaTime, view, proj);
+    if (this.kindValue !== 'accumulate') this.lastDenoiser = this.kindValue === 'svgf' ? `SVGF (${this.variant})` : this.kindValue;
+    this.finish(camera, reset, deltaTime, view, proj, started);
   }
 
   /**
    * OIDN on this frame: the progressive mean of a still camera (restarted when it moves or after a cut), the `moving` network until
    * `stillFrames` frames are averaged, then the `still` network (and with `hold` the frame is kept). Waits for the network; writes `color`.
    */
-  private async postOidn(camera: PtLookAtCamera, cut: boolean, deltaTime: number, view: Float32Array, proj: Float32Array): Promise<void> {
+  private async postOidn(camera: PtLookAtCamera, cut: boolean, deltaTime: number, view: Float32Array, proj: Float32Array, started: number): Promise<void> {
+    const prep = this.device.createCommandEncoder({ label: 'chain oidn prep' });
+    this.prepOidn(prep, camera, cut);
+    this.device.queue.submit([prep.finish()]);
+    const o = this.oidn;
+    const still = this.oidnCount >= o.stillFrames;
+    const quality = still ? o.still : o.moving;
+    const net = await this.net(quality);
+    const out = await net.denoiseTextures({ color: this.oidnTex.color, albedo: this.oidnTex.albedo, normal: this.oidnTex.normal, hdr: true, output: this.color, transfer: 'linear' });
+    if (!out) throw new Error('OIDN: the run was aborted');
+    this.lastDenoiser = `OIDN ${quality === 'fast' ? 'small' : 'standard'} network, ${this.oidnCount} frame${this.oidnCount === 1 ? '' : 's'} averaged`;
+    if (still && o.hold) this.oidnHeld = true;
+    this.finish(camera, cut, deltaTime, view, proj, started);
+  }
+
+  /** Records the OIDN input pass (the progressive mean of the raw frame, albedo and view-space normal) into `encoder`. */
+  private prepOidn(encoder: GPUCommandEncoder, camera: PtLookAtCamera, cut: boolean): void {
     const { width: w, height: h } = this.s;
     const key = cameraKey(camera);
-    const moved = cut || key !== this.oidnCamera;
+    const moved = cut || key !== this.oidnCamera || this.oidn.average === false;
     this.oidnCamera = key;
     this.oidnCount = moved ? 1 : this.oidnCount + 1;
     this.oidnHeld = false;
@@ -550,26 +705,27 @@ export class RealtimeChain {
         { binding: 7, resource: this.oidnTex.normal.createView() },
       ],
     });
-    const encoder = this.device.createCommandEncoder({ label: 'chain oidn prep' });
     const pass = encoder.beginComputePass({ label: 'chain oidn prep' });
     pass.setPipeline(this.oidnPrepPipe);
     pass.setBindGroup(0, this.oidnGroup);
     pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
     pass.end();
-    this.device.queue.submit([encoder.finish()]);
-    const o = this.oidn;
-    const still = this.oidnCount >= o.stillFrames;
-    const quality = still ? o.still : o.moving;
-    const net = await this.net(quality);
-    const out = await net.denoiseTextures({ color: this.oidnTex.color, albedo: this.oidnTex.albedo, normal: this.oidnTex.normal, hdr: true, output: this.color, transfer: 'linear' });
-    if (!out) throw new Error('OIDN: the run was aborted');
-    this.lastDenoiser = `OIDN ${quality === 'fast' ? 'small' : 'standard'} network, ${this.oidnCount} frame${this.oidnCount === 1 ? '' : 's'} averaged`;
-    if (still && o.hold) this.oidnHeld = true;
-    this.upscale(camera, cut, deltaTime, view, proj);
+  }
+
+  /** End of a `post`: the upscaler (when on), the camera the next frame reprojects through, the timing. */
+  private finish(camera: PtLookAtCamera, reset: boolean, deltaTime: number, view: Float32Array, proj: Float32Array, started: number): void {
+    if (this.upscaleOn) this.upscale(camera, reset || this.upscalerStale, deltaTime, view, proj);
+    else {
+      this.prevView = view;
+      this.prevProj = proj;
+      this.upscalerStale = true;
+    }
+    this.lastPostMs = performance.now() - started;
   }
 
   private upscale(camera: PtLookAtCamera, reset: boolean, deltaTime: number, view: Float32Array, proj: Float32Array): void {
     const { near, far } = this.s;
+    this.upscalerStale = false;
     this.upscaler.dispatch({ color: this.color, depth: this.depth, velocity: this.tex.motion, reset, deltaTime }, { near, far, perspective: true });
     this.prevView = view;
     this.prevProj = proj;
@@ -601,10 +757,12 @@ export class RealtimeChain {
 
   destroy(): void {
     this.svgf.dispose();
+    this.pair?.diffuse.dispose();
+    this.pair?.specular.dispose();
     this.upscaler.dispose();
     // dispose() keeps the device (destroyDevice() would take ours down with it).
     for (const net of this.oidnNets.values()) void net.then((d) => d.dispose(), () => {});
-    for (const b of [this.sums, this.packBuf, this.packParams, this.accumParams, this.oidnParams, this.oidnProg]) b.destroy();
+    for (const b of [this.sums, this.packBuf, this.packParams, this.accumParams, this.oidnParams, this.oidnProg, this.compositeParams]) b.destroy();
     for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color]) t.destroy();
   }
 }
