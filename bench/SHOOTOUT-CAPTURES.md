@@ -31,6 +31,7 @@ node tools/rt-capture/validate.mjs C:/dev/pt-shootout/captures/pt-sponza-lamps-s
 | `pt-sponza-glossy-orbit` | `scene=sponza-glossy path=orbit` |
 | `pt-cornell-still` | `scene=cornell path=still` |
 | `pt-cornell-orbit` | `scene=cornell path=orbit` |
+| `pt-classroom-still` | `scene=hero-classroom path=still name=pt-classroom-still` (prepare it first: `python bench/hero/prepare.py classroom --blender <blender>`) |
 
 Scenes need their web export first: `node bench/adapters/export-scenes.ts sponza-lamps` (and `sponza-glossy`, `cornell`).
 A fresh checkout also needs `bench/assets/generated` and `bench/assets/downloads` copied from a prepared one.
@@ -58,7 +59,7 @@ A fresh checkout also needs `bench/assets/generated` and `bench/assets/downloads
 
 ## Made so far (RTX 3060 laptop, 2026-11-29)
 
-All seven validate. Reference size depends on how fast the GPU was when the run started (a hot card runs the kernel
+All eight validate. Reference size depends on how fast the GPU was when the run started (a hot card runs the kernel
 3 to 4 times slower), so the orbits that came out at 64 spp could do more on a cool card.
 
 | capture | size | frames | reference spp | page time |
@@ -70,5 +71,6 @@ All seven validate. Reference size depends on how fast the GPU was when the run 
 | `pt-sponza-glossy-orbit` | 960x540 | 48 | 64 | 245 s |
 | `pt-cornell-still` | 512x512 | 48 | 2048 | 24 s |
 | `pt-cornell-orbit` | 512x512 | 48 | 256 | 69 s |
+| `pt-classroom-still` | 960x540 | 48 | 2048 | 106 s |
 
 One reference sample of Sponza at 960x540 took 35 to 160 ms depending on the card's temperature.

@@ -19,6 +19,7 @@ import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
 import { getArgs, numberArg, reportError, reportResult, watchDevice } from '../runner/page-client.ts';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { getScene } from '../scenes/index.ts';
+import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import { PIPE_FAR, PIPE_NEAR, projectionMatrix, viewMatrix, worldMatrix } from '../realtime/chain-math.ts';
 import { captureName, poseCount, shootoutFrames, type ShootoutPath } from '../realtime/shootout-paths.ts';
 
@@ -183,7 +184,7 @@ try {
   if (typeof __BENCH_RT_CAPTURE__ !== 'string') throw new Error('den checkout not found: the runner could not locate tools/rt-capture (link the denoiser package)');
   const { CaptureWriter } = (await import(/* @vite-ignore */ `${__BENCH_RT_CAPTURE__}/writer.ts`)) as { CaptureWriter: new (device: GPUDevice, name: string) => CaptureWriterLike };
 
-  const scene = getScene(sceneName);
+  const scene = isInterior(sceneName) ? await loadInterior(sceneName) : getScene(sceneName);
   const wide = Math.abs(scene.film.width / scene.film.height - 16 / 9) < 0.01;
   const [width, height] = wide ? ((args.res ?? '960x540').split('x').map(Number) as [number, number]) : [scene.film.width, scene.film.height];
   const n = width * height;

@@ -22,6 +22,7 @@ import { PipelineArm, readTextureRgba16f, type PipelineSettings } from '../realt
 import { ARMS, armById, sumTimings } from '../realtime/arms.ts';
 import { FlyCamera, flyInputFromCodes } from '../realtime/fly-camera.ts';
 import { getScene } from '../scenes/index.ts';
+import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 
 const SCENES = ['cornell', 'sponza-lamps', 'sponza-glossy'];
@@ -102,7 +103,7 @@ async function buildRig(sceneName: string, res: string, jitter: Jitter, previous
     for (const s of previous.sides) s.pa.destroy();
     previous.adapter.dispose();
   }
-  const scene = getScene(sceneName);
+  const scene = isInterior(sceneName) ? await loadInterior(sceneName) : getScene(sceneName);
   const wide = Math.abs(scene.film.width / scene.film.height - 16 / 9) < 0.01;
   const [width, height] = wide ? (res.split('x').map(Number) as [number, number]) : [scene.film.width, scene.film.height];
   const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth: 2, rrStartDepth: 0, ...(jitter !== 'sampler' ? { cameraJitter: 'engine' as const } : {}) });
