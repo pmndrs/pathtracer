@@ -89,3 +89,12 @@ spread over the pixel), which is what a history over the jitter settles to. `pat
 | `pt-sponza-white-strafe-jitter` | `scene=sponza-white path=strafe frames=64 jitter=upscaler res=640x360` |
 | `pt-classroom-still-jitter` | `scene=hero-classroom path=still frames=64 jitter=upscaler res=640x360 name=pt-classroom-still-jitter` |
 | `pt-classroom-strafe-jitter` | `scene=hero-classroom path=strafe frames=64 jitter=upscaler res=640x360 name=pt-classroom-strafe-jitter` |
+
+Two more options for the jitter bench:
+
+- `guides=centre` (with `jitter=upscaler`): the guide buffers come from a second trace at the pixel centre; the radiance
+  stays jittered and demodulated by its own hit. The name gets `-cguides`. Captures: the four above with `guides=centre`
+  (Classroom strafe at `refSpp=128` to fit the cap).
+- `phaseRef=<spp>` (with `jitter=upscaler path=still`): also writes `diffuse_phase_ref`, the reference traced at the
+  frame's own jitter offset, one per phase. Captures: `pt-sponza-white-still-jitter-ph`, `pt-classroom-still-jitter-ph`
+  (`phaseRef=256`; their noisy frames are byte-identical to the captures without it).

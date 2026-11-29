@@ -9,6 +9,9 @@
  *       minSpp=64  budget=470 (seconds of page wall time the capture may take: the reference spp is lowered to the largest power of two that fits)
  *       jitter=centre|upscaler (upscaler: frame f is traced at offset f of the upscaler's own sequence for `ratio`, default 2; the offset is in the frame's
  *       camera.jitter and the reference is averaged over the pixel area)  path=strafe (sideways move, one pose per frame)
+ *       guides=jittered|centre (jitter=upscaler only; centre: the guide buffers depth, viewz, normal, roughness, motion, motion_z, albedo and f0 come from a
+ *       second trace at the pixel centre, the radiance stays jittered and demodulated by its own hit; name gets -cguides)
+ *       phaseRef=<spp> (jitter=upscaler, path=still: also writes diffuse_phase_ref, the reference traced at the frame's own jitter offset, one per phase)
  *       switchFrame=24  name=<capture folder, default pt-<scene>-<path>>  res=960x540 (a scene whose film is not 16:9 uses its film)
  *
  * The kernel is the real-time preset (frame planes, blue noise, maxDepth 2, no Russian roulette, engine jitter fixed at the pixel centre). Every frame is one
@@ -184,6 +187,10 @@ try {
   const ratio = numberArg(args, 'ratio', 2);
   const jitterSeq = jittered ? generateJitterSequence(getJitterPhaseCount(ratio)) : [[0, 0] as [number, number]];
   const jitterOf = (f: number): [number, number] => jitterSeq[f % jitterSeq.length]!;
+  const guidesMode = args.guides ?? 'jittered';
+  if (guidesMode !== 'jittered' && guidesMode !== 'centre') throw new Error(`guides=${guidesMode}: jittered | centre`);
+  const centreGuides = jittered && guidesMode === 'centre';
+  const phaseSpp = jittered && path === 'still' ? numberArg(args, 'phaseRef', 0) : 0;
   /** Sample positions of the reference inside the pixel (jittered captures): the pixel-area average is what a history over the jitter converges to. */
   const areaSeq = generateJitterSequence(1024);
   const frameCount = numberArg(args, 'frames', 48);
@@ -202,7 +209,7 @@ try {
   const list = shootoutFrames(path, scene.camera as PtLookAtCamera, frameCount, switchFrame);
   const poses = poseCount(list);
   const lampsUsed = path === 'switch';
-  const name = args.name ?? captureName(scene.name, path) + (jittered ? '-jitter' : '');
+  const name = args.name ?? captureName(scene.name, path) + (jittered ? '-jitter' : '') + (centreGuides ? '-cguides' : '');
 
   // the kernel: real-time preset, engine jitter (fixed at the pixel centre), megakernel
   const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth, rrStartDepth: 0, cameraJitter: 'engine' });
@@ -229,12 +236,12 @@ try {
   };
 
   /** One noisy 1-spp frame at seed 1, frame index f. */
-  const noisy = async (f: number): Promise<PtFrame> => {
+  const noisy = async (f: number, jitter: [number, number] = jitterOf(f)): Promise<PtFrame> => {
     const fr = list[f]!;
     applyLamps(fr.lamps);
     kernel.setCamera(fr.camera);
     kernel.setPrevCamera(f === 0 ? fr.camera : list[f - 1]!.camera);
-    kernel.setCameraJitter(...jitterOf(f));
+    kernel.setCameraJitter(...jitter);
     kernel.setSeed(1);
     kernel.setFrameIndex(f);
     const e = device.createCommandEncoder();
@@ -244,10 +251,10 @@ try {
   };
 
   /** The mean of `spp` samples of planes 0 and 1 at one pose (8 per submit, one batch in flight). Returns the two planes as `n * 4` floats each. */
-  const reference = async (camera: PtLookAtCamera, spp: number, seed: number): Promise<{ diffuse: Float32Array; specular: Float32Array }> => {
+  const reference = async (camera: PtLookAtCamera, spp: number, seed: number, at?: [number, number]): Promise<{ diffuse: Float32Array; specular: Float32Array }> => {
     kernel.setCamera(camera);
     kernel.setPrevCamera(camera);
-    kernel.setCameraJitter(0, 0);
+    kernel.setCameraJitter(...(at ?? [0, 0]));
     kernel.setSeed(seed);
     kernel.setFrameIndex(0);
     {
@@ -256,9 +263,9 @@ try {
       device.queue.submit([e.finish()]);
     }
     // the jitter is read once per submit, so a jittered reference uses small batches: spp / 4 positions inside the pixel
-    const batch = jittered ? 4 : 8;
+    const batch = jittered && !at ? 4 : 8;
     for (let done = 0; done < spp; done += batch) {
-      if (jittered) kernel.setCameraJitter(...areaSeq[(done / batch) % areaSeq.length]!);
+      if (jittered && !at) kernel.setCameraJitter(...areaSeq[(done / batch) % areaSeq.length]!);
       const e = device.createCommandEncoder();
       for (let i = 0; i < Math.min(batch, spp - done); i++) {
         kernel.encode(e, 1);
@@ -300,7 +307,7 @@ try {
   })();
   // time per frame outside the reference: noisy render + readback, conversion, upload (about the same as the readback again)
   const perFrameOther = noisySeconds + convertSeconds + 1.5;
-  const projected = (spp: number) => elapsed() + (poses * spp * msPerSample) / 1000 + frameCount * perFrameOther;
+  const projected = (spp: number) => elapsed() + ((poses * spp + (phaseSpp > 0 ? Math.min(jitterSeq.length, frameCount) * phaseSpp : 0)) * msPerSample) / 1000 + frameCount * (perFrameOther + (centreGuides ? noisySeconds : 0));
   let refSpp = Math.max(minSpp, 2 ** Math.floor(Math.log2(wantSpp)));
   while (refSpp > minSpp && projected(refSpp) > budget) refSpp /= 2;
   const projectedSeconds = projected(refSpp);
@@ -322,6 +329,8 @@ try {
         maxDepth,
         sampler: 'bluenoise',
         jitter: jitterMode,
+        ...(centreGuides ? { guides: 'pixel centre (second trace); radiance and its demodulation are the jittered hit' } : {}),
+        ...(phaseSpp > 0 ? { phaseReference: `diffuse_phase_ref: ${phaseSpp} spp at the frame's own jitter offset, one per phase` } : {}),
         ...(jittered ? { jitterRatio: ratio, jitterPhases: jitterSeq.length, reference: 'pixel-area average (spp / 4 positions of a centred Halton(2,3))' } : {}),
         frameEmission: 'mirror',
         path,
@@ -336,6 +345,7 @@ try {
 
   const refs = new Map<number, { diffuse: Float32Array; specular: Float32Array }>();
   const refSeconds: number[] = [];
+  const phaseRefs = new Map<number, Float32Array>();
   let identityMax = 0;
   let flippedTotal = 0;
   let nonFiniteTotal = 0;
@@ -355,6 +365,18 @@ try {
     const ref = refs.get(fr.pose)!;
     if (path === 'orbit' || path === 'strafe') refs.delete(fr.pose - 1); // one pose per frame: keep memory flat
     const c = convert(frame, ref.diffuse, ref.specular, fr.camera, width, height);
+    if (centreGuides) {
+      const g = convert(await noisy(f, [0, 0]), ref.diffuse, ref.specular, fr.camera, width, height).buffers;
+      Object.assign(c.buffers, { depth: g.depth, viewz: g.viewz, normal: g.normal, roughness: g.roughness, motion: g.motion, motion_z: g.motion_z, albedo: g.albedo, f0: g.f0 });
+    }
+    if (phaseSpp > 0) {
+      const ph = f % jitterSeq.length;
+      if (!phaseRefs.has(ph)) {
+        const r = await reference(fr.camera, phaseSpp, 2000003 + ph, jitterOf(f));
+        phaseRefs.set(ph, convert(frame, r.diffuse, r.specular, fr.camera, width, height).buffers.diffuse_ref as Float32Array);
+      }
+      Object.assign(c.buffers, { diffuse_phase_ref: { data: phaseRefs.get(ph)!, channels: 3 } });
+    }
     identityMax = Math.max(identityMax, c.identityMaxRel);
     flippedTotal += c.flippedNormals;
     nonFiniteTotal += c.nonFinite;
