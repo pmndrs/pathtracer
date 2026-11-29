@@ -98,3 +98,9 @@ Two more options for the jitter bench:
 - `phaseRef=<spp>` (with `jitter=upscaler path=still`): also writes `diffuse_phase_ref`, the reference traced at the
   frame's own jitter offset, one per phase. Captures: `pt-sponza-white-still-jitter-ph`, `pt-classroom-still-jitter-ph`
   (`phaseRef=256`; their noisy frames are byte-identical to the captures without it).
+
+Display-resolution references, for scoring after the upscaler (page `shootout-dref`, same scene / path / frames / res args, `ratio=2`):
+one capture at 1280x720 with one frame per pose and two buffers, `beauty_ref_a` and `beauty_ref_b`: independent halves of the mean of
+diffuse x albedo, sampled over the display pixel. Captures: `pt-sponza-white-still-jitter-dref`, `pt-classroom-still-jitter-dref`
+(`spp=1024`), and for the strafes `...-strafe-jitter-dref-p16` (`poses=16,22,28,34`) and `-p40` (`poses=40,46,52,58`), 512 samples
+(256 for the Classroom `-p40`). den scores with `tools/rt-capture/jitter-edges-display.mjs`.
