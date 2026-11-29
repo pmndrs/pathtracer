@@ -54,7 +54,8 @@ A fresh checkout also needs `bench/assets/generated` and `bench/assets/downloads
 
 ## Page arguments
 
-`scene`, `path` (`still`, `orbit`, `switch`), `frames` (48), `refSpp` (most you want: 2048, or 256 for `orbit`),
+`scene`, `path` (`still`, `orbit`, `switch`, `strafe`), `frames` (48), `refSpp` (most you want: 2048, or 256 for `orbit` and `strafe`),
+`jitter` (`centre`, or `upscaler` for the jitter bench below), `ratio` (2: picks the length of the jitter sequence),
 `minSpp` (64), `budget` (470 s), `switchFrame` (24), `name`, `res` (960x540).
 
 ## Made so far (RTX 3060 laptop, 2026-11-29)
@@ -74,3 +75,17 @@ All eight validate. Reference size depends on how fast the GPU was when the run 
 | `pt-classroom-still` | 960x540 | 48 | 2048 | 106 s |
 
 One reference sample of Sponza at 960x540 took 35 to 160 ms depending on the card's temperature.
+
+## Jittered captures (jitter bench, den issue 51)
+
+`jitter=upscaler` traces frame f at offset f of the upscaler's own jitter sequence and writes the offset to the frame's
+`camera.jitter`. The guides are the jittered sample's. The reference is the average over the pixel area (the samples are
+spread over the pixel), which is what a history over the jitter settles to. `path=strafe` moves the camera sideways by
+0.15 m (sine, 120 frames per cycle), one reference per frame. The name gets `-jitter` appended.
+
+| capture | args |
+|---|---|
+| `pt-sponza-white-still-jitter` | `scene=sponza-white path=still frames=64 jitter=upscaler res=640x360` |
+| `pt-sponza-white-strafe-jitter` | `scene=sponza-white path=strafe frames=64 jitter=upscaler res=640x360` |
+| `pt-classroom-still-jitter` | `scene=hero-classroom path=still frames=64 jitter=upscaler res=640x360 name=pt-classroom-still-jitter` |
+| `pt-classroom-strafe-jitter` | `scene=hero-classroom path=strafe frames=64 jitter=upscaler res=640x360 name=pt-classroom-strafe-jitter` |

@@ -7,6 +7,8 @@
  *
  * Args: scene=sponza-lamps|sponza-glossy|cornell|...  path=still|orbit|switch  frames=48  refSpp=<max reference spp; default 2048 still / switch, 256 orbit>
  *       minSpp=64  budget=470 (seconds of page wall time the capture may take: the reference spp is lowered to the largest power of two that fits)
+ *       jitter=centre|upscaler (upscaler: frame f is traced at offset f of the upscaler's own sequence for `ratio`, default 2; the offset is in the frame's
+ *       camera.jitter and the reference is averaged over the pixel area)  path=strafe (sideways move, one pose per frame)
  *       switchFrame=24  name=<capture folder, default pt-<scene>-<path>>  res=960x540 (a scene whose film is not 16:9 uses its film)
  *
  * The kernel is the real-time preset (frame planes, blue noise, maxDepth 2, no Russian roulette, engine jitter fixed at the pixel centre). Every frame is one
@@ -21,6 +23,7 @@ import type { AdapterSummary } from '../runner/contract.ts';
 import { getScene } from '../scenes/index.ts';
 import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import { PIPE_FAR, PIPE_NEAR, projectionMatrix, viewMatrix, worldMatrix } from '../realtime/chain-math.ts';
+import { generateJitterSequence, getJitterPhaseCount } from '@pmndrs/upscaler/core';
 import { captureName, poseCount, shootoutFrames, type ShootoutPath } from '../realtime/shootout-paths.ts';
 
 declare const __BENCH_RT_CAPTURE__: string | null | undefined;
@@ -174,10 +177,18 @@ try {
   const args = getArgs();
   const sceneName = args.scene ?? 'sponza-lamps';
   const path = (args.path ?? 'still') as ShootoutPath;
-  if (!['still', 'orbit', 'switch'].includes(path)) throw new Error(`path=${path}: still | orbit | switch`);
+  if (!['still', 'orbit', 'switch', 'strafe'].includes(path)) throw new Error(`path=${path}: still | orbit | switch | strafe`);
+  const jitterMode = args.jitter ?? 'centre';
+  if (jitterMode !== 'centre' && jitterMode !== 'upscaler') throw new Error(`jitter=${jitterMode}: centre | upscaler`);
+  const jittered = jitterMode === 'upscaler';
+  const ratio = numberArg(args, 'ratio', 2);
+  const jitterSeq = jittered ? generateJitterSequence(getJitterPhaseCount(ratio)) : [[0, 0] as [number, number]];
+  const jitterOf = (f: number): [number, number] => jitterSeq[f % jitterSeq.length]!;
+  /** Sample positions of the reference inside the pixel (jittered captures): the pixel-area average is what a history over the jitter converges to. */
+  const areaSeq = generateJitterSequence(1024);
   const frameCount = numberArg(args, 'frames', 48);
   const switchFrame = numberArg(args, 'switchFrame', Math.floor(frameCount / 2));
-  const wantSpp = numberArg(args, 'refSpp', path === 'orbit' ? 256 : 2048);
+  const wantSpp = numberArg(args, 'refSpp', path === 'orbit' || path === 'strafe' ? 256 : 2048);
   const minSpp = numberArg(args, 'minSpp', 64);
   const budget = numberArg(args, 'budget', 470);
   const maxDepth = 2;
@@ -191,7 +202,7 @@ try {
   const list = shootoutFrames(path, scene.camera as PtLookAtCamera, frameCount, switchFrame);
   const poses = poseCount(list);
   const lampsUsed = path === 'switch';
-  const name = args.name ?? captureName(scene.name, path);
+  const name = args.name ?? captureName(scene.name, path) + (jittered ? '-jitter' : '');
 
   // the kernel: real-time preset, engine jitter (fixed at the pixel centre), megakernel
   const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth, rrStartDepth: 0, cameraJitter: 'engine' });
@@ -223,7 +234,7 @@ try {
     applyLamps(fr.lamps);
     kernel.setCamera(fr.camera);
     kernel.setPrevCamera(f === 0 ? fr.camera : list[f - 1]!.camera);
-    kernel.setCameraJitter(0, 0);
+    kernel.setCameraJitter(...jitterOf(f));
     kernel.setSeed(1);
     kernel.setFrameIndex(f);
     const e = device.createCommandEncoder();
@@ -244,9 +255,12 @@ try {
       e.clearBuffer(refSum);
       device.queue.submit([e.finish()]);
     }
-    for (let done = 0; done < spp; done += 8) {
+    // the jitter is read once per submit, so a jittered reference uses small batches: spp / 4 positions inside the pixel
+    const batch = jittered ? 4 : 8;
+    for (let done = 0; done < spp; done += batch) {
+      if (jittered) kernel.setCameraJitter(...areaSeq[(done / batch) % areaSeq.length]!);
       const e = device.createCommandEncoder();
-      for (let i = 0; i < Math.min(8, spp - done); i++) {
+      for (let i = 0; i < Math.min(batch, spp - done); i++) {
         kernel.encode(e, 1);
         const pass = e.beginComputePass();
         pass.setPipeline(sumPipeline);
@@ -307,7 +321,8 @@ try {
       pt: {
         maxDepth,
         sampler: 'bluenoise',
-        jitter: 'centre',
+        jitter: jitterMode,
+        ...(jittered ? { jitterRatio: ratio, jitterPhases: jitterSeq.length, reference: 'pixel-area average (spp / 4 positions of a centred Halton(2,3))' } : {}),
         frameEmission: 'mirror',
         path,
         frames: frameCount,
@@ -338,7 +353,7 @@ try {
     }
     // the planes of `frame` were read back before the reference ran, so they are still the noisy sample's
     const ref = refs.get(fr.pose)!;
-    if (path === 'orbit') refs.delete(fr.pose - 1); // one pose per frame: keep memory flat
+    if (path === 'orbit' || path === 'strafe') refs.delete(fr.pose - 1); // one pose per frame: keep memory flat
     const c = convert(frame, ref.diffuse, ref.specular, fr.camera, width, height);
     identityMax = Math.max(identityMax, c.identityMaxRel);
     flippedTotal += c.flippedNormals;
@@ -352,7 +367,7 @@ try {
     await writer.writeFrame(
       {
         reset: f === 0,
-        camera: { view: Array.from(view), projection: Array.from(projection), prevView: Array.from(viewMatrix(prev)), prevProjection: Array.from(projection), jitter: [0, 0], near: PIPE_NEAR, far: PIPE_FAR, position: [...fr.camera.position] },
+        camera: { view: Array.from(view), projection: Array.from(projection), prevView: Array.from(viewMatrix(prev)), prevProjection: Array.from(projection), jitter: jitterOf(f), near: PIPE_NEAR, far: PIPE_FAR, position: [...fr.camera.position] },
         extra: { pathFrame: f, lights: lampsUsed ? [{ ...lamp, intensity: fr.lamps }] : [] },
       },
       c.buffers,
