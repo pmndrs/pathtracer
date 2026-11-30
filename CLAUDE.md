@@ -997,3 +997,7 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - `bench/node_modules/@pmndrs/vdb` is a `link:` to `../../WebVDB/packages/vdb` until `@pmndrs/vdb` 0.2.0 is on npm (TASKS VDB-P1.11): it needs that checkout's `pnpm build` (its exports are
   `dist/` only, and a stale `dist` without `tools/` fails at import). To run against another build without touching the lockfile, re-point the symlink (`ln -sfn <vdb>/packages/vdb
   bench/node_modules/@pmndrs/vdb`); `pnpm install` puts the lockfile's target back.
+- The 4096 spp reference PFMs are git-ignored and can be missing while their sidecars are there (`vol-vdb-smoke` 2026-11-30): `pt-agreement.ts` then says "no Mitsuba reference". Re-render with
+  `node bench/references/render.ts --scenes <scene> --renderers pbrt,mitsuba --spp 4096` (pbrt 30 s, Mitsuba 220 s for the smoke at load 60) and `git checkout` the sidecars it rewrites (dates only).
+  A worktree has no `.cache/native`: make the directory and symlink `pbrt-v4` and `mitsuba-venv` from the main checkout (the work directories are then created in the worktree).
+
