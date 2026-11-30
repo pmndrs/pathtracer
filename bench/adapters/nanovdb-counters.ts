@@ -21,20 +21,27 @@
  *
  * Storage (what ONE density lookup reads, at the positions where the brick walk's tentative collisions fall):
  *  - `dense`: 8 texel loads; `atlas`: 1 indirection load + 8 texel loads (1 when the brick is empty);
- *  - `nanovdb`: words of the pool's storage buffer read by the lean reader (`NanovdbReadCounter`), `cold` = a new accessor per lookup (what VDB-P1.7 ships: 14 table words + the
- *    root offset + the tree descents + 8 values), `carried` = one accessor per ray kept across its lookups (not built: the V345 revisit).
+ *  - `nanovdb`: words of the pool's storage buffer read by the lean reader (`NanovdbReadCounter`), per accessor cache (`'leaf'`, `'lower'`, `'lowerLeaf'`: pmndrs/vdb P1.16) and
+ *    per accessor lifetime: `cold` = a new accessor per lookup (the first build of VDB-P1.7 with cache `'leaf'`: 14 table words + the root offset + the tree descents + 8 values),
+ *    `carried` = one accessor per ray segment kept across its lookups (what the kernels do now, with cache `'lower'`; 15 words at the segment's first lookup, counted apart and
+ *    also folded in as "incl. the accessor"). Counted on both loops of the brick walk: the transmittance walk (shadow rays: every lookup of the chord) and the free flight (to the first real
+ *    collision). When the installed `@pmndrs/vdb` has `dist/tools/internal.js`, its own load-counting twin (`LeanReadCounter`) runs next to ours on every lookup and every
+ *    disagreement is counted (`twinMismatch`, 0 expected).
  *  A word of a storage buffer and a texel of a 3D texture do not cost the same; these are counts, the cost is the timing A/B.
  * Memory: the r32float dense texture, the V3.2 atlas + indirection (`buildBrickAtlas`, r32float and r16float), the NanoVDB image + its brick range.
+ * Kernel text (`kernels.json`, the last section): bytes of the shipped megakernel and wavefront intersect / shadow kernels of `bench/kernel-variants.ts`'s grid medium, dense
+ * against the pool as first built and as built now (the files of `node bench/size-snapshot.ts`: `vol-grid*`, `vol-grid-nanovdb*`).
  */
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { brickAtlasMemory, brickDims, brickMajorants, buildBrickAtlas, ddaSegments, gridWorldToIndex, ptCameraBasis, type PtLookAtCamera } from '@pmndrs/pathtracer';
+import { brickAtlasMemory, brickDims, brickMajorants, buildBrickAtlas, ddaSegments, gridWorldToIndex, ptCameraBasis, ptMegakernelWgsl, ptWavefrontBuild, type PtLookAtCamera } from '@pmndrs/pathtracer';
+import { buildCaps } from '@pmndrs/raytracer';
 import { vdbBrickMajorant } from '@pmndrs/vdb/tools';
 import { getScene } from '../scenes/index.ts';
-import { NANOVDB_ACCESSOR_IMAGE_READS, NANOVDB_ACCESSOR_TABLE_READS, NANOVDB_MAJORANT_INIT_READS, NanovdbReadCounter } from '../scenes/volumes/nanovdb-reads.ts';
-import { nanovdbImageFromDense } from '../scenes/volumes/vdb-nanovdb.ts';
+import { NANOVDB_ACCESSOR_IMAGE_READS, NANOVDB_ACCESSOR_TABLE_READS, NANOVDB_CACHES, NANOVDB_MAJORANT_INIT_READS, NanovdbReadCounter, type NanovdbAccessor, type NanovdbCache } from '../scenes/volumes/nanovdb-reads.ts';
+import { nanovdbImageFromDense, nanovdbModuleWgsl } from '../scenes/volumes/vdb-nanovdb.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 type V3 = [number, number, number];
@@ -66,18 +73,49 @@ function denseSampler(d: Float32Array, [nx, ny, nz]: readonly [number, number, n
 }
 
 type MajorantWalk = (image: Uint32Array, majorant: null, o: V3, d: V3, options: { mode: 'nodeMax'; outside: 'zero'; tMin?: number; tMax?: number }) => { t0: number; t1: number; max: number; lookups: number }[];
+/** `@pmndrs/vdb`'s own load counter of its lean reader (P1.16; a tools internal, not a package export). */
+interface LeanCounter {
+  reset(): void;
+  readonly counts: { table: number; image: number; distinct: number };
+  accessor(init?: 'checked' | 'unchecked'): unknown;
+  sample(acc: unknown, xyz: readonly [number, number, number]): number;
+}
+type LeanCounterClass = new (image: Uint32Array, options: { cache: NanovdbCache; outside: 'zero' }) => LeanCounter;
 
-/** `@pmndrs/vdb`'s internal CPU twin of its majorant walks (the `nodeMax` mode has no public CPU function). Null when the installed package has no such file. */
-async function loadMajorantWalk(): Promise<MajorantWalk | null> {
+/**
+ * `@pmndrs/vdb`'s internal CPU twins: its majorant walks (the `nodeMax` mode has no public CPU function) and its lean-reader load counter. Null fields when the installed
+ * package has no such file or export.
+ */
+async function loadInternals(): Promise<{ majorantWalk: MajorantWalk | null; LeanReadCounter: LeanCounterClass | null }> {
   try {
     const file = join(realpathSync(join(REPO, 'bench', 'node_modules', '@pmndrs', 'vdb')), 'dist', 'tools', 'internal.js');
-    if (!existsSync(file)) return null;
-    const mod = (await import(pathToFileURL(file).href)) as { majorantWalk?: MajorantWalk };
-    return mod.majorantWalk ?? null;
+    if (!existsSync(file)) return { majorantWalk: null, LeanReadCounter: null };
+    const mod = (await import(pathToFileURL(file).href)) as { majorantWalk?: MajorantWalk; LeanReadCounter?: LeanCounterClass };
+    return { majorantWalk: mod.majorantWalk ?? null, LeanReadCounter: mod.LeanReadCounter ?? null };
   } catch {
-    return null;
+    return { majorantWalk: null, LeanReadCounter: null };
   }
 }
+
+const ACCESSOR_READS = NANOVDB_ACCESSOR_TABLE_READS + NANOVDB_ACCESSOR_IMAGE_READS;
+type PerCache = Record<NanovdbCache, number>;
+const perCache = (): PerCache => ({ leaf: 0, lower: 0, lowerLeaf: 0 });
+/** What the density lookups of one loop (transmittance walk or free flight) over the brick walk read, summed over rays and repeats. */
+interface StorageCount {
+  /** Ray segments through the grid the loop ran on, and those with no lookup at all (they make no accessor: it is made at the first lookup). */
+  segments: number;
+  emptySegments: number;
+  lookups: number;
+  dense: number;
+  atlas: number;
+  /** NanoVDB pool words, a new accessor per lookup (its 15 words included) / one accessor per segment (its 15 words NOT included), and the distinct words of the latter. */
+  cold: PerCache;
+  carried: PerCache;
+  carriedDistinct: PerCache;
+  valueMismatch: number;
+  twinMismatch: number;
+}
+const storageCount = (): StorageCount => ({ segments: 0, emptySegments: 0, lookups: 0, dense: 0, atlas: 0, cold: perCache(), carried: perCache(), carriedDistinct: perCache(), valueMismatch: 0, twinMismatch: 0 });
 
 interface LoopCount { steps: number; lookups: number; nulls: number }
 const zero = (): LoopCount => ({ steps: 0, lookups: 0, nulls: 0 });
@@ -113,12 +151,60 @@ interface ModeResult {
   walkQueries?: number;
 }
 
+/** Bytes of the shipped kernel text of one grid medium (the scene of `bench/kernel-variants.ts`): dense, the pool as first built, the pool now, and what each module option does. */
+function kernelText(): { rows: Record<string, unknown>[]; md: string[] } {
+  const caps = buildCaps({ features: new Set(['subgroups', 'shader-f16', 'timestamp-query']), limits: {} }, new Set());
+  const layout = { normals: true, uvs: false, positions: true };
+  const materials = [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }];
+  const grid = { resolution: [8, 8, 8], worldToIndex: [8, 0, 0, 3.5, 0, 8, 0, 3.5, 0, 0, 8, 3.5], densityMax: 1 };
+  const medium = { sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 };
+  const sizes = (volumes: object, prune = true): { megakernel: number; intersect: number; shadow: number } => {
+    const o = { format: {}, layout, integrator: { volumes }, ...(prune ? {} : { prune: false }) };
+    const wf = ptWavefrontBuild(caps, o as never);
+    return { megakernel: ptMegakernelWgsl(caps, o as never).length, intersect: wf.intersect.code.length, shadow: wf.shadow.code.length };
+  };
+  const rows: Record<string, unknown>[] = [];
+  const kb = (n: number): string => (n / 1000).toFixed(1);
+  const md: string[] = ['## Kernel text', '', 'Bytes of the shipped WGSL (pruned, names shortened, minified: what `node bench/size-snapshot.ts` writes as `vol-grid*` and `vol-grid-nanovdb*`), one grid medium, KB = 1000 bytes. "first build": a new accessor per lookup, cache `\'leaf\'`, the whole module API. "now": one accessor per segment, cache `\'lower\'`, `keep`.', '',
+    '| kernel | majorant | dense | pool, first build | pool, now | now - first | now - dense | module text first / now |', '|---|---|---:|---:|---:|---:|---:|---:|'];
+  const notes: string[] = [];
+  for (const [name, brick, minima, extra] of [['global', false, false, {}], ['brick', true, false, { majorant: 'brick' }], ['brick + minima (decomposition)', true, true, { majorant: 'brick', freeFlight: 'decomposition' }]] as const) {
+    const pool = (o: { cache: NanovdbCache; keep: boolean; accessor: 'segment' | 'lookup' }): { volumes: object; module: number } => {
+      const wgsl = nanovdbModuleWgsl({ brick, minima, cache: o.cache, keep: o.keep });
+      return { volumes: { media: [{ ...medium, grid: { ...grid, gridId: 0 } }], materials, gridSource: 'nanovdb', nanovdb: { wgsl, accessor: o.accessor }, ...extra }, module: wgsl.length };
+    };
+    const dense = sizes({ media: [{ ...medium, grid }], materials, ...extra });
+    const first = pool({ cache: 'leaf', keep: false, accessor: 'lookup' });
+    const now = pool({ cache: 'lower', keep: true, accessor: 'segment' });
+    const firstSizes = sizes(first.volumes), nowSizes = sizes(now.volumes);
+    // what each change does on its own, megakernel bytes
+    const steps = {
+      accessorPerSegment: sizes(pool({ cache: 'leaf', keep: false, accessor: 'segment' }).volumes).megakernel - firstSizes.megakernel,
+      cacheLower: sizes(pool({ cache: 'lower', keep: false, accessor: 'lookup' }).volumes).megakernel - firstSizes.megakernel,
+      cacheLowerLeaf: sizes(pool({ cache: 'lowerLeaf', keep: false, accessor: 'lookup' }).volumes).megakernel - firstSizes.megakernel,
+      keep: sizes(pool({ cache: 'leaf', keep: true, accessor: 'lookup' }).volumes).megakernel - firstSizes.megakernel,
+      keepUnpruned: sizes(pool({ cache: 'leaf', keep: true, accessor: 'lookup' }).volumes, false).megakernel - sizes(first.volumes, false).megakernel,
+      nowWithLowerLeaf: sizes(pool({ cache: 'lowerLeaf', keep: true, accessor: 'segment' }).volumes).megakernel,
+    };
+    rows.push({ majorant: name, dense, first: { ...firstSizes, moduleText: first.module }, now: { ...nowSizes, moduleText: now.module }, megakernelSteps: steps });
+    for (const k of ['megakernel', 'intersect', 'shadow'] as const) {
+      md.push(`| ${k === 'megakernel' ? 'megakernel' : `wavefront ${k}`} | ${name} | ${kb(dense[k])} | ${kb(firstSizes[k])} | ${k === 'megakernel' ? `**${kb(nowSizes[k])}**` : kb(nowSizes[k])} | ${nowSizes[k] - firstSizes[k] >= 0 ? '+' : ''}${nowSizes[k] - firstSizes[k]} B | +${kb(nowSizes[k] - dense[k])} | ${k === 'megakernel' ? `${kb(first.module)} / ${kb(now.module)}` : ''} |`);
+    }
+    const sg = (n: number): string => `${n >= 0 ? '+' : ''}${n} B`;
+    notes.push(`${name}: accessor per segment ${sg(steps.accessorPerSegment)}, cache \`'lower'\` ${sg(steps.cacheLower)}, cache \`'lowerLeaf'\` ${sg(steps.cacheLowerLeaf)}, \`keep\` ${sg(steps.keep)} (${sg(steps.keepUnpruned)} with \`prune: false\`); \`'lowerLeaf'\` with one accessor per segment and \`keep\`: ${kb(steps.nowWithLowerLeaf)} KB`);
+  }
+  md.push('', `Megakernel bytes of each change alone, against the first build: ${notes.join('. ')}.`, '',
+    '`keep` cuts the module TEXT by 2.1-2.4 KB, but the kernel builders already drop every function the entry point does not reach (`prune`, on by default), so the shipped kernel had none of that text in the first build either: `keep` moves the shipped bytes by 0-2 (it does shorten an unpruned build, and what a host has to parse before pruning). The lower-node cache and the accessor argument are new text the kernels do call. The pool kernels are therefore 0.2-0.3 KB LARGER than in the first build, not smaller, and every megakernel with the pool stays at or over the ~50 KB DXC class (VDB-P1.13).', '');
+  return { rows, md };
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: { scenes: { type: 'string', default: 'vol-vdb-wdas-cloud,vol-vdb-bunny-cloud,vol-cl-cloud256' }, grid: { type: 'string', default: '24' }, repeats: { type: 'string', default: '4' }, out: { type: 'string', default: 'bench/results/nanovdb-counters' } } });
   const G = Number(values.grid), REPEATS = Number(values.repeats);
-  const majorantWalk = await loadMajorantWalk();
+  const { majorantWalk, LeanReadCounter } = await loadInternals();
   const report: Record<string, unknown>[] = [];
-  const md: string[] = ['# NanoVDB counters (VDB-P1.10)', '', `\`node bench/adapters/nanovdb-counters.ts --grid ${G} --repeats ${REPEATS}\`. CPU, seeded, no timings. Per ray means; the loops are run as the kernels write them (see the script's header).`, ''];
+  const md: string[] = ['# NanoVDB counters (VDB-P1.10)', '', `\`node bench/adapters/nanovdb-counters.ts --grid ${G} --repeats ${REPEATS}\`. CPU, seeded, no timings. Per ray means; the loops are run as the kernels write them (see the script's header).`, '',
+    'NanoVDB reads are words of the pool\'s storage buffer, for the lean reader of `@pmndrs/vdb` with `outside: \'zero\'`. **First build** (the PR as opened): a new accessor in every density lookup, cache `\'leaf\'`. **Now**: one accessor per ray segment through the medium, cache `\'lower\'` (bench `pt_nvdb_cache`, `pt_nvdb_accessor` switch). Cache `\'lowerLeaf\'` reads about half the words of `\'lower\'` but is not the default: on Apple Metal the brick megakernel with `volumes.outputs` renders a wrong image with it (TASKS VDB-P1.14; right on SwiftShader, and every other combination is right on Metal). The accessor\'s own set-up is 15 words, read at a segment\'s first lookup (a segment without a lookup reads none); "incl. the accessor" spreads it over the segment\'s lookups.', ''];
   for (const name of values.scenes.split(',').filter(Boolean)) {
     const scene = getScene(name);
     const entry = Object.entries(scene.media ?? {}).find(([, m]) => m.type === 'grid');
@@ -174,7 +260,8 @@ async function main(): Promise<void> {
     const sameBricks = range.data.length === bricks.length && range.data.every((v, i) => v === bricks[i]);
     const atlas = buildBrickAtlas(res, dense);
     const density = denseSampler(dense, res);
-    const counter = new NanovdbReadCounter(image);
+    const counters = Object.fromEntries(NANOVDB_CACHES.map((c) => [c, new NanovdbReadCounter(image, c)])) as Record<NanovdbCache, NanovdbReadCounter>;
+    const leans = LeanReadCounter ? (Object.fromEntries(NANOVDB_CACHES.map((c) => [c, new LeanReadCounter(image, { cache: c, outside: 'zero' })])) as Record<NanovdbCache, LeanCounter>) : null;
     const brickAt = (p: number[]): number => {
       const c = p.map((v) => (Math.floor(v) + 1) >> 3);
       return c.some((v, a) => v < 0 || v >= (dims[a] as number)) ? 0 : (bricks[c[0]! + dims[0] * (c[1]! + dims[1] * c[2]!)] as number);
@@ -185,7 +272,7 @@ async function main(): Promise<void> {
     for (const [setName, rays] of Object.entries(sets)) {
       if (rays.length === 0) continue;
       const modes: Record<string, ModeResult> = {};
-      const storage = { lookups: 0, dense: 0, atlas: 0, nanovdbCold: 0, nanovdbCarried: 0, valueMismatch: 0 };
+      const storage = { transmittance: storageCount(), flight: storageCount() };
       let hit = 0, zeroLength = 0, chord = 0, depth = 0;
       const init = (): ModeResult => ({ transmittance: zero(), flight: zero(), expectedLookups: 0, nullShare: 0 });
       modes.global = init();
@@ -221,25 +308,44 @@ async function main(): Promise<void> {
           m.expectedLookups += segs.reduce((n, s) => n + s.max * (s.t1 - s.t0), 0) * sigma;
           for (let r = 0; r < REPEATS; r++) {
             const rand = rng(0x9e3779b9 ^ (index * 7919 + r * 104729 + mode.length * 31));
-            // storage counts ride on the brick walk's transmittance lookups (the collisions the shipped kernels look up)
-            const carried = counter.accessor();
-            const onLookup = mode !== 'brick' ? dens : (t: number): number => {
-              const p = at(t);
-              const d = density(p[0], p[1], p[2]);
-              storage.lookups++;
-              storage.dense += 8;
-              storage.atlas += brickAt(p) > 0 ? 9 : 1;
-              counter.reset();
-              const cold = counter.sample(counter.accessor(), p[0], p[1], p[2]);
-              storage.nanovdbCold += counter.reads + NANOVDB_ACCESSOR_TABLE_READS + NANOVDB_ACCESSOR_IMAGE_READS;
-              counter.reset();
-              counter.sample(carried, p[0], p[1], p[2]);
-              storage.nanovdbCarried += counter.reads;
-              if (Math.abs(cold - d) > 1e-5 * Math.max(1, d)) storage.valueMismatch++;
-              return d;
+            // storage counts ride on the brick walk's lookups (the collisions the shipped kernels look up): one accessor per segment (`carried`) next to a new one per lookup
+            const counted = (bucket: StorageCount): ((t: number) => number) => {
+              const carried = Object.fromEntries(NANOVDB_CACHES.map((c) => [c, counters[c].accessor()])) as Record<NanovdbCache, NanovdbAccessor>;
+              const twins = leans ? (Object.fromEntries(NANOVDB_CACHES.map((c) => { leans[c].reset(); const a = leans[c].accessor('checked'); if (leans[c].counts.table + leans[c].counts.image !== ACCESSOR_READS) bucket.twinMismatch++; return [c, a]; })) as Record<NanovdbCache, unknown>) : null;
+              bucket.segments++;
+              return (t: number): number => {
+                const p = at(t);
+                const d = density(p[0], p[1], p[2]);
+                bucket.lookups++;
+                bucket.dense += 8;
+                bucket.atlas += brickAt(p) > 0 ? 9 : 1;
+                for (const c of NANOVDB_CACHES) {
+                  const counter = counters[c];
+                  counter.reset();
+                  const cold = counter.sample(counter.accessor(), p[0], p[1], p[2]);
+                  bucket.cold[c] += counter.reads + ACCESSOR_READS;
+                  counter.reset();
+                  const warm = counter.sample(carried[c], p[0], p[1], p[2]);
+                  bucket.carried[c] += counter.reads;
+                  bucket.carriedDistinct[c] += counter.distinct;
+                  if (Math.abs(cold - d) > 1e-5 * Math.max(1, d) || !Object.is(cold, warm)) bucket.valueMismatch++;
+                  if (leans && twins) {
+                    leans[c].reset();
+                    const theirs = leans[c].sample(twins[c], p);
+                    if (leans[c].counts.table + leans[c].counts.image !== counter.reads || leans[c].counts.distinct !== counter.distinct || Math.abs(theirs - warm) > 1e-6 * Math.max(1, Math.abs(warm))) bucket.twinMismatch++;
+                  }
+                }
+                return d;
+              };
             };
-            track(segs, sigma, rand, false, onLookup, m.transmittance);
-            track(segs, sigma, rng(0x85ebca6b ^ (index * 7919 + r * 104729 + mode.length * 31)), true, dens, m.flight);
+            const run = (bucket: StorageCount | null, random: () => number, stopAtReal: boolean, out: LoopCount): void => {
+              if (!bucket) return track(segs, sigma, random, stopAtReal, dens, out);
+              const lookupsBefore = bucket.lookups;
+              track(segs, sigma, random, stopAtReal, counted(bucket), out);
+              if (bucket.lookups === lookupsBefore) bucket.emptySegments++;
+            };
+            run(mode === 'brick' ? storage.transmittance : null, rand, false, m.transmittance);
+            run(mode === 'brick' ? storage.flight : null, rng(0x85ebca6b ^ (index * 7919 + r * 104729 + mode.length * 31)), true, m.flight);
           }
         }
       });
@@ -250,7 +356,12 @@ async function main(): Promise<void> {
         const expected = m.expectedLookups / hit;
         outModes[mode] = { transmittance: tr, flight: fl, expectedLookups: expected, expectedReal: depth / hit, nullShare: expected > 0 ? 1 - depth / hit / expected : 0, ...(m.walkQueries !== undefined ? { walkQueriesPerRay: m.walkQueries / hit } : {}) };
       }
-      const st = { lookups: storage.lookups, densePerLookup: storage.dense / storage.lookups, atlasPerLookup: storage.atlas / storage.lookups, nanovdbColdPerLookup: storage.nanovdbCold / storage.lookups, nanovdbCarriedPerLookup: storage.nanovdbCarried / storage.lookups, nanovdbAccessorPerRay: NANOVDB_ACCESSOR_TABLE_READS + NANOVDB_ACCESSOR_IMAGE_READS, valueMismatch: storage.valueMismatch };
+      const loopOut = (b: StorageCount) => ({
+        segments: b.segments, emptySegments: b.emptySegments, lookups: b.lookups, lookupsPerSegment: b.lookups / b.segments, densePerLookup: b.dense / b.lookups, atlasPerLookup: b.atlas / b.lookups,
+        nanovdb: Object.fromEntries(NANOVDB_CACHES.map((c) => [c, { newAccessorPerLookup: b.cold[c] / b.lookups, oneAccessorPerSegment: b.carried[c] / b.lookups, oneAccessorPerSegmentDistinct: b.carriedDistinct[c] / b.lookups, oneAccessorPerSegmentInclAccessor: (b.carried[c] + ACCESSOR_READS * (b.segments - b.emptySegments)) / b.lookups }])) as Record<NanovdbCache, { newAccessorPerLookup: number; oneAccessorPerSegment: number; oneAccessorPerSegmentDistinct: number; oneAccessorPerSegmentInclAccessor: number }>,
+        valueMismatch: b.valueMismatch, twinMismatch: b.twinMismatch,
+      });
+      const st = { accessorWords: ACCESSOR_READS, vdbTwin: !!leans, transmittance: loopOut(storage.transmittance), flight: loopOut(storage.flight) };
       (sceneOut.sets as Record<string, unknown>)[setName] = { rays: rays.length, raysThroughGrid: hit, meanChord: chord / hit, meanOpticalDepth: depth / hit, zeroLengthDdaSegmentsPerRay: zeroLength / hit, modes: outModes, storage: st };
 
       const f = (v: number): string => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
@@ -259,7 +370,19 @@ async function main(): Promise<void> {
         md.push(`| ${mode}${o.walkQueriesPerRay !== undefined ? ` (+ ${f(o.walkQueriesPerRay)} tree queries per ray for the walk)` : ''} | ${f(o.transmittance.steps)} | ${f(o.transmittance.lookups)} | ${f(o.transmittance.nulls)} | ${f(o.expectedLookups)} | ${(o.nullShare * 100).toFixed(1)}% | ${f(o.flight.steps)} | ${f(o.flight.lookups)} | ${f(o.flight.nulls)} |`);
       }
       const brickTr = (outModes.brick as { transmittance: LoopCount }).transmittance;
-      md.push('', `Reads per density lookup at the brick walk's collisions (${storage.lookups} lookups): dense ${f(st.densePerLookup)} texels; atlas ${f(st.atlasPerLookup)} texels; NanoVDB ${f(st.nanovdbColdPerLookup)} words with a new accessor per lookup (as built), ${f(st.nanovdbCarriedPerLookup)} words with one accessor per ray (+ ${st.nanovdbAccessorPerRay} once). Walk reads per ray: dense / atlas ${f(brickTr.steps)} majorant texels; NanoVDB ${NANOVDB_MAJORANT_INIT_READS} + ${f(brickTr.steps)} words. The dense DDA also emits ${f(zeroLength / hit)} zero-length segments per ray (the pool's walk skips them; V345).${storage.valueMismatch ? ` **${storage.valueMismatch} lookups where the NanoVDB twin and the dense lookup disagree.**` : ''}`, '');
+      const tr = st.transmittance, fl = st.flight;
+      const row = (label: string, pick: (n: { newAccessorPerLookup: number; oneAccessorPerSegment: number; oneAccessorPerSegmentDistinct: number; oneAccessorPerSegmentInclAccessor: number }) => string, cache: NanovdbCache): string => `| ${label} | ${pick(tr.nanovdb[cache])} | ${pick(fl.nanovdb[cache])} |`;
+      md.push('', `Reads per density lookup at the brick walk's collisions (transmittance walk: ${tr.lookups} lookups on ${tr.segments} segments, ${f(tr.lookupsPerSegment)} per segment; free flight: ${fl.lookups} lookups on ${fl.segments} segments, ${f(fl.lookupsPerSegment)} per segment, ${fl.emptySegments} segments without a lookup):`, '',
+        '| storage | transmittance walk | free flight |', '|---|---:|---:|',
+        `| dense texture, texels | ${f(tr.densePerLookup)} | ${f(fl.densePerLookup)} |`,
+        `| atlas, texels | ${f(tr.atlasPerLookup)} | ${f(fl.atlasPerLookup)} |`,
+        row("NanoVDB, new accessor per lookup, cache `'leaf'` (**first build**), words", (n) => `**${f(n.newAccessorPerLookup)}**`, 'leaf'),
+        row("NanoVDB, new accessor per lookup, `'lower'`", (n) => f(n.newAccessorPerLookup), 'lower'),
+        row("NanoVDB, new accessor per lookup, `'lowerLeaf'`", (n) => f(n.newAccessorPerLookup), 'lowerLeaf'),
+        row("NanoVDB, one accessor per segment, `'leaf'`: words (distinct) / incl. the accessor", (n) => `${f(n.oneAccessorPerSegment)} (${f(n.oneAccessorPerSegmentDistinct)}) / ${f(n.oneAccessorPerSegmentInclAccessor)}`, 'leaf'),
+        row("NanoVDB, one accessor per segment, `'lower'` (**now**)", (n) => `**${f(n.oneAccessorPerSegment)}** (${f(n.oneAccessorPerSegmentDistinct)}) / **${f(n.oneAccessorPerSegmentInclAccessor)}**`, 'lower'),
+        row("NanoVDB, one accessor per segment, `'lowerLeaf'` (not the default: VDB-P1.14)", (n) => `${f(n.oneAccessorPerSegment)} (${f(n.oneAccessorPerSegmentDistinct)}) / ${f(n.oneAccessorPerSegmentInclAccessor)}`, 'lowerLeaf'),
+        '', `Walk reads per ray: dense / atlas ${f(brickTr.steps)} majorant texels; NanoVDB ${NANOVDB_MAJORANT_INIT_READS} + ${f(brickTr.steps)} words. The dense DDA also emits ${f(zeroLength / hit)} zero-length segments per ray (the pool's walk skips them; V345).${tr.valueMismatch + fl.valueMismatch ? ` **${tr.valueMismatch + fl.valueMismatch} lookups where a NanoVDB twin and the dense lookup disagree.**` : ''}${leans ? (tr.twinMismatch + fl.twinMismatch ? ` **${tr.twinMismatch + fl.twinMismatch} lookups where our read counter and @pmndrs/vdb's LeanReadCounter disagree.**` : ` Our read counter and \`@pmndrs/vdb\`'s own (\`LeanReadCounter\`) agree on every lookup (words, distinct words, value) and on the accessor's ${ACCESSOR_READS} words.`) : ' (`@pmndrs/vdb`\'s `LeanReadCounter` was not found: no cross-check.)'}`, '');
     }
     const a32 = brickAtlasMemory(atlas, 4), a16 = brickAtlasMemory(atlas, 2);
     const memory = { denseR32: dense.byteLength, denseR16: dense.byteLength / 2, brickMajorantTexture: bricks.byteLength, atlasR32: a32.atlasBytes + a32.indirectionBytes, atlasR16: a16.atlasBytes + a16.indirectionBytes, nanovdbImage: image.byteLength, nanovdbBrickRange: range.data.byteLength + 32 };
@@ -270,8 +393,11 @@ async function main(): Promise<void> {
     console.error(`${name} done`);
   }
   if (!majorantWalk) md.push('`nodeMax` rows are missing: the installed `@pmndrs/vdb` has no `dist/tools/internal.js` (`majorantWalk`).', '');
+  const kernels = kernelText();
+  md.push(...kernels.md);
   const out = resolve(REPO, values.out);
   mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, 'kernels.json'), `${JSON.stringify(kernels.rows, null, 2)}\n`);
   writeFileSync(join(out, 'counters.json'), `${JSON.stringify(report, null, 2)}\n`);
   writeFileSync(join(out, 'COUNTERS.md'), `${md.join('\n')}\n`);
   console.log(md.join('\n'));
