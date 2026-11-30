@@ -36,7 +36,8 @@ import { ptApplyMode, ptModePreset, type PtMode } from './modes.ts';
 import { PT_VBUFFER_BINDING, ptVbufferWgsl } from './vbuffer.ts';
 import { ptWarnVolumeCapRisk } from '../volume/cap-risk.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
-import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData } from '../volume/volume-wgsl.ts';
+import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
+import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
 import { PT_VOLUME_OUTPUT_VEC4, brickAtlasMemory, buildBrickAtlas, ptVolumeGridWithMajorant, ptDecodeVolumeOutputs, ptF16Bits, ptR8Bytes, ptTexelBound, type PtVolumeOutputs } from '../volume/volume.ts';
 import { PT_SPEC_BINDING } from '../spectral/spectral-wgsl.ts';
 import { defaultRgb2SpecTable, rgb2SpecTexture, type Rgb2SpecTable } from '../spectral/rgb2spec.ts';
@@ -90,6 +91,8 @@ export interface PtMegakernelOptions {
    * `fetchBlueNoise` / `decodeBlueNoisePng`; D16, our own textures), power-of-two sides. Uploaded as an `rg32float` texture at group 2 binding `PT_BLUENOISE_BINDING`.
    */
   blueNoise?: BlueNoiseTexture;
+  /** P1.7 (`integrator.volumes.gridSource: 'nanovdb'`): the host's `@pmndrs/vdb` pool of NanoVDB images, bound as one read-only storage buffer at group 2 binding `PT_VOLUME_BINDING` in place of `volumeGrid`'s textures. Not owned: the kernel never destroys it, and it must outlive the kernel. */
+  volumeNanovdb?: PtNanovdbPool;
   /** `integrator.volumes` with a grid medium (P5): the density, x fastest then y then z, uploaded as an `r32float` 3D texture at group 2 binding `PT_VOLUME_BINDING`. */
   volumeGrid?: { resolution: readonly [number, number, number]; density: Float32Array; /** P5.v18: `'r16float'` halves the memory (a 504x352x616 cloud: 437 -> 218 MB); `density` must then hold f16-exact values (`ptRoundGridF16`) and `densityMax` / the brick majorants must come from those values. Default `'r32float'`. */ format?: 'r32float' | 'r16float' | 'r8unorm'; /** V3.1: `'r8unorm'` (a quarter of r32float): `scale` is the grid's scale (`ptQuantizeGridR8`), `density` must be its `dequantized` array, `PtMediumGrid.densityScale` the same number; the brick majorants (density units) are divided by it at upload. */ scale?: number; /** `integrator.volumes.majorant: 'brick'`: `brickMajorants(resolution, density)`, an `r32float` 3D texture at group 2 binding `PT_VOLUME_MAJORANT_BINDING`. */ majorant?: { resolution: readonly [number, number, number]; values: Float32Array; /** V2.1 (`volumes.shadowTracking: 'residual'`): the per-cell minorant of `brickMajorants(.., .., { minima: true })`; the majorant texture is then `rg32float` (r = max, g = min). */ minima?: Float32Array } };
   /**
@@ -285,6 +288,8 @@ export class PtMegakernel {
   /** P5: the density grid of a grid medium (group 2 binding `PT_VOLUME_BINDING`). */
   private volumeTexture: GPUTexture | null = null;
   private volumeSampler: GPUSampler | null = null;
+  /** P1.7 `volumes.gridSource: 'nanovdb'`: the host's grid pool at binding `PT_VOLUME_BINDING` (not owned). */
+  private nanovdb: PtNanovdbSync | null = null;
   /** V6.6 `volumes.runtimeParams`: the medium table (uniform, group 2 binding `PT_VOLUME_MEDIA_BINDING`) and the media it was last written from. */
   private mediaBuffer: GPUBuffer | null = null;
   private mediaNow: PtVolumeOptions | null = null;
@@ -360,8 +365,10 @@ export class PtMegakernel {
       if (why) throw new Error(`PtMegakernel: ${why}`);
     }
     const { code, map } = ptMegakernelBuild(caps, options);
-    const volumeGrid = ptVolumeHasGrid(options.integrator?.volumes);
+    const nano = ptVolumeNanovdb(options.integrator?.volumes); // P1.7: the grid media read a @pmndrs/vdb pool, no texture
+    const volumeGrid = ptVolumeHasGrid(options.integrator?.volumes) && !nano;
     ptWarnVolumeCapRisk('PtMegakernel', options.integrator?.volumes, undefined, options.integrator?.volumes?.majorant === 'brick' ? options.volumeGrid?.majorant?.values : undefined);
+    if (nano && !options.volumeNanovdb) throw new Error("PtMegakernel: integrator.volumes.gridSource 'nanovdb' needs the `volumeNanovdb` option (a @pmndrs/vdb VDBGridPool)");
     if (volumeGrid && !options.volumeGrid) throw new Error('PtMegakernel: integrator.volumes has a grid medium: pass the `volumeGrid` option (resolution + density)');
     const volumeHw = volumeGrid && options.integrator?.volumes?.densityFilter === 'hardware';
     if (volumeHw && (options.volumeGrid?.format ?? 'r32float') === 'r32float' && !device.features.has('float32-filterable')) throw new Error("PtMegakernel: integrator.volumes.densityFilter 'hardware' with an r32float grid needs the 'float32-filterable' device feature (this device lacks it): use volumeGrid.format 'r16float' or densityFilter 'manual'");
@@ -390,6 +397,7 @@ export class PtMegakernel {
           ...(sharedHit ? [{ binding: PT_RESTIR_HIT_BINDING, visibility: COMPUTE, buffer: { type: 'read-only-storage' as const } }] : []),
           ...(bn ? [{ binding: PT_BLUENOISE_BINDING, visibility: COMPUTE, texture: { sampleType: 'unfilterable-float' as const, viewDimension: '2d' as const } }] : []),
           ...(volumeGrid && options.integrator?.volumes?.majorant === 'brick' ? [{ binding: PT_VOLUME_MAJORANT_BINDING, visibility: COMPUTE, texture: { sampleType: 'unfilterable-float' as const, viewDimension: '3d' as const } }] : []),
+          ...(nano ? [{ binding: PT_VOLUME_BINDING, visibility: COMPUTE, buffer: { type: 'read-only-storage' as const } }] : []),
           ...(volumeGrid ? [{ binding: PT_VOLUME_BINDING, visibility: COMPUTE, texture: { sampleType: (volumeHw ? 'float' : 'unfilterable-float') as 'float' | 'unfilterable-float', viewDimension: '3d' as const } }] : []),
           ...(volumeGrid && options.integrator?.volumes?.gridLayout === 'atlas' ? [{ binding: PT_VOLUME_INDIRECTION_BINDING, visibility: COMPUTE, texture: { sampleType: 'uint' as const, viewDimension: '3d' as const } }] : []),
           ...(volumeHw ? [{ binding: PT_VOLUME_SAMPLER_BINDING, visibility: COMPUTE, sampler: { type: 'filtering' as const } }] : []),
@@ -411,6 +419,7 @@ export class PtMegakernel {
     const kernel = new PtMegakernel(device, options, pipeline, layouts, code.length, fuzzTable);
     if (options.integrator?.restir) kernel.restir = await PtRestirPasses.create(device, caps, options, layouts[0] as GPUBindGroupLayout, layouts[1] as GPUBindGroupLayout);
     if (corrTexture) kernel.corrTexture = ptLayerCorrCreateTexture(device, label);
+    if (nano) kernel.nanovdb = new PtNanovdbSync(options.volumeNanovdb as PtNanovdbPool);
     if (volumeGrid && options.integrator?.volumes?.gridLayout === 'atlas') {
       const at = createVolumeAtlasTextures(device, options.volumeGrid!, label);
       kernel.volumeTexture = at.atlas;
@@ -610,6 +619,7 @@ export class PtMegakernel {
     if (vbuffer && !this.vbufferView) throw new Error('PtMegakernel: setVbuffer() first');
     const frame = !!this.options.integrator?.frame;
     if (frame && passes !== 1) throw new RangeError('PtMegakernel.encode: with integrator.frame one encode is one frame (one sample, one previous camera): passes must be 1');
+    if (this.nanovdb?.update(encoder)) this.ioGroup = null; // the pool's buffer was replaced
     this.ioGroup ??= this.device.createBindGroup({
       label: 'pt io',
       layout: this.ioLayout,
@@ -624,6 +634,7 @@ export class PtMegakernel {
         ...(this.restir?.giReservoirs ? [{ binding: PT_RESTIR_GI_SHADE_BINDING, resource: { buffer: this.restir.giReservoirs } }] : []),
         ...(this.restir?.hitBuffer ? [{ binding: PT_RESTIR_HIT_BINDING, resource: { buffer: this.restir.hitBuffer } }] : []),
         ...(this.blueTexture ? [{ binding: PT_BLUENOISE_BINDING, resource: this.blueView() as GPUTextureView }] : []),
+        ...(this.nanovdb ? [this.nanovdb.entry()] : []),
         ...(this.volumeTexture ? [{ binding: PT_VOLUME_BINDING, resource: this.volumeTexture.createView({ dimension: '3d' }) }] : []),
         ...(this.indirectionTexture ? [{ binding: PT_VOLUME_INDIRECTION_BINDING, resource: this.indirectionTexture.createView({ dimension: '3d' }) }] : []),
         ...(this.volumeSampler ? [{ binding: PT_VOLUME_SAMPLER_BINDING, resource: this.volumeSampler }] : []),

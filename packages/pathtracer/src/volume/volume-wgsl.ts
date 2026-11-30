@@ -32,6 +32,9 @@ export const PT_VOLUME_INDIRECTION_BINDING = 21;
 /** V6.6 `volumes.runtimeParams`: the medium table as a UNIFORM `array<vec4f, media x stride>` (no storage-buffer slot), rewritten by `setMedia`. */
 export const PT_VOLUME_MEDIA_BINDING = 22;
 
+/** P1.7 `volumes.gridSource: 'nanovdb'`: true when the grid media read a `@pmndrs/vdb` pool (binding `PT_VOLUME_BINDING` is then a read-only storage buffer and no grid texture exists). */
+export const ptVolumeNanovdb = (v: PtVolumeOptions | null | undefined): boolean => !!v && v.gridSource === 'nanovdb' && v.media.some((m) => m.grid);
+
 const f32Lit = (v: number): string => {
   const f = Math.fround(v);
   if (!Number.isFinite(f)) throw new RangeError(`volume table value ${v} is not finite`);
@@ -71,7 +74,14 @@ export function ptVolumeValidate(v: PtVolumeOptions): void {
   if (v.freeFlight === 'decomposition' && !(v.majorant === 'brick' && v.media.some((m) => m.grid))) throw new RangeError("integrator.volumes: freeFlight 'decomposition' needs a grid medium with majorant 'brick' (and the brick minima)");
   if (v.densityFilter === 'stochastic' && v.shadowTracking === 'telescoping') throw new RangeError("integrator.volumes: densityFilter 'stochastic' cannot be combined with shadowTracking 'telescoping' (it exponentiates a marched optical depth, which is not linear in the density; V7.6)");
   const grids = v.media.filter((m) => m.grid);
-  if (grids.length > 1) {
+  if (v.gridSource === 'nanovdb' && grids.length > 0) {
+    if (!v.nanovdb?.wgsl) throw new RangeError("integrator.volumes: gridSource 'nanovdb' needs `nanovdb.wgsl` (the vdbModuleWgsl text for PT_NANOVDB_SLOT)");
+    if (v.gridLayout === 'atlas' || v.densityFilter === 'hardware' || v.densityFilter === 'stochastic') throw new RangeError("integrator.volumes: gridSource 'nanovdb' does not combine with gridLayout 'atlas' or densityFilter 'hardware' / 'stochastic'");
+    for (const m of grids) if (!Number.isInteger(m.grid!.gridId) || (m.grid!.gridId as number) < 0) throw new RangeError("integrator.volumes: gridSource 'nanovdb' needs grid.gridId (the pool's grid id) on every grid medium");
+    for (const m of grids) if ((m.grid!.densityScale ?? 1) !== 1) throw new RangeError("integrator.volumes: gridSource 'nanovdb' has no densityScale (the pool holds the density itself)");
+  } else if (grids.some((m) => m.grid!.gridId !== undefined)) {
+    throw new RangeError("integrator.volumes: grid.gridId is only for gridSource 'nanovdb' (the medium table would carry the id in place of the resolution)");
+  } else if (grids.length > 1) {
     const [a] = grids;
     for (const m of grids) if (m.grid!.resolution.join() !== a!.grid!.resolution.join()) throw new RangeError('integrator.volumes: grid media must share one resolution (one 3D texture per kernel)');
   }
@@ -93,7 +103,7 @@ function mediumRows(m: PtMedium, lobes: boolean, emit = false): number[][] {
   return [
     [...(k === 1 ? m.sigmaT : m.sigmaT.map((x) => x * k)), mu],
     [...m.albedo, m.g],
-    grid ? [Math.max(...m.sigmaT) * k, ...grid.resolution] : m.height ? [0, m.height.H, m.height.y0, 0] : [0, 0, 0, 0],
+    grid ? [Math.max(...m.sigmaT) * k, ...(grid.gridId !== undefined ? [grid.gridId, 0, 0] : grid.resolution)] : m.height ? [0, m.height.H, m.height.y0, 0] : [0, 0, 0, 0],
     w.slice(0, 4),
     w.slice(4, 8),
     w.slice(8, 12),
@@ -126,6 +136,7 @@ export function ptVolumeMediaCompatible(prev: PtVolumeOptions, next: PtVolumeOpt
     if (!!a.height !== !!b.height) bad(`medium ${i} height profile`);
     if (!!(a.lobes && a.lobes.w > 0) !== !!(b.lobes && b.lobes.w > 0)) bad(`medium ${i} phase lobes`);
     if (a.grid && b.grid && (a.grid.resolution.join() !== b.grid.resolution.join() || a.grid.worldToIndex.join() !== b.grid.worldToIndex.join())) bad(`medium ${i} grid geometry`);
+    if (a.grid && b.grid && a.grid.gridId !== b.grid.gridId) bad(`medium ${i} grid id`);
     if (a.grid && b.grid && (a.grid.densityMax !== b.grid.densityMax || (a.grid.densityScale ?? 1) !== (b.grid.densityScale ?? 1))) bad(`medium ${i} grid density max / scale (they belong to the uploaded texture and its majorants)`);
   });
   const strip = (v: PtVolumeOptions): string => JSON.stringify({ ...v, media: undefined, runtimeParams: undefined });
@@ -163,6 +174,7 @@ export function ptVolumeWgsl(v: PtVolumeOptions, parts: readonly PtVolumePart[] 
   const hw = grid && v.densityFilter === 'hardware';
   const stoch = grid && v.densityFilter === 'stochastic'; // V7.6: one texel, picked with its trilinear weight
   const atlas = grid && v.gridLayout === 'atlas';
+  const nano = grid && v.gridSource === 'nanovdb'; // P1.7: the density and the brick majorants come from a @pmndrs/vdb pool (one storage buffer)
   const roulette = v.trRoulette === true;
   const tele = brick && v.shadowTracking === 'telescoping';
   // telescoping estimates can be negative (a debiasing term): only an exact zero ends a shadow ray, or the clamp would bias the mean
@@ -191,7 +203,8 @@ fn ptVolSeedOf(pixelSeed: u32, sampleIndex: u32) -> u32 {
 `);
   }
   if (has('bind')) {
-    chunks.push(`${grid ? `@group(2) @binding(${PT_VOLUME_BINDING}) var ptVolGrid: texture_3d<f32>;
+    chunks.push(nano ? `${v.nanovdb!.wgsl}
+` : `${grid ? `@group(2) @binding(${PT_VOLUME_BINDING}) var ptVolGrid: texture_3d<f32>;
 ` : ''}${atlas ? `@group(2) @binding(${PT_VOLUME_INDIRECTION_BINDING}) var ptVolInd: texture_3d<u32>;
 ` : ''}${hw ? `@group(2) @binding(${PT_VOLUME_SAMPLER_BINDING}) var ptVolSampler: sampler;
 ` : ''}${brick ? `@group(2) @binding(${PT_VOLUME_MAJORANT_BINDING}) var ptVolMaj: texture_3d<f32>;
@@ -335,7 +348,9 @@ ${grid ? `    if (m.info.x == 0.0) {
         return 1.0;
     }
     let gx = vec3f(dot(m.w0.xyz, p) + m.w0.w, dot(m.w1.xyz, p) + m.w1.w, dot(m.w2.xyz, p) + m.w2.w);
-${atlas ? `    let fl = floor(gx);
+${nano ? `    var acc = vdbAccessorInit(u32(m.info.y));
+    return vdbSample(&acc, gx);
+` : atlas ? `    let fl = floor(gx);
     let fr = gx - fl;
     let i0 = vec3i(fl);
     let dims = vec3i(i32(m.info.y), i32(m.info.z), i32(m.info.w));
@@ -391,7 +406,20 @@ ${hw ? `    return textureSampleLevel(ptVolGrid, ptVolSampler, (vec3f(org) + fr 
 `}` : `    return 1.0;
 `}}
 
-${brick ? `
+${brick && nano ? `
+// P1.7: the brick walk of the pool (cells, origin and entry clip of the dense DDA below: the range is built with align 'pathtracer'); info.y is the grid id.
+fn ptDdaInit(m: PtVolMedium, o: vec3f, d: vec3f, tmax: f32) -> VdbMajorantIter {
+    let a = vec3f(dot(m.w0.xyz, o) + m.w0.w, dot(m.w1.xyz, o) + m.w1.w, dot(m.w2.xyz, o) + m.w2.w);
+    let b = vec3f(dot(m.w0.xyz, d), dot(m.w1.xyz, d), dot(m.w2.xyz, d));
+    return vdbMajorantInit(u32(m.info.y), a, b, 0.0, tmax);
+}
+
+// (t0, t1, majorant density${minima ? ', minorant density' : ''}) of the next cell; t1 <= t0 = no more cells.
+fn ptDdaNext(s: ptr<function, VdbMajorantIter>) -> ${minima ? 'vec4f' : 'vec3f'} {
+    let sg = vdbMajorantNext(s);
+${minima ? '    return vec4f(sg, vdbMajorantMinimum(s));' : '    return sg;'}
+}
+` : brick ? `
 struct PtDda {
     ua: vec3f,
     ub: vec3f,
@@ -475,7 +503,7 @@ ${minima ? `    let mm = textureLoad(ptVolMaj, vec3u((*s).cell), 0);
     }
     return ${minima ? 'vec4f(t0, t1, dens, mm.y)' : 'vec3f(t0, t1, dens)'};
 }
-
+` : ''}${brick ? `
 fn ptVolSampleBrick(m: PtVolMedium, o: vec3f, d: vec3f, tmax: f32, beta: ptr<function, vec3f>) -> PtVolEvent {
     var dda = ptDdaInit(m, o, d, tmax);
     for (var c = 0u; c < 4096u; c++) {

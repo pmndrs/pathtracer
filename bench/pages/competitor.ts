@@ -79,6 +79,7 @@ try {
     ...(args['pt_vspg'] === '1' ? { volumeGuiding: 'vspg' as const } : {}),
     ...(args['pt_density_filter'] === 'hardware' ? { volumeDensityFilter: 'hardware' as const } : args['pt_density_filter'] === 'stochastic' ? { volumeDensityFilter: 'stochastic' as const } : {}),
     ...(args['pt_grid_layout'] === 'atlas' ? { volumeGridLayout: 'atlas' as const } : {}),
+    ...(args['pt_grid_source'] === 'nanovdb' ? { volumeGridSource: 'nanovdb' as const, ...(args['pt_nvdb'] === 'file' ? { volumeNvdb: 'file' as const } : {}) } : {}),
     ...(args['pt_volume_outputs'] === '1' ? { volumeOutputs: true } : {}),
     ...(args['pt_volume_grid'] ? { volumeGridFormat: args['pt_volume_grid'] as 'r32float' | 'r16float' | 'r8unorm' } : {}),
     ...(args['pt_env'] ? { envSampling: args['pt_env'] as 'uniform' | 'importance' | 'none' } : {}),
