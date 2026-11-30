@@ -15,6 +15,14 @@ import { benchAssets, blueNoiseAssets } from '../../site-paths.ts';
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type NodeFormat, type TraceSceneBuffers } from '@pmndrs/bvh';
 import { ALPHA_MODE, fetchBlueNoise, createMaterial, detectCaps, requestDeviceForCaps, sceneFormatOf, uploadSceneCopy, buildSceneCopy, lightSelectionName, DEFAULT_LIGHT_SELECTION, type Caps, type LightSelection, type SceneCopy, type SceneCopyBuffers, type SceneCopyInput } from '@pmndrs/raytracer';
 import { sceneDensityFiles, sceneVolumes } from '../../scenes/volumes.ts';
+import type { NanovdbBuild } from '../../scenes/volumes/vdb-nanovdb.ts';
+
+/**
+ * P1.7: `vdb-nanovdb.ts` (and with it `@pmndrs/vdb`) is loaded only by a `volumeGridSource: 'nanovdb'` run, by URL, so no bundle of a page that uses this adapter (the Classroom
+ * showcase build, `bench/hero/build-pages.mjs`) depends on that package being installed. The bench runner's dev server serves and transforms the file like any other.
+ */
+const NANOVDB_MODULE = '../../scenes/volumes/vdb-nanovdb.ts'; // not a literal inside `new URL(..)`: a bundler would copy the file as an asset
+const loadNanovdb = async (): Promise<typeof import('../../scenes/volumes/vdb-nanovdb.ts')> => import(/* @vite-ignore */ new URL(NANOVDB_MODULE, import.meta.url).href);
 import type { Rgb2SpecTable } from '@pmndrs/pathtracer';
 import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions } from '@pmndrs/pathtracer';
 import type { FeatureSupport, Image, RenderBudget, RenderResult, RendererAdapter, RendererInfo } from '../../src/adapter.ts';
@@ -58,6 +66,20 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   volumeDensityFilter?: 'manual' | 'hardware' | 'stochastic';
   /** V3.2: `'atlas'` stores the grid as a sparse brick atlas + indirection (`volumes.gridLayout`); default dense. */
   volumeGridLayout?: 'dense' | 'atlas';
+  /**
+   * P1.7: `'nanovdb'` reads the grid from a `@pmndrs/vdb` pool (`volumes.gridSource`: one storage buffer, no grid / majorant texture); default dense. Page arg `pt_grid_source=nanovdb`.
+   * The image is built from the scene's dense array in the page; with `volumeNvdb: 'file'` (page arg `pt_nvdb=file`) it is the scene's `.nvdb` asset (the density file's name with
+   * `.nvdb`; `node bench/scenes/volumes/vdb-nanovdb-bake.ts <name>`).
+   */
+  volumeGridSource?: 'dense' | 'nanovdb';
+  volumeNvdb?: 'build' | 'file';
+  /**
+   * `volumeGridSource: 'nanovdb'` A/B switches (pmndrs/vdb P1.16), same values either way. `volumeNanovdbCache` (page arg `pt_nvdb_cache`): what the reader's accessor keeps,
+   * default `'lower'` (`'lowerLeaf'` reads the fewest words but renders the brick megakernel with `volumeOutputs` wrong on Apple Metal: TASKS VDB-P1.14). `volumeNanovdbAccessor` (`pt_nvdb_accessor`): `'segment'` (default) one accessor per ray segment through a medium, `'lookup'` a new one per density
+   * lookup. The first build of P1.7 is `pt_nvdb_cache=leaf,pt_nvdb_accessor=lookup`.
+   */
+  volumeNanovdbCache?: 'leaf' | 'lower' | 'lowerLeaf';
+  volumeNanovdbAccessor?: 'segment' | 'lookup';
   /** P5.v15 / P5.v16: `volumes.outputs` (megakernel): uploads `vol_order01`, `vol_orders2plus`, `vol_transmittance`, `vol_stderr`, `vol_first_scatter` next to the image. */
   volumeOutputs?: boolean;
   /** P5.v18: the grid texture format (`r16float` rounds the density to f16 first). */
@@ -234,6 +256,12 @@ export class PtMegakernelAdapter implements RendererAdapter {
   private raster: VbufferRaster | null = null;
   private lastLoad: { caps: Caps; copy: SceneCopy; input: SceneCopyInput } | null = null;
   private lastKernelOptions: PtMegakernelOptions | null = null;
+  /** P1.7: the grid pool of `volumeGridSource: 'nanovdb'` (owned here; the kernels of `createKernel` / `createWavefrontKernel` read it too). */
+  private nano: NanovdbBuild | null = null;
+  /** P1.7: the pool's bytes against the dense texture (`volumeGridSource: 'nanovdb'`), else null. */
+  get nanovdbMemory(): NanovdbBuild['memory'] | null {
+    return this.nano?.memory ?? null;
+  }
 
   /**
    * Check pages: another megakernel on the same device and scene copy, built from this adapter's own kernel options (materials, textures, alpha mask, environment, mode) with
@@ -302,6 +330,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.volumeForcedGrid ? { volumeForcedGrid: true } : {}),
         ...(settings.volumeDensityFilter === 'hardware' || settings.volumeDensityFilter === 'stochastic' ? { volumeDensityFilter: settings.volumeDensityFilter } : {}),
         ...(settings.volumeGridLayout === 'atlas' ? { volumeGridLayout: 'atlas' } : {}),
+        ...(settings.volumeGridSource === 'nanovdb' ? { volumeGridSource: 'nanovdb', volumeNvdb: settings.volumeNvdb ?? 'build', volumeNanovdbCache: settings.volumeNanovdbCache ?? 'lower', volumeNanovdbAccessor: settings.volumeNanovdbAccessor ?? 'segment' } : {}),
         ...(settings.volumeOutputs ? { volumeOutputs: 1 } : {}),
         ...(settings.volumeGridFormat ? { volumeGridFormat: settings.volumeGridFormat } : {}),
         ...(settings.primary === 'vbuffer' ? { primary: 'vbuffer' } : {}),
@@ -481,8 +510,25 @@ export class PtMegakernelAdapter implements RendererAdapter {
     const volumes0 = sceneVolumes(scene, input, densityFiles, { mediumStack: !!this.settings.volumeStack });
     // P5.v18: r16float grid = the density rounded to f16 everywhere (texture, densityMax, brick majorants), so the majorant bounds what the GPU reads
     const volumes = volumes0?.grid && this.settings.volumeGridFormat === 'r16float' ? roundVolumesF16(volumes0) : volumes0?.grid && this.settings.volumeGridFormat === 'r8unorm' ? quantizeVolumesR8(volumes0) : volumes0; // r8unorm (V3.1): same rule, with the scale in the medium table
+    // P1.7: the grid as a NanoVDB image in a @pmndrs/vdb pool (one storage buffer at binding 16) instead of the dense texture
+    const nanoOn = this.settings.volumeGridSource === 'nanovdb' && !!volumes?.grid;
+    if (nanoOn && (this.settings.volumeGridFormat === 'r16float' || this.settings.volumeGridFormat === 'r8unorm' || this.settings.volumeGridLayout === 'atlas' || this.settings.volumeDensityFilter === 'hardware' || this.settings.volumeDensityFilter === 'stochastic')) throw new Error("pt-megakernel: volumeGridSource 'nanovdb' does not combine with volumeGridFormat r16float / r8unorm, volumeGridLayout atlas or volumeDensityFilter hardware / stochastic");
+    let nvdbBytes: ArrayBuffer | undefined;
+    if (nanoOn && this.settings.volumeNvdb === 'file') {
+      const file = sceneDensityFiles(scene)[0]?.replace(/\.f32$/, '.nvdb');
+      if (!file) throw new Error("pt-megakernel: volumeNvdb 'file' needs a scene whose grid medium has a densityFile");
+      const response = await fetch(`${benchAssets}/${file}`);
+      if (!response.ok) throw new Error(`nvdb file ${file}: HTTP ${response.status}. Run: node bench/scenes/volumes/vdb-nanovdb-bake.ts`);
+      nvdbBytes = await response.arrayBuffer();
+    }
+    const nanoMinima = this.settings.volumeShadow === 'residual' || this.settings.volumeShadow === 'telescoping' || this.settings.volumeFreeFlight === 'decomposition';
+    const nano = nanoOn && volumes?.grid ? await (await loadNanovdb()).buildNanovdb(device, volumes.grid, { brick: this.settings.volumeMajorant === 'brick', minima: nanoMinima, ...(this.settings.volumeNanovdbCache ? { cache: this.settings.volumeNanovdbCache } : {}), ...(nvdbBytes ? { nvdb: nvdbBytes } : {}) }) : null;
+    this.kernel?.destroy(); // a kernel of an earlier load reads the old pool: it goes first
+    this.kernel = null;
+    this.nano?.pool.dispose();
+    this.nano = nano;
     const spectralTable = integratorSettings.spectral ? await fetchSpectralTable(typeof integratorSettings.spectral === 'object' ? integratorSettings.spectral.res ?? 64 : 64) : undefined;
-    const kernelOptions = { ...(volumes?.grid ? { volumeGrid: { ...volumes.grid, ...(this.settings.volumeGridFormat === 'r16float' ? { format: 'r16float' as const } : this.settings.volumeGridFormat === 'r8unorm' ? { format: 'r8unorm' as const, scale: volumes.options.media.find((m) => m.grid)?.grid?.densityScale } : {}), ...(this.settings.volumeMajorant === 'brick' ? { majorant: brickMajorants(volumes.grid.resolution, volumes.grid.density, (this.settings.volumeShadow === 'residual' || this.settings.volumeShadow === 'telescoping' || this.settings.volumeFreeFlight === 'decomposition') ? { minima: true } : {}) } : {}) } } : {}), ...(spectralTable ? { spectralTable } : {}), ...(this.settings.mode ? { mode: this.settings.mode } : {}), ...(blueNoise ? { blueNoise } : {}), format: sceneFormatOf({ nodeFormat: this.trace.nodeFormat, triangleLeaves: this.trace.triangleLeaves, positionLayout: this.trace.positionLayout, ...(this.settings.bvh?.decode ? { wideDecode: this.settings.bvh.decode } : {}), ...(this.settings.bvh?.walk ? { wideWalk: this.settings.bvh.walk } : {}) }), layout: copy.layout, textures: copy.textureLayout, ...(this.settings.scenePacking ? { scenePacking: this.settings.scenePacking } : {}), integrator: { ...integratorSettings, ...(alphaMask ? { alphaMask } : {}), ...(alphaMask && (this.settings.alphaShadow === 'coverage' || this.settings.alphaShadow === 'stochastic') ? { alphaCoverage: this.settings.alphaCoverage ?? alphaCoverageOf(input) } : {}), envMap: !!hdriMap, envSampling: this.envSampling(!!hdriMap), materials, ...(mtlx ? { materialx: { wgsl: mtlx.programs.wgsl, normal: mtlx.programs.normal } } : {}), ...(volumes ? { volumes: { ...volumes.options, ...(this.settings.maxVolumeDepth !== undefined ? { separateDepth: true } : {}), ...(this.settings.volumeShadow ? { shadowTracking: this.settings.volumeShadow } : {}), ...(this.settings.volumeMajorant ? { majorant: this.settings.volumeMajorant } : {}), ...(this.settings.volumeFreeFlight ? { freeFlight: this.settings.volumeFreeFlight } : {}), ...(this.settings.volumeTrRoulette ? { trRoulette: true } : {}), ...(this.settings.volumeForcedNee ? { forcedNee: true } : {}), ...(this.settings.volumeMarch ? { marchSamples: this.settings.volumeMarch } : {}), ...(this.settings.volumeEquiangular ? { equiangular: true } : {}), ...(this.settings.volumeForcedGrid ? { forcedGrid: true } : {}), ...(this.settings.volumeGuiding === 'vspg' ? { guiding: 'vspg' as const } : {}), ...(this.settings.volumeDensityFilter === 'hardware' ? { densityFilter: 'hardware' as const } : this.settings.volumeDensityFilter === 'stochastic' ? { densityFilter: 'stochastic' as const } : {}), ...(this.settings.volumeGridLayout === 'atlas' ? { gridLayout: 'atlas' as const } : {}), ...(this.settings.volumeOutputs ? { outputs: true } : {}) } } : {}) }, ...(this.settings.prune !== undefined ? { prune: this.settings.prune } : {}), ...(this.settings.shortenNames !== undefined ? { shortenNames: this.settings.shortenNames } : {}), label: this.info.id };
+    const kernelOptions = { ...(nano ? { volumeNanovdb: nano.pool } : {}), ...(volumes?.grid && !nano ? { volumeGrid: { ...volumes.grid, ...(this.settings.volumeGridFormat === 'r16float' ? { format: 'r16float' as const } : this.settings.volumeGridFormat === 'r8unorm' ? { format: 'r8unorm' as const, scale: volumes.options.media.find((m) => m.grid)?.grid?.densityScale } : {}), ...(this.settings.volumeMajorant === 'brick' ? { majorant: brickMajorants(volumes.grid.resolution, volumes.grid.density, (this.settings.volumeShadow === 'residual' || this.settings.volumeShadow === 'telescoping' || this.settings.volumeFreeFlight === 'decomposition') ? { minima: true } : {}) } : {}) } } : {}), ...(spectralTable ? { spectralTable } : {}), ...(this.settings.mode ? { mode: this.settings.mode } : {}), ...(blueNoise ? { blueNoise } : {}), format: sceneFormatOf({ nodeFormat: this.trace.nodeFormat, triangleLeaves: this.trace.triangleLeaves, positionLayout: this.trace.positionLayout, ...(this.settings.bvh?.decode ? { wideDecode: this.settings.bvh.decode } : {}), ...(this.settings.bvh?.walk ? { wideWalk: this.settings.bvh.walk } : {}) }), layout: copy.layout, textures: copy.textureLayout, ...(this.settings.scenePacking ? { scenePacking: this.settings.scenePacking } : {}), integrator: { ...integratorSettings, ...(alphaMask ? { alphaMask } : {}), ...(alphaMask && (this.settings.alphaShadow === 'coverage' || this.settings.alphaShadow === 'stochastic') ? { alphaCoverage: this.settings.alphaCoverage ?? alphaCoverageOf(input) } : {}), envMap: !!hdriMap, envSampling: this.envSampling(!!hdriMap), materials, ...(mtlx ? { materialx: { wgsl: mtlx.programs.wgsl, normal: mtlx.programs.normal } } : {}), ...(volumes ? { volumes: { ...volumes.options, ...(this.settings.maxVolumeDepth !== undefined ? { separateDepth: true } : {}), ...(this.settings.volumeShadow ? { shadowTracking: this.settings.volumeShadow } : {}), ...(this.settings.volumeMajorant ? { majorant: this.settings.volumeMajorant } : {}), ...(this.settings.volumeFreeFlight ? { freeFlight: this.settings.volumeFreeFlight } : {}), ...(this.settings.volumeTrRoulette ? { trRoulette: true } : {}), ...(this.settings.volumeForcedNee ? { forcedNee: true } : {}), ...(this.settings.volumeMarch ? { marchSamples: this.settings.volumeMarch } : {}), ...(this.settings.volumeEquiangular ? { equiangular: true } : {}), ...(this.settings.volumeForcedGrid ? { forcedGrid: true } : {}), ...(this.settings.volumeGuiding === 'vspg' ? { guiding: 'vspg' as const } : {}), ...(this.settings.volumeDensityFilter === 'hardware' ? { densityFilter: 'hardware' as const } : this.settings.volumeDensityFilter === 'stochastic' ? { densityFilter: 'stochastic' as const } : {}), ...(this.settings.volumeGridLayout === 'atlas' ? { gridLayout: 'atlas' as const } : {}), ...(nano ? { gridSource: 'nanovdb' as const, nanovdb: { wgsl: nano.wgsl, ...(this.settings.volumeNanovdbAccessor === 'lookup' ? { accessor: 'lookup' as const } : {}) }, media: volumes.options.media.map((m) => (m.grid ? { ...m, grid: { ...m.grid, gridId: nano.gridId } } : m)) } : {}), ...(this.settings.volumeOutputs ? { outputs: true } : {}) } } : {}) }, ...(this.settings.prune !== undefined ? { prune: this.settings.prune } : {}), ...(this.settings.shortenNames !== undefined ? { shortenNames: this.settings.shortenNames } : {}), label: this.info.id };
     // D32: `auto` also routes a megakernel over the ~50 KB DXC class to the wavefront (the kernel text is only known here, after the materials / textures are decided).
     if (this.autoReason !== '' && this.settings.scheduler !== 'wavefront' && !volumes && !integratorSettings.spectral) {
       const kernelBytes = ptMegakernelWgsl(caps, ptApplyMode(kernelOptions as unknown as PtMegakernelOptions)).length;
@@ -634,6 +680,8 @@ export class PtMegakernelAdapter implements RendererAdapter {
 
   dispose(): void {
     this.kernel?.destroy();
+    this.nano?.pool.dispose();
+    this.nano = null;
     this.raster?.destroy();
     this.raster = null;
     this.trace?.destroy();

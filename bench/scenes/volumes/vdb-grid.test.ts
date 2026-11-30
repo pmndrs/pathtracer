@@ -1,25 +1,16 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getScene } from '../index.ts';
-import { GENERATED_DIR } from './vdb-grid.ts';
+import { SMOKE_VDB, convertVdb } from './vdb-grid.ts';
 
-const webvdb = process.env.WEBVDB_DIR ?? join(homedir(), 'Developer', 'WebVDB');
-const smoke = join(webvdb, 'fixtures', 'vdb-samples', 'smoke.vdb');
-const tools = join(webvdb, 'packages', 'vdb', 'dist', 'tools', 'index.js');
-const have = existsSync(smoke) && existsSync(tools);
+// The OpenVDB smoke sample is a git-ignored download: `node bench/assets/fetch.ts --only vdb-smoke-sample` (VDB-P1.11: no sibling checkout, no WEBVDB_DIR).
+const have = existsSync(SMOKE_VDB);
 
-describe.skipIf(!have)("WebVDB's smoke.vdb as a dense density (P5.v7)", () => {
-  it('converts (in a plain Node child: vitest cannot import the sibling checkout) to the grid the vol-vdb-smoke scene declares: peak 1, a zero border, the source mass', () => {
-    const script = fileURLToPath(new URL('./vdb-grid.ts', import.meta.url));
-    const meta = JSON.parse(execFileSync(process.execPath, [script, smoke, 'vdb-smoke-test'], { encoding: 'utf8' })) as { resolution: number[]; bounds: number[][]; peakBeforeNormalisation: number; source: { activeVoxels: number } };
-    const raw = readFileSync(join(GENERATED_DIR, 'vdb-smoke-test.f32'));
-    const density = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
-    rmSync(join(GENERATED_DIR, 'vdb-smoke-test.f32'));
-    rmSync(join(GENERATED_DIR, 'vdb-smoke-test.json'));
+describe.skipIf(!have)('the OpenVDB smoke.vdb sample as a dense density (P5.v7)', () => {
+  it('converts (in process: `parseVdb` comes from the `@pmndrs/vdb` dependency) to the grid the vol-vdb-smoke scene declares: peak 1, a zero border, the source mass', async () => {
+    const out = await convertVdb(SMOKE_VDB);
+    const meta = { resolution: out.resolution as number[], bounds: out.bounds as number[][], peakBeforeNormalisation: out.peak, source: out.source };
+    const density = out.density;
     const med = getScene('vol-vdb-smoke').media!.plume!;
     expect(med.type).toBe('grid');
     if (med.type !== 'grid') return;
@@ -39,5 +30,8 @@ describe.skipIf(!have)("WebVDB's smoke.vdb as a dense density (P5.v7)", () => {
     expect(sum).toBeGreaterThan(0);
     expect(meta.source.activeVoxels).toBe(1049275);
     expect(meta.peakBeforeNormalisation).toBeCloseTo(5.38671875, 6);
+    // the sample's voxels are cubic: all three sizes are the x size, so the bounds are what the x-only code gave
+    expect(meta.source.voxelSizeXYZ).toEqual([meta.source.voxelSize, meta.source.voxelSize, meta.source.voxelSize]);
+    expect(meta.source.sha256).toBe('09e5727dab14d1ef46532b9b731a8d2de4c1de333a97c443516fd8ae8ca8c03b');
   });
 });

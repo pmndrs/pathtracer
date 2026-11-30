@@ -1,0 +1,800 @@
+[
+  {
+    "scene": "vol-vdb-wdas-cloud",
+    "resolution": [
+      170,
+      117,
+      209
+    ],
+    "sigmaT": 0.22,
+    "densityMax": 1,
+    "bricks": [
+      22,
+      15,
+      27
+    ],
+    "occupiedBricks": 2713,
+    "bricksEqualVdb": true,
+    "sets": {
+      "camera": {
+        "rays": 576,
+        "raysThroughGrid": 408,
+        "meanChord": 378.590843893901,
+        "meanOpticalDepth": 5.300541162360259,
+        "zeroLengthDdaSegmentsPerRay": 0,
+        "modes": {
+          "global": {
+            "transmittance": {
+              "steps": 1,
+              "lookups": 83.13848039215686,
+              "nulls": 77.92708333333333
+            },
+            "flight": {
+              "steps": 1,
+              "lookups": 54.91299019607843,
+              "nulls": 54.53982843137255
+            },
+            "expectedLookups": 83.28998565665836,
+            "expectedReal": 5.300541162360259,
+            "nullShare": 0.9363604025073269
+          },
+          "brick": {
+            "transmittance": {
+              "steps": 21.926470588235293,
+              "lookups": 16.77267156862745,
+              "nulls": 11.514705882352942
+            },
+            "flight": {
+              "steps": 14.675245098039216,
+              "lookups": 3.7720588235294117,
+              "nulls": 3.3982843137254903
+            },
+            "expectedLookups": 16.79238122783245,
+            "expectedReal": 5.300541162360259,
+            "nullShare": 0.6843484500235795
+          },
+          "nodeMax": {
+            "transmittance": {
+              "steps": 18.840686274509803,
+              "lookups": 23.862132352941178,
+              "nulls": 18.512254901960784
+            },
+            "flight": {
+              "steps": 11.71078431372549,
+              "lookups": 6.115808823529412,
+              "nulls": 5.743872549019608
+            },
+            "expectedLookups": 23.884939661475407,
+            "expectedReal": 5.300541162360259,
+            "nullShare": 0.7780801945709066,
+            "walkQueriesPerRay": 170.50735294117646
+          }
+        },
+        "storage": {
+          "accessorWords": 15,
+          "vdbTwin": true,
+          "transmittance": {
+            "segments": 1632,
+            "emptySegments": 815,
+            "lookups": 27373,
+            "lookupsPerSegment": 16.77267156862745,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 42.63577247652797,
+                "oneAccessorPerSegment": 23.981953019398677,
+                "oneAccessorPerSegmentDistinct": 12.825375369890038,
+                "oneAccessorPerSegmentInclAccessor": 24.42965696123918
+              },
+              "lower": {
+                "newAccessorPerLookup": 44.6632448032733,
+                "oneAccessorPerSegment": 24.0665619405984,
+                "oneAccessorPerSegmentDistinct": 10.750484053629489,
+                "oneAccessorPerSegmentInclAccessor": 24.5142658824389
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 33.793044240675115,
+                "oneAccessorPerSegment": 12.282468125525153,
+                "oneAccessorPerSegmentDistinct": 9.851349870310159,
+                "oneAccessorPerSegmentInclAccessor": 12.730172067365652
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          },
+          "flight": {
+            "segments": 1632,
+            "emptySegments": 820,
+            "lookups": 6156,
+            "lookupsPerSegment": 3.7720588235294117,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 42.207602339181285,
+                "oneAccessorPerSegment": 23.76120857699805,
+                "oneAccessorPerSegmentDistinct": 12.574398960363872,
+                "oneAccessorPerSegmentInclAccessor": 25.739766081871345
+              },
+              "lower": {
+                "newAccessorPerLookup": 44.00617283950617,
+                "oneAccessorPerSegment": 24.08901884340481,
+                "oneAccessorPerSegmentDistinct": 10.86582196231319,
+                "oneAccessorPerSegmentInclAccessor": 26.067576348278102
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 33.44444444444444,
+                "oneAccessorPerSegment": 12.664717348927875,
+                "oneAccessorPerSegmentDistinct": 10.025666016894087,
+                "oneAccessorPerSegmentInclAccessor": 14.64327485380117
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          }
+        }
+      },
+      "sun": {
+        "rays": 576,
+        "raysThroughGrid": 308,
+        "meanChord": 247.26847969189632,
+        "meanOpticalDepth": 3.4503456122900222,
+        "zeroLengthDdaSegmentsPerRay": 0,
+        "modes": {
+          "global": {
+            "transmittance": {
+              "steps": 1,
+              "lookups": 54.51055194805195,
+              "nulls": 51.03733766233766
+            },
+            "flight": {
+              "steps": 1,
+              "lookups": 34.931006493506494,
+              "nulls": 34.66396103896104
+            },
+            "expectedLookups": 54.39906553221708,
+            "expectedReal": 3.4503456122900222,
+            "nullShare": 0.936573439662367
+          },
+          "brick": {
+            "transmittance": {
+              "steps": 21.191558441558442,
+              "lookups": 10.9237012987013,
+              "nulls": 7.578733766233766
+            },
+            "flight": {
+              "steps": 13.52435064935065,
+              "lookups": 2.9180194805194803,
+              "nulls": 2.647727272727273
+            },
+            "expectedLookups": 11.047889584495946,
+            "expectedReal": 3.4503456122900222,
+            "nullShare": 0.6876918812501471
+          },
+          "nodeMax": {
+            "transmittance": {
+              "steps": 18.707792207792206,
+              "lookups": 16.379058441558442,
+              "nulls": 12.880681818181818
+            },
+            "flight": {
+              "steps": 11.362824675324676,
+              "lookups": 6.190746753246753,
+              "nulls": 5.9228896103896105
+            },
+            "expectedLookups": 16.50459649538882,
+            "expectedReal": 3.4503456122900222,
+            "nullShare": 0.7909463819213026,
+            "walkQueriesPerRay": 169.2987012987013
+          }
+        },
+        "storage": {
+          "accessorWords": 15,
+          "vdbTwin": true,
+          "transmittance": {
+            "segments": 1232,
+            "emptySegments": 785,
+            "lookups": 13458,
+            "lookupsPerSegment": 10.9237012987013,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 41.89270322484767,
+                "oneAccessorPerSegment": 22.41833853470055,
+                "oneAccessorPerSegmentDistinct": 12.478525783920345,
+                "oneAccessorPerSegmentInclAccessor": 22.916555208797742
+              },
+              "lower": {
+                "newAccessorPerLookup": 44.85168672908307,
+                "oneAccessorPerSegment": 24.235101798186953,
+                "oneAccessorPerSegmentDistinct": 10.69572001783326,
+                "oneAccessorPerSegmentInclAccessor": 24.733318472284143
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 33.71570812899391,
+                "oneAccessorPerSegment": 11.97785703670679,
+                "oneAccessorPerSegmentDistinct": 9.725962252935057,
+                "oneAccessorPerSegmentInclAccessor": 12.476073710803982
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          },
+          "flight": {
+            "segments": 1232,
+            "emptySegments": 785,
+            "lookups": 3595,
+            "lookupsPerSegment": 2.9180194805194803,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 42.42447844228094,
+                "oneAccessorPerSegment": 23.443393602225314,
+                "oneAccessorPerSegmentDistinct": 12.521001390820585,
+                "oneAccessorPerSegmentInclAccessor": 25.308484005563283
+              },
+              "lower": {
+                "newAccessorPerLookup": 44.219193324061195,
+                "oneAccessorPerSegment": 24.17719054242003,
+                "oneAccessorPerSegmentDistinct": 10.850347705146037,
+                "oneAccessorPerSegmentInclAccessor": 26.042280945757998
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 33.49374130737135,
+                "oneAccessorPerSegment": 12.456467315716273,
+                "oneAccessorPerSegmentDistinct": 9.979137691237831,
+                "oneAccessorPerSegmentInclAccessor": 14.321557719054242
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          }
+        }
+      }
+    },
+    "memory": {
+      "denseR32": 16628040,
+      "denseR16": 8314020,
+      "brickMajorantTexture": 35640,
+      "atlasR32": 8037144,
+      "atlasR16": 4036392,
+      "nanovdbImage": 5830976,
+      "nanovdbBrickRange": 35672
+    }
+  },
+  {
+    "scene": "vol-vdb-bunny-cloud",
+    "resolution": [
+      293,
+      290,
+      223
+    ],
+    "sigmaT": 5.999999999999999,
+    "densityMax": 1,
+    "bricks": [
+      37,
+      37,
+      28
+    ],
+    "occupiedBricks": 11175,
+    "bricksEqualVdb": true,
+    "sets": {
+      "camera": {
+        "rays": 576,
+        "raysThroughGrid": 576,
+        "meanChord": 31.17143938968466,
+        "meanOpticalDepth": 2.8202127153877057,
+        "zeroLengthDdaSegmentsPerRay": 0,
+        "modes": {
+          "global": {
+            "transmittance": {
+              "steps": 1,
+              "lookups": 187.17578125,
+              "nulls": 184.40147569444446
+            },
+            "flight": {
+              "steps": 1,
+              "lookups": 121.17534722222223,
+              "nulls": 120.74088541666667
+            },
+            "expectedLookups": 187.02863633810796,
+            "expectedReal": 2.8202127153877057,
+            "nullShare": 0.9849209577174622
+          },
+          "brick": {
+            "transmittance": {
+              "steps": 28.78472222222222,
+              "lookups": 9.844618055555555,
+              "nulls": 7.011284722222222
+            },
+            "flight": {
+              "steps": 18.940538194444443,
+              "lookups": 2.2690972222222223,
+              "nulls": 1.8272569444444444
+            },
+            "expectedLookups": 9.759449619793681,
+            "expectedReal": 2.8202127153877057,
+            "nullShare": 0.7110274835921202
+          },
+          "nodeMax": {
+            "transmittance": {
+              "steps": 26.119791666666668,
+              "lookups": 16.15625,
+              "nulls": 13.3046875
+            },
+            "flight": {
+              "steps": 16.532118055555557,
+              "lookups": 3.763888888888889,
+              "nulls": 3.330295138888889
+            },
+            "expectedLookups": 16.171059413270005,
+            "expectedReal": 2.8202127153877057,
+            "nullShare": 0.8256012396396594,
+            "walkQueriesPerRay": 236.390625
+          }
+        },
+        "storage": {
+          "accessorWords": 15,
+          "vdbTwin": true,
+          "transmittance": {
+            "segments": 2304,
+            "emptySegments": 1031,
+            "lookups": 22682,
+            "lookupsPerSegment": 9.844618055555555,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 41.8482938012521,
+                "oneAccessorPerSegment": 23.864429944449345,
+                "oneAccessorPerSegmentDistinct": 13.69151750286571,
+                "oneAccessorPerSegmentInclAccessor": 24.706286923551716
+              },
+              "lower": {
+                "newAccessorPerLookup": 46.09650824442289,
+                "oneAccessorPerSegment": 25.931884313552597,
+                "oneAccessorPerSegmentDistinct": 11.47222467154572,
+                "oneAccessorPerSegmentInclAccessor": 26.773741292654968
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 34.825897187196894,
+                "oneAccessorPerSegment": 13.910016753372718,
+                "oneAccessorPerSegmentDistinct": 10.731725597390001,
+                "oneAccessorPerSegmentInclAccessor": 14.75187373247509
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          },
+          "flight": {
+            "segments": 2304,
+            "emptySegments": 1054,
+            "lookups": 5228,
+            "lookupsPerSegment": 2.2690972222222223,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 42.43917368018363,
+                "oneAccessorPerSegment": 25.28309104820199,
+                "oneAccessorPerSegmentDistinct": 14.471117061973986,
+                "oneAccessorPerSegmentInclAccessor": 28.86954858454476
+              },
+              "lower": {
+                "newAccessorPerLookup": 46.567712318286155,
+                "oneAccessorPerSegment": 27.4407039020658,
+                "oneAccessorPerSegmentDistinct": 12.459449120122418,
+                "oneAccessorPerSegmentInclAccessor": 31.02716143840857
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 35.4602142310635,
+                "oneAccessorPerSegment": 15.794185156847742,
+                "oneAccessorPerSegmentDistinct": 11.926740627390972,
+                "oneAccessorPerSegmentInclAccessor": 19.380642693190513
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          }
+        }
+      },
+      "sun": {
+        "rays": 576,
+        "raysThroughGrid": 335,
+        "meanChord": 24.567291264363156,
+        "meanOpticalDepth": 2.1156034630316034,
+        "zeroLengthDdaSegmentsPerRay": 0,
+        "modes": {
+          "global": {
+            "transmittance": {
+              "steps": 1,
+              "lookups": 147.09850746268657,
+              "nulls": 144.9037313432836
+            },
+            "flight": {
+              "steps": 1,
+              "lookups": 94.2865671641791,
+              "nulls": 93.99402985074627
+            },
+            "expectedLookups": 147.40374758617872,
+            "expectedReal": 2.1156034630316034,
+            "nullShare": 0.985647559864143
+          },
+          "brick": {
+            "transmittance": {
+              "steps": 32.67462686567164,
+              "lookups": 7.438059701492537,
+              "nulls": 5.3014925373134325
+            },
+            "flight": {
+              "steps": 20.86044776119403,
+              "lookups": 1.6395522388059702,
+              "nulls": 1.344776119402985
+            },
+            "expectedLookups": 7.454700019270882,
+            "expectedReal": 2.1156034630316034,
+            "nullShare": 0.716205419726799
+          },
+          "nodeMax": {
+            "transmittance": {
+              "steps": 29.608955223880596,
+              "lookups": 12.550746268656717,
+              "nulls": 10.379104477611941
+            },
+            "flight": {
+              "steps": 18.129850746268655,
+              "lookups": 3.58955223880597,
+              "nulls": 3.292537313432836
+            },
+            "expectedLookups": 12.564076114375482,
+            "expectedReal": 2.1156034630316034,
+            "nullShare": 0.8316148800936516,
+            "walkQueriesPerRay": 267.7761194029851
+          }
+        },
+        "storage": {
+          "accessorWords": 15,
+          "vdbTwin": true,
+          "transmittance": {
+            "segments": 1340,
+            "emptySegments": 850,
+            "lookups": 9967,
+            "lookupsPerSegment": 7.438059701492537,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 41.44035316544597,
+                "oneAccessorPerSegment": 22.675930570883917,
+                "oneAccessorPerSegmentDistinct": 13.41306310825725,
+                "oneAccessorPerSegmentInclAccessor": 23.413364101535066
+              },
+              "lower": {
+                "newAccessorPerLookup": 45.394401525032606,
+                "oneAccessorPerSegment": 25.02227350255844,
+                "oneAccessorPerSegmentDistinct": 11.313634995485101,
+                "oneAccessorPerSegmentInclAccessor": 25.75970703320959
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 34.0214708538176,
+                "oneAccessorPerSegment": 12.70823718270292,
+                "oneAccessorPerSegmentDistinct": 10.509079963880806,
+                "oneAccessorPerSegmentInclAccessor": 13.445670713354069
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          },
+          "flight": {
+            "segments": 1340,
+            "emptySegments": 853,
+            "lookups": 2197,
+            "lookupsPerSegment": 1.6395522388059702,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 41.07191624943104,
+                "oneAccessorPerSegment": 23.30450614474283,
+                "oneAccessorPerSegmentDistinct": 14.172963131543014,
+                "oneAccessorPerSegmentInclAccessor": 26.629494765589442
+              },
+              "lower": {
+                "newAccessorPerLookup": 45.17205279927173,
+                "oneAccessorPerSegment": 25.80518889394629,
+                "oneAccessorPerSegmentDistinct": 12.179790623577606,
+                "oneAccessorPerSegmentInclAccessor": 29.130177514792898
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 33.744651797906236,
+                "oneAccessorPerSegment": 13.685935366408739,
+                "oneAccessorPerSegmentDistinct": 11.594902139280837,
+                "oneAccessorPerSegmentInclAccessor": 17.01092398725535
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          }
+        }
+      }
+    },
+    "memory": {
+      "denseR32": 75793240,
+      "denseR16": 37896620,
+      "brickMajorantTexture": 153328,
+      "atlasR32": 34089736,
+      "atlasR16": 17121532,
+      "nanovdbImage": 23713888,
+      "nanovdbBrickRange": 153360
+    }
+  },
+  {
+    "scene": "vol-cl-cloud256",
+    "resolution": [
+      256,
+      256,
+      256
+    ],
+    "sigmaT": 0.3,
+    "densityMax": 1,
+    "bricks": [
+      33,
+      33,
+      33
+    ],
+    "occupiedBricks": 8265,
+    "bricksEqualVdb": true,
+    "sets": {
+      "camera": {
+        "rays": 576,
+        "raysThroughGrid": 576,
+        "meanChord": 426.626665199561,
+        "meanOpticalDepth": 12.316533039823284,
+        "zeroLengthDdaSegmentsPerRay": 0,
+        "modes": {
+          "global": {
+            "transmittance": {
+              "steps": 1,
+              "lookups": 128.23263888888889,
+              "nulls": 115.82291666666667
+            },
+            "flight": {
+              "steps": 1,
+              "lookups": 92.46918402777777,
+              "nulls": 92.14713541666667
+            },
+            "expectedLookups": 127.98799955986799,
+            "expectedReal": 12.316533039823284,
+            "nullShare": 0.903768063551442
+          },
+          "brick": {
+            "transmittance": {
+              "steps": 31.95659722222222,
+              "lookups": 16.09157986111111,
+              "nulls": 3.7747395833333335
+            },
+            "flight": {
+              "steps": 23.54296875,
+              "lookups": 1.0572916666666667,
+              "nulls": 0.7356770833333334
+            },
+            "expectedLookups": 16.06576315492516,
+            "expectedReal": 12.316533039823284,
+            "nullShare": 0.23336769495151577
+          },
+          "nodeMax": {
+            "transmittance": {
+              "steps": 14.380208333333334,
+              "lookups": 19.56206597222222,
+              "nulls": 7.221788194444445
+            },
+            "flight": {
+              "steps": 7.340711805555555,
+              "lookups": 1.7712673611111112,
+              "nulls": 1.4500868055555556
+            },
+            "expectedLookups": 19.581767289381396,
+            "expectedReal": 12.316533039823284,
+            "nullShare": 0.37102035491443264,
+            "walkQueriesPerRay": 130.01215277777777
+          }
+        },
+        "storage": {
+          "accessorWords": 15,
+          "vdbTwin": true,
+          "transmittance": {
+            "segments": 2304,
+            "emptySegments": 1444,
+            "lookups": 37075,
+            "lookupsPerSegment": 16.09157986111111,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 46.91657451112609,
+                "oneAccessorPerSegment": 28.80072825354012,
+                "oneAccessorPerSegmentDistinct": 12.041267700606879,
+                "oneAccessorPerSegmentInclAccessor": 29.14867161159811
+              },
+              "lower": {
+                "newAccessorPerLookup": 43.681995954147,
+                "oneAccessorPerSegment": 23.06829399865138,
+                "oneAccessorPerSegmentDistinct": 9.402643290627108,
+                "oneAccessorPerSegmentInclAccessor": 23.416237356709374
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 34.05674983142279,
+                "oneAccessorPerSegment": 12.656318273769386,
+                "oneAccessorPerSegmentDistinct": 8.634497639919083,
+                "oneAccessorPerSegmentInclAccessor": 13.004261631827378
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          },
+          "flight": {
+            "segments": 2304,
+            "emptySegments": 1438,
+            "lookups": 2436,
+            "lookupsPerSegment": 1.0572916666666667,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 41.276272577996714,
+                "oneAccessorPerSegment": 24.667077175697866,
+                "oneAccessorPerSegmentDistinct": 14.917487684729064,
+                "oneAccessorPerSegmentInclAccessor": 29.999589490968802
+              },
+              "lower": {
+                "newAccessorPerLookup": 45.041461412151065,
+                "oneAccessorPerSegment": 26.329638752052546,
+                "oneAccessorPerSegmentDistinct": 12.779146141215106,
+                "oneAccessorPerSegmentInclAccessor": 31.66215106732348
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 33.670361247947454,
+                "oneAccessorPerSegment": 14.55623973727422,
+                "oneAccessorPerSegmentDistinct": 12.383004926108374,
+                "oneAccessorPerSegmentInclAccessor": 19.888752052545158
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          }
+        }
+      },
+      "sun": {
+        "rays": 576,
+        "raysThroughGrid": 348,
+        "meanChord": 309.94986931111924,
+        "meanOpticalDepth": 9.163011819593697,
+        "zeroLengthDdaSegmentsPerRay": 0,
+        "modes": {
+          "global": {
+            "transmittance": {
+              "steps": 1,
+              "lookups": 92.86494252873563,
+              "nulls": 83.7808908045977
+            },
+            "flight": {
+              "steps": 1,
+              "lookups": 65.01724137931035,
+              "nulls": 64.77801724137932
+            },
+            "expectedLookups": 92.98496079333577,
+            "expectedReal": 9.163011819593697,
+            "nullShare": 0.9014570556204352
+          },
+          "brick": {
+            "transmittance": {
+              "steps": 32.95402298850575,
+              "lookups": 11.982758620689655,
+              "nulls": 2.8160919540229883
+            },
+            "flight": {
+              "steps": 23.070402298850574,
+              "lookups": 0.9073275862068966,
+              "nulls": 0.6688218390804598
+            },
+            "expectedLookups": 12.026748078391996,
+            "expectedReal": 9.163011819593697,
+            "nullShare": 0.23811393072608433
+          },
+          "nodeMax": {
+            "transmittance": {
+              "steps": 15.025862068965518,
+              "lookups": 14.72485632183908,
+              "nulls": 5.539511494252873
+            },
+            "flight": {
+              "steps": 7.766522988505747,
+              "lookups": 1.9367816091954022,
+              "nulls": 1.6975574712643677
+            },
+            "expectedLookups": 14.67676459202217,
+            "expectedReal": 9.163011819593697,
+            "nullShare": 0.37567903592495966,
+            "walkQueriesPerRay": 135.8132183908046
+          }
+        },
+        "storage": {
+          "accessorWords": 15,
+          "vdbTwin": true,
+          "transmittance": {
+            "segments": 1392,
+            "emptySegments": 996,
+            "lookups": 16680,
+            "lookupsPerSegment": 11.982758620689655,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 48.9908273381295,
+                "oneAccessorPerSegment": 30.40521582733813,
+                "oneAccessorPerSegmentDistinct": 12.004736211031176,
+                "oneAccessorPerSegmentInclAccessor": 30.7613309352518
+              },
+              "lower": {
+                "newAccessorPerLookup": 43.86300959232614,
+                "oneAccessorPerSegment": 23.229916067146284,
+                "oneAccessorPerSegmentDistinct": 9.421762589928058,
+                "oneAccessorPerSegmentInclAccessor": 23.58603117505995
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 34.771043165467624,
+                "oneAccessorPerSegment": 13.221043165467625,
+                "oneAccessorPerSegmentDistinct": 8.648621103117506,
+                "oneAccessorPerSegmentInclAccessor": 13.577158273381295
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          },
+          "flight": {
+            "segments": 1392,
+            "emptySegments": 1002,
+            "lookups": 1263,
+            "lookupsPerSegment": 0.9073275862068966,
+            "densePerLookup": 8,
+            "atlasPerLookup": 9,
+            "nanovdb": {
+              "leaf": {
+                "newAccessorPerLookup": 42.46080760095012,
+                "oneAccessorPerSegment": 25.275534441805224,
+                "oneAccessorPerSegmentDistinct": 14.690419635787807,
+                "oneAccessorPerSegmentInclAccessor": 29.907363420427554
+              },
+              "lower": {
+                "newAccessorPerLookup": 45.311163895486935,
+                "oneAccessorPerSegment": 26.391923990498814,
+                "oneAccessorPerSegmentDistinct": 12.618368962787015,
+                "oneAccessorPerSegmentInclAccessor": 31.02375296912114
+              },
+              "lowerLeaf": {
+                "newAccessorPerLookup": 34.26603325415677,
+                "oneAccessorPerSegment": 14.800475059382423,
+                "oneAccessorPerSegmentDistinct": 12.172604908946951,
+                "oneAccessorPerSegmentInclAccessor": 19.43230403800475
+              }
+            },
+            "valueMismatch": 0,
+            "twinMismatch": 0
+          }
+        }
+      }
+    },
+    "memory": {
+      "denseR32": 67108864,
+      "denseR16": 33554432,
+      "brickMajorantTexture": 143748,
+      "atlasR32": 24576912,
+      "atlasR16": 12360330,
+      "nanovdbImage": 15794496,
+      "nanovdbBrickRange": 143780
+    }
+  }
+]

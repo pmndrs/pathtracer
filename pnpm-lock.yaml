@@ -63,6 +63,9 @@ importers:
       '@pmndrs/upscaler':
         specifier: ^0.6.0
         version: 0.6.0(three@0.187.0)
+      '@pmndrs/vdb':
+        specifier: link:../../WebVDB/packages/vdb
+        version: link:../../WebVDB/packages/vdb
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0

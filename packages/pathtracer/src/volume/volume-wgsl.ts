@@ -32,6 +32,9 @@ export const PT_VOLUME_INDIRECTION_BINDING = 21;
 /** V6.6 `volumes.runtimeParams`: the medium table as a UNIFORM `array<vec4f, media x stride>` (no storage-buffer slot), rewritten by `setMedia`. */
 export const PT_VOLUME_MEDIA_BINDING = 22;
 
+/** P1.7 `volumes.gridSource: 'nanovdb'`: true when the grid media read a `@pmndrs/vdb` pool (binding `PT_VOLUME_BINDING` is then a read-only storage buffer and no grid texture exists). */
+export const ptVolumeNanovdb = (v: PtVolumeOptions | null | undefined): boolean => !!v && v.gridSource === 'nanovdb' && v.media.some((m) => m.grid);
+
 const f32Lit = (v: number): string => {
   const f = Math.fround(v);
   if (!Number.isFinite(f)) throw new RangeError(`volume table value ${v} is not finite`);
@@ -71,7 +74,15 @@ export function ptVolumeValidate(v: PtVolumeOptions): void {
   if (v.freeFlight === 'decomposition' && !(v.majorant === 'brick' && v.media.some((m) => m.grid))) throw new RangeError("integrator.volumes: freeFlight 'decomposition' needs a grid medium with majorant 'brick' (and the brick minima)");
   if (v.densityFilter === 'stochastic' && v.shadowTracking === 'telescoping') throw new RangeError("integrator.volumes: densityFilter 'stochastic' cannot be combined with shadowTracking 'telescoping' (it exponentiates a marched optical depth, which is not linear in the density; V7.6)");
   const grids = v.media.filter((m) => m.grid);
-  if (grids.length > 1) {
+  if (v.gridSource === 'nanovdb' && grids.length > 0) {
+    if (!v.nanovdb?.wgsl) throw new RangeError("integrator.volumes: gridSource 'nanovdb' needs `nanovdb.wgsl` (the vdbModuleWgsl text for PT_NANOVDB_SLOT)");
+    if (v.nanovdb.accessor !== undefined && v.nanovdb.accessor !== 'segment' && v.nanovdb.accessor !== 'lookup') throw new RangeError(`integrator.volumes: nanovdb.accessor is 'segment' or 'lookup', got '${String(v.nanovdb.accessor)}'`);
+    if (v.gridLayout === 'atlas' || v.densityFilter === 'hardware' || v.densityFilter === 'stochastic') throw new RangeError("integrator.volumes: gridSource 'nanovdb' does not combine with gridLayout 'atlas' or densityFilter 'hardware' / 'stochastic'");
+    for (const m of grids) if (!Number.isInteger(m.grid!.gridId) || (m.grid!.gridId as number) < 0) throw new RangeError("integrator.volumes: gridSource 'nanovdb' needs grid.gridId (the pool's grid id) on every grid medium");
+    for (const m of grids) if ((m.grid!.densityScale ?? 1) !== 1) throw new RangeError("integrator.volumes: gridSource 'nanovdb' has no densityScale (the pool holds the density itself)");
+  } else if (grids.some((m) => m.grid!.gridId !== undefined)) {
+    throw new RangeError("integrator.volumes: grid.gridId is only for gridSource 'nanovdb' (the medium table would carry the id in place of the resolution)");
+  } else if (grids.length > 1) {
     const [a] = grids;
     for (const m of grids) if (m.grid!.resolution.join() !== a!.grid!.resolution.join()) throw new RangeError('integrator.volumes: grid media must share one resolution (one 3D texture per kernel)');
   }
@@ -93,7 +104,7 @@ function mediumRows(m: PtMedium, lobes: boolean, emit = false): number[][] {
   return [
     [...(k === 1 ? m.sigmaT : m.sigmaT.map((x) => x * k)), mu],
     [...m.albedo, m.g],
-    grid ? [Math.max(...m.sigmaT) * k, ...grid.resolution] : m.height ? [0, m.height.H, m.height.y0, 0] : [0, 0, 0, 0],
+    grid ? [Math.max(...m.sigmaT) * k, ...(grid.gridId !== undefined ? [grid.gridId, 0, 0] : grid.resolution)] : m.height ? [0, m.height.H, m.height.y0, 0] : [0, 0, 0, 0],
     w.slice(0, 4),
     w.slice(4, 8),
     w.slice(8, 12),
@@ -126,6 +137,7 @@ export function ptVolumeMediaCompatible(prev: PtVolumeOptions, next: PtVolumeOpt
     if (!!a.height !== !!b.height) bad(`medium ${i} height profile`);
     if (!!(a.lobes && a.lobes.w > 0) !== !!(b.lobes && b.lobes.w > 0)) bad(`medium ${i} phase lobes`);
     if (a.grid && b.grid && (a.grid.resolution.join() !== b.grid.resolution.join() || a.grid.worldToIndex.join() !== b.grid.worldToIndex.join())) bad(`medium ${i} grid geometry`);
+    if (a.grid && b.grid && a.grid.gridId !== b.grid.gridId) bad(`medium ${i} grid id`);
     if (a.grid && b.grid && (a.grid.densityMax !== b.grid.densityMax || (a.grid.densityScale ?? 1) !== (b.grid.densityScale ?? 1))) bad(`medium ${i} grid density max / scale (they belong to the uploaded texture and its majorants)`);
   });
   const strip = (v: PtVolumeOptions): string => JSON.stringify({ ...v, media: undefined, runtimeParams: undefined });
@@ -163,6 +175,18 @@ export function ptVolumeWgsl(v: PtVolumeOptions, parts: readonly PtVolumePart[] 
   const hw = grid && v.densityFilter === 'hardware';
   const stoch = grid && v.densityFilter === 'stochastic'; // V7.6: one texel, picked with its trilinear weight
   const atlas = grid && v.gridLayout === 'atlas';
+  const nano = grid && v.gridSource === 'nanovdb'; // P1.7: the density and the brick majorants come from a @pmndrs/vdb pool (one storage buffer)
+  // P1.7 (pmndrs/vdb P1.16): ONE vdb accessor per ray segment through a medium, declared beside the walk and passed to the density function, so the reader's node cache works
+  // between the lookups of a segment and the accessor's set-up (15 pool words) is read once, not per lookup. It is made at the segment's FIRST lookup (`vaccOn`): a free flight
+  // that leaves the grid without a tentative collision (46-72% of them on the bench clouds) reads no accessor at all. `nanovdb.accessor: 'lookup'` is the text of before: a new
+  // accessor inside `ptVolDensity`.
+  const seg = nano && v.nanovdb!.accessor !== 'lookup';
+  const dens = (at: string, acc = '&vacc, &vaccOn'): string => (seg ? `ptVolDensityAt(${acc}, m, ${at})` : `ptVolDensity(m, ${at})`);
+  const segAcc = seg ? '    var vacc: VdbAccessor;\n    var vaccOn = false;\n' : '';
+  // the functions that also see homogeneous media. With bricks no grid medium reaches their loops (it left through the brick function above them), so the density there is the
+  // homogeneous 1 and the loops carry no accessor and no reader call
+  const segAccAny = seg && !brick ? segAcc : '';
+  const densAny = (at: string): string => (seg && brick ? '1.0' : dens(at));
   const roulette = v.trRoulette === true;
   const tele = brick && v.shadowTracking === 'telescoping';
   // telescoping estimates can be negative (a debiasing term): only an exact zero ends a shadow ray, or the clamp would bias the mean
@@ -191,7 +215,8 @@ fn ptVolSeedOf(pixelSeed: u32, sampleIndex: u32) -> u32 {
 `);
   }
   if (has('bind')) {
-    chunks.push(`${grid ? `@group(2) @binding(${PT_VOLUME_BINDING}) var ptVolGrid: texture_3d<f32>;
+    chunks.push(nano ? `${v.nanovdb!.wgsl}
+` : `${grid ? `@group(2) @binding(${PT_VOLUME_BINDING}) var ptVolGrid: texture_3d<f32>;
 ` : ''}${atlas ? `@group(2) @binding(${PT_VOLUME_INDIRECTION_BINDING}) var ptVolInd: texture_3d<u32>;
 ` : ''}${hw ? `@group(2) @binding(${PT_VOLUME_SAMPLER_BINDING}) var ptVolSampler: sampler;
 ` : ''}${brick ? `@group(2) @binding(${PT_VOLUME_MAJORANT_BINDING}) var ptVolMaj: texture_3d<f32>;
@@ -330,12 +355,19 @@ fn ptVolHeightG(m: PtVolMedium, o: vec3f, d: vec3f, len: f32) -> f32 {
 }
 `);
   if (has('density')) chunks.push(/* wgsl */ `
-fn ptVolDensity(m: PtVolMedium, p: vec3f) -> f32 {
+${seg ? 'fn ptVolDensityAt(vacc: ptr<function, VdbAccessor>, vaccOn: ptr<function, bool>, m: PtVolMedium, p: vec3f) -> f32 {' : 'fn ptVolDensity(m: PtVolMedium, p: vec3f) -> f32 {'}
 ${grid ? `    if (m.info.x == 0.0) {
         return 1.0;
     }
     let gx = vec3f(dot(m.w0.xyz, p) + m.w0.w, dot(m.w1.xyz, p) + m.w1.w, dot(m.w2.xyz, p) + m.w2.w);
-${atlas ? `    let fl = floor(gx);
+${seg ? `    if (!(*vaccOn)) {
+        *vacc = vdbAccessorInit(u32(m.info.y));
+        *vaccOn = true;
+    }
+    return vdbSample(vacc, gx);
+` : nano ? `    var acc = vdbAccessorInit(u32(m.info.y));
+    return vdbSample(&acc, gx);
+` : atlas ? `    let fl = floor(gx);
     let fr = gx - fl;
     let i0 = vec3i(fl);
     let dims = vec3i(i32(m.info.y), i32(m.info.z), i32(m.info.w));
@@ -390,8 +422,28 @@ ${hw ? `    return textureSampleLevel(ptVolGrid, ptVolSampler, (vec3f(org) + fr 
     return acc;
 `}` : `    return 1.0;
 `}}
+${seg && v.forcedGrid ? `
+// One lookup with its own accessor: the density at a forced distance (volume/forced-wgsl.ts), which no walk precedes.
+fn ptVolDensity(m: PtVolMedium, p: vec3f) -> f32 {
+    var vacc: VdbAccessor;
+    var vaccOn = false;
+    return ptVolDensityAt(&vacc, &vaccOn, m, p);
+}
+` : ''}
+${brick && nano ? `
+// P1.7: the brick walk of the pool (cells, origin and entry clip of the dense DDA below: the range is built with align 'pathtracer'); info.y is the grid id.
+fn ptDdaInit(m: PtVolMedium, o: vec3f, d: vec3f, tmax: f32) -> VdbMajorantIter {
+    let a = vec3f(dot(m.w0.xyz, o) + m.w0.w, dot(m.w1.xyz, o) + m.w1.w, dot(m.w2.xyz, o) + m.w2.w);
+    let b = vec3f(dot(m.w0.xyz, d), dot(m.w1.xyz, d), dot(m.w2.xyz, d));
+    return vdbMajorantInit(u32(m.info.y), a, b, 0.0, tmax);
+}
 
-${brick ? `
+// (t0, t1, majorant density${minima ? ', minorant density' : ''}) of the next cell; t1 <= t0 = no more cells.
+fn ptDdaNext(s: ptr<function, VdbMajorantIter>) -> ${minima ? 'vec4f' : 'vec3f'} {
+    let sg = vdbMajorantNext(s);
+${minima ? '    return vec4f(sg, vdbMajorantMinimum(s));' : '    return sg;'}
+}
+` : brick ? `
 struct PtDda {
     ua: vec3f,
     ub: vec3f,
@@ -475,10 +527,10 @@ ${minima ? `    let mm = textureLoad(ptVolMaj, vec3u((*s).cell), 0);
     }
     return ${minima ? 'vec4f(t0, t1, dens, mm.y)' : 'vec3f(t0, t1, dens)'};
 }
-
+` : ''}${brick ? `
 fn ptVolSampleBrick(m: PtVolMedium, o: vec3f, d: vec3f, tmax: f32, beta: ptr<function, vec3f>) -> PtVolEvent {
     var dda = ptDdaInit(m, o, d, tmax);
-    for (var c = 0u; c < 4096u; c++) {
+${segAcc}    for (var c = 0u; c < 4096u; c++) {
         let sg = ptDdaNext(&dda);
         if (!(sg.y > sg.x)) {
             break;
@@ -511,7 +563,7 @@ ${decomp ? `            let u = ptVolRand();
                 }
                 continue;
             }
-            let st = m.sigmaT * (ptVolDensity(m, o + d * t) - sg.w);
+            let st = m.sigmaT * (${dens('o + d * t')} - sg.w);
             let ss = st * m.albedo;
             let ssMax = ptMax3(ss);
             let ps = ssMax / mr;
@@ -519,7 +571,7 @@ ${decomp ? `            let u = ptVolRand();
                 *beta = *beta * (ss / ssMax);
                 return PtVolEvent(t, 1u);
             }
-            *beta = *beta * ((vec3f(1.0) - st / mr) / (1.0 - ps));` : `            let st = m.sigmaT * ptVolDensity(m, o + d * t);
+            *beta = *beta * ((vec3f(1.0) - st / mr) / (1.0 - ps));` : `            let st = m.sigmaT * ${dens('o + d * t')};
             let ss = st * m.albedo;
             let ssMax = ptMax3(ss);
             let ps = ssMax / mu;
@@ -539,7 +591,7 @@ ${decomp ? `            let u = ptVolRand();
 ${tele ? `// V2.3 telescoping transmittance of the residual optical depth of one DDA cell (Blender Cycles volume_transmittance, Apache-2.0, after Misso et al. 2022): jittered
 // marching with k steps plus a debiasing term of random order n (P(n) = 0.9 0.1^n, tail lumped into n = 4) that takes N = 2^n times the samples. The order's uniform is shared
 // by every pixel of one sample (hash of the sample index and the cell number: GPU coherent); the jitter comes from the shadow ray's own stream. The estimate may be < 0 or > 1.
-fn ptVolTele(m: PtVolMedium, o: vec3f, d: vec3f, t0: f32, len: f32, mn: f32, sc: f32, cell: u32) -> vec3f {
+fn ptVolTele(${seg ? 'vacc: ptr<function, VdbAccessor>, vaccOn: ptr<function, bool>, ' : ''}m: PtVolMedium, o: vec3f, d: vec3f, t0: f32, len: f32, mn: f32, sc: f32, cell: u32) -> vec3f {
     let k = u32(clamp(round(sc * len), 1.0, 64.0));
     var h = (ptVolSampleIdx * 2654435761u) ^ (cell * 2246822519u) ^ 0x51ed270bu;
     h = (h ^ (h >> 16u)) * 0x7feb352du;
@@ -556,7 +608,7 @@ fn ptVolTele(m: PtVolMedium, o: vec3f, d: vec3f, t0: f32, len: f32, mn: f32, sc:
             if (i >= k) {
                 break;
             }
-            tk += m.sigmaT * (ptVolDensity(m, o + d * (t0 + (off + f32(i)) * step)) - mn);
+            tk += m.sigmaT * (${dens('o + d * (t0 + (off + f32(i)) * step)', 'vacc, vaccOn')} - mn);
         }
         return exp(-tk * step);
     }
@@ -574,7 +626,7 @@ fn ptVolTele(m: PtVolMedium, o: vec3f, d: vec3f, t0: f32, len: f32, mn: f32, sc:
                 break;
             }
             let s = i * nn + n;
-            let tau = step * m.sigmaT * (ptVolDensity(m, o + d * (t0 + (off + f32(s)) * step)) - mn);
+            let tau = step * m.sigmaT * (${dens('o + d * (t0 + (off + f32(s)) * step)', 'vacc, vaccOn')} - mn);
             tk += tau * f32(nn);
             if ((s & 1u) == 0u) {
                 tj0 += tau * 2.0;
@@ -591,7 +643,7 @@ fn ptVolTele(m: PtVolMedium, o: vec3f, d: vec3f, t0: f32, len: f32, mn: f32, sc:
 ` : ''}fn ptVolTrBrick(m: PtVolMedium, o: vec3f, d: vec3f, len: f32) -> vec3f {
     var tr = vec3f(1.0);
     var dda = ptDdaInit(m, o, d, len);
-    for (var c = 0u; c < 4096u; c++) {
+${segAcc}    for (var c = 0u; c < 4096u; c++) {
         let sg = ptDdaNext(&dda);
         if (!(sg.y > sg.x)) {
             break;
@@ -603,7 +655,7 @@ ${residual ? `        // V2.2 residual ratio tracking: the cell's minorant is a 
 `}        if (!(mu > 0.0)) {
             continue;
         }
-${tele ? `        tr = tr * ptVolTele(m, o, d, sg.x, sg.y - sg.x, sg.w, mu, c);
+${tele ? `        tr = tr * ptVolTele(${seg ? '&vacc, &vaccOn, ' : ''}m, o, d, sg.x, sg.y - sg.x, sg.w, mu, c);
         continue;
 ` : ''}        var t = sg.x;
         for (var i = 0u; i < 4096u; i++) {
@@ -611,7 +663,7 @@ ${tele ? `        tr = tr * ptVolTele(m, o, d, sg.x, sg.y - sg.x, sg.w, mu, c);
             if (t >= sg.y) {
                 break;
             }
-            tr = tr * (vec3f(1.0) - m.sigmaT * ${residual ? '(ptVolDensity(m, o + d * t) - sg.w)' : 'ptVolDensity(m, o + d * t)'} / mu);
+            tr = tr * (vec3f(1.0) - m.sigmaT * ${residual ? `(${dens('o + d * t')} - sg.w)` : dens('o + d * t')} / mu);
             if (!(ptMax3(tr) > 0.0)) {
                 return vec3f(0.0);
             }
@@ -669,13 +721,13 @@ ${grid ? `    if (hasLe && m.info.x == 0.0) {` : `    if (hasLe) {`}
 ` : ''}${brick ? `    if (m.info.x != 0.0) {
         return ptVolSampleBrick(m, o, d, tmax, beta);
     }
-` : ''}    var t = 0.0;
+` : ''}${segAccAny}    var t = 0.0;
     for (var i = 0u; i < 4096u; i++) {
 ${v.guiding === 'vspg' ? PT_VSPG_STEP_WGSL : `        t += -log(1.0 - ptVolRand()) / m.mu;
 `}        if (t >= tmax) {
             return PtVolEvent(tmax, 0u);
         }
-        let st = m.sigmaT * ptVolDensity(m, o + d * t);
+        let st = m.sigmaT * ${densAny('o + d * t')};
         let ss = st * m.albedo;
 ${emissive && grid ? `        if (hasLe && m.info.x != 0.0) {
             ptVolEmit += *beta * (st - ss) * le / m.mu;
@@ -709,13 +761,13 @@ ${height ? `    if (ptVolIsHeight(m)) {
         if (!(m.mu > 0.0)) {
             return tr;
         }
-        var t = 0.0;
+${segAccAny.replace(/^ {4}/gm, '        ')}        var t = 0.0;
         for (var i = 0u; i < 4096u; i++) {
             t += -log(1.0 - ptVolRand()) / m.mu;
             if (t >= len) {
                 break;
             }
-            tr = tr * (vec3f(1.0) - m.sigmaT * ptVolDensity(m, o + d * t) / m.mu);
+            tr = tr * (vec3f(1.0) - m.sigmaT * ${densAny('o + d * t')} / m.mu);
             if (!(ptMax3(tr) > 0.0)) {
                 break;
             }

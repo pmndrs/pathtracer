@@ -1,10 +1,11 @@
 /**
- * OpenVDB float grid -> dense density (V3.4). Browser safe: no node:fs, no WebVDB import. The caller parses the file with `parseVdb` of WebVDB's `tools` entry (Node, or a Web
+ * OpenVDB float grid -> dense density (V3.4). Browser safe: no node:fs, no `@pmndrs/vdb` import. The caller parses the file with `parseVdb` of `@pmndrs/vdb/tools` (Node, or a Web
  * Worker: `vdb-worker.ts`) and hands the parsed file here; `vdb-grid.ts` (Node) and `vdb-browser.ts` (browser) both call `convertVdbFile`, so they produce the same Float32 grid.
  *
  * `downsample`^3 voxel blocks are averaged (inactive voxels are the background, 0), `border` zero cells are padded (pbrt reads zero outside a grid, Mitsuba clamps: a zero border makes
  * them agree) and the density is scaled to a peak of 1. Index space: OpenVDB voxel centres sit at integer indices, world = index * voxel size, so a cell block starting at index `i0`
- * spans `[(i0 - 0.5) vs, (i0 + d - 0.5) vs]`.
+ * spans `[(i0 - 0.5) vs, (i0 + d - 0.5) vs]`, per axis with that axis' voxel size (VDB-P1.11: a grid's voxels need not be cubic; `parseVdb` refuses rotated and sheared maps). The map's
+ * translation is not read: the bounds are placed by the scene's mesh transform.
  */
 export interface VdbDense {
   resolution: [number, number, number];
@@ -13,7 +14,8 @@ export interface VdbDense {
   density: Float32Array;
   /** The largest value before normalisation. */
   peak: number;
-  source: { file: string; sha256: string; grid: string; voxelSize: number; activeVoxels: number };
+  /** `voxelSize` is the x size (what the sidecars of existing assets record); `voxelSizeXYZ` has all three (absolute values). */
+  source: { file: string; sha256: string; grid: string; voxelSize: number; voxelSizeXYZ: [number, number, number]; activeVoxels: number };
 }
 
 /** The part of WebVDB's parsed grid the conversion reads. */
@@ -67,8 +69,8 @@ export function convertVdbFile(vdb: VdbFileLike, file: string, sha256: string, o
     peak = Math.max(peak, density[i] as number);
   }
   for (let i = 0; i < density.length; i++) density[i] = (density[i] as number) / peak;
-  const vs = grid.transform.voxelSize[0] as number;
-  const lo = [0, 1, 2].map((a) => ((min[a] as number) - 0.5 - border * down) * vs);
-  const hi = [0, 1, 2].map((a, idx) => (lo[idx] as number) + (res[idx] as number) * down * vs);
-  return { resolution: res, bounds: [lo as [number, number, number], hi as [number, number, number]], density, peak, source: { file, sha256, grid: grid.name, voxelSize: vs, activeVoxels: Number(grid.activeVoxelCount) } };
+  const vs = [0, 1, 2].map((a) => Math.abs((grid.transform.voxelSize[a] ?? grid.transform.voxelSize[0]) as number)) as [number, number, number];
+  const lo = [0, 1, 2].map((a) => ((min[a] as number) - 0.5 - border * down) * (vs[a] as number));
+  const hi = [0, 1, 2].map((a) => (lo[a] as number) + (res[a] as number) * down * (vs[a] as number));
+  return { resolution: res, bounds: [lo as [number, number, number], hi as [number, number, number]], density, peak, source: { file, sha256, grid: grid.name, voxelSize: vs[0], voxelSizeXYZ: vs, activeVoxels: Number(grid.activeVoxelCount) } };
 }

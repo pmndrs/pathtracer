@@ -72,6 +72,17 @@ const CASES: Record<string, Case> = {
   'vol-cl-sph-hg2-a99-t50': { scene: 'vol-cl-sph-hg2-a99-t50' },
   'vol-vdb-smoke': { scene: 'vol-vdb-smoke' },
   'vol-vdb-smoke-brick': { scene: 'vol-vdb-smoke', settings: { volumeMajorant: 'brick' } },
+  // P1.7: the grid in a @pmndrs/vdb pool (`volumes.gridSource: 'nanovdb'`, one storage buffer at binding 16 of the intersect and shadow kernels)
+  'vol-grid-slab-nanovdb': { scene: 'vol-grid-slab', settings: { volumeGridSource: 'nanovdb' } },
+  'vol-grid-slab-nanovdb-brick': { scene: 'vol-grid-slab', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick' } },
+  'vol-vdb-smoke-nanovdb': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb' } },
+  'vol-vdb-smoke-nanovdb-brick': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick' } },
+  'vol-vdb-smoke-nanovdb-file': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeNvdb: 'file', volumeMajorant: 'brick' } },
+  // pmndrs/vdb P1.16: the default is one accessor per ray segment and the lower-node cache; these are the other reader paths (the lower-node + leaf cache, and the first build)
+  'vol-vdb-smoke-nanovdb-brick-lowerleaf': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeNanovdbCache: 'lowerLeaf' } },
+  'vol-vdb-smoke-nanovdb-brick-lookup': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeNanovdbCache: 'leaf', volumeNanovdbAccessor: 'lookup' } },
+  'vol-grid-cloud-nanovdb-residual': { scene: 'vol-grid-cloud', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeShadow: 'residual', volumeTrRoulette: true } },
+  'vol-grid-cloud-nanovdb-decomposition': { scene: 'vol-grid-cloud', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeFreeFlight: 'decomposition' } },
   'vol-grid-cloud-roulette': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeTrRoulette: true } },
   'vol-grid-cloud-residual': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeShadow: 'residual', volumeTrRoulette: true } },
   'vol-grid-cloud-telescoping': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeShadow: 'telescoping' } },

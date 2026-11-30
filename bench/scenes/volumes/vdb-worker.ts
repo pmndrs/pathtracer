@@ -1,13 +1,13 @@
 /**
- * Web Worker for `vdb-browser.ts` (V3.4): parses a `.vdb` ArrayBuffer with WebVDB's `parseVdb` and runs the shared `convertVdbFile`, off the main thread.
- * WebVDB's tools entry is imported by URL (the bench server serves the sibling checkout through `/@fs/`, see `webVdbRoot` in runner/server.ts), so the bench has no build-time dependency on it.
+ * Web Worker for `vdb-browser.ts` (V3.4): parses a `.vdb` ArrayBuffer with `parseVdb` of `@pmndrs/vdb/tools` (a bench dependency, VDB-P1.11) and runs the shared `convertVdbFile`,
+ * off the main thread.
  */
+import { parseVdb } from '@pmndrs/vdb/tools';
 import { convertVdbFile, type VdbConvertOptions, type VdbDense, type VdbFileLike } from './vdb-convert.ts';
 
 export interface VdbWorkerRequest {
   bytes: ArrayBuffer;
   file: string;
-  toolsUrl: string;
   options?: VdbConvertOptions;
 }
 export type VdbWorkerReply = { ok: true; dense: VdbDense; parseMs: number; convertMs: number } | { ok: false; error: string };
@@ -19,11 +19,10 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
 
 self.onmessage = async (event: MessageEvent<VdbWorkerRequest>) => {
   try {
-    const { bytes, file, toolsUrl, options } = event.data;
+    const { bytes, file, options } = event.data;
     const sha = await sha256Hex(bytes);
-    const tools = (await import(/* @vite-ignore */ toolsUrl)) as { parseVdb(b: ArrayBuffer): VdbFileLike };
     const t0 = performance.now();
-    const vdb = tools.parseVdb(bytes);
+    const vdb = parseVdb(bytes) as unknown as VdbFileLike;
     const t1 = performance.now();
     const dense = convertVdbFile(vdb, file, sha, options);
     const t2 = performance.now();

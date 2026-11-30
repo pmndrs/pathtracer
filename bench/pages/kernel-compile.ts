@@ -24,7 +24,10 @@
 import { detectCaps, requestDeviceForCaps } from '@pmndrs/raytracer';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
-import { kernelVariants, wavefrontKernelVariants } from '../kernel-variants.ts';
+import { kernelVariants, nanovdbKernelVariants, wavefrontKernelVariants } from '../kernel-variants.ts';
+
+/** VDB-P1.13: loaded by URL only when a `variants` / `prefix` argument names a nanovdb variant, so the page needs `@pmndrs/vdb` for those runs alone (as the adapter). */
+const NANOVDB_MODULE = '../scenes/volumes/vdb-nanovdb.ts';
 
 const ENTRY_POINT = 'ptMain';
 let adapterSummary: AdapterSummary | null = null;
@@ -54,6 +57,10 @@ try {
   const set = args.set ?? 'megakernel';
   if (set !== 'megakernel' && set !== 'wavefront') throw new Error(`set=${set}: use megakernel or wavefront`);
   const all = (set === 'wavefront' ? wavefrontKernelVariants : kernelVariants)(caps, args.packing as 'split' | 'packed' | undefined);
+  if ([...(filter ?? []), ...(prefixes ?? [])].some((n) => n.includes('nanovdb'))) {
+    const { nanovdbModuleWgsl } = (await import(/* @vite-ignore */ new URL(NANOVDB_MODULE, import.meta.url).href)) as typeof import('../scenes/volumes/vdb-nanovdb.ts');
+    for (const [n, build] of Object.entries(nanovdbKernelVariants(caps, nanovdbModuleWgsl, args.packing as 'split' | 'packed' | undefined))) if (n.startsWith('wf-') === (set === 'wavefront')) all[n] = build;
+  }
   const names = Object.keys(all).filter((n) => (!filter || filter.includes(n)) && (!prefixes || prefixes.some((p) => n.startsWith(p))));
   if (names.length === 0) throw new Error(`No variant matches; known: ${Object.keys(all).join(', ')}`);
   if (filter) for (const f of filter) if (!(f in all)) throw new Error(`Unknown variant "${f}"; known: ${Object.keys(all).join(', ')}`);

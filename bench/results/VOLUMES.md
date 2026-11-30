@@ -12,6 +12,9 @@ Run 2026-11-18 on the M5 Pro (Chrome / Metal, headless), `pt-megakernel` megaker
 | `vol-milk-sphere` (scattering inside smooth glass, sun + sky) | 6.16e-5, -0.01% | 6.57e-5, -0.00% | 5.18e-5, -0.01% | 0.52371 |
 | `vol-grid-cloud` (48^3 procedural grid) | 6.60e-5, 0.00% | 5.90e-5, +0.01% | 5.20e-5, +0.01% | 0.56450 |
 | `vol-vdb-smoke` (WebVDB `smoke.vdb`, a real VDB, 60x115x60) | 4.84e-5, 0.00% | 3.82e-5, 0.00% | 3.71e-5, -0.00% | 0.50258 |
+| `vol-vdb-smoke` from `vdb-smoke.nvdb` (`pt_grid_source=nanovdb,pt_nvdb=file`: the NanoVDB image in a `@pmndrs/vdb` pool, VDB-P1.9, 2026-11-30; references re-rendered that day, same floor) | 4.84e-5, 0.00% | 3.74e-5, 0.00% (brick majorants: 3.83e-5, 0.00%) | 3.66e-5 (brick 3.75e-5) | 0.50257 (brick 0.50258) |
+
+The NanoVDB row (`node bench/adapters/vdb-gate.ts --report vdb-smoke-nvdb`): image mean within 2 standard errors of pbrt's ((ours - pbrt) / SE = -0.36, +0.42, +0.05 per channel; SE 3.3e-5, ours alone); the dense grid rendered in the same session reads the same 3.74e-5 (the image from the `.nvdb` equals the dense one to relMSE 6e-16, 93.7% of pixels bit-identical, and equals the image of the pool built in the page from the `.f32` bit for bit); megakernel vs wavefront per pixel <= 5.5e-7 (`wf-p5-check`, gate 7e-5). Rerun 2026-11-30 after the reader change of VDB-P1.7 (one accessor per ray segment, lower-node cache): the same numbers to the last digit, global and brick (the images of the pool kernels are bit-identical to the first build's at equal seeds).
 
 Every cell is at or below the pbrt-vs-Mitsuba floor, i.e. the difference is the references' own noise. The 1% of the Cornell scene against pbrt is the colour of the walls (the plain `cornell` references
 already differ by pbrt -0.69%: pbrt uplifts the chromatic reflectances spectrally), not the medium; against Mitsuba (RGB, like us) the mean agrees to 0.03%.

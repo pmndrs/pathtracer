@@ -27,6 +27,8 @@ export interface PtMediumGrid {
   densityMax: number;
   /** V3.1 (`volumeGrid.format: 'r8unorm'`): the grid's density is `texel * densityScale` (texel in 0..1). The table folds the scale into sigma_t (exact: `texel * (scale * sigmaT)`), so the kernel text is unchanged; `densityMax` and the majorants stay in density units. Default 1. */
   densityScale?: number;
+  /** P1.7 (`volumes.gridSource: 'nanovdb'`): the grid's id in the host's `@pmndrs/vdb` `VDBGridPool`. The medium table then carries it in `info.y` (the resolution is not read by a nanovdb kernel). */
+  gridId?: number;
 }
 
 /** V4.5: parameters of an exponential height-fog medium. */
@@ -138,6 +140,24 @@ export interface PtVolumeOptions {
    * (`volumeGrid` of the kernel option is still the DENSE grid). With `densityFilter: 'hardware'` no boundary factor is needed (the zero voxels around the grid are stored).
    */
   gridLayout?: 'dense' | 'atlas';
+  /**
+   * P1.7: where the density lives. `'dense'` (default, kernel text unchanged): the 3D texture / atlas of the kernel option `volumeGrid`. `'nanovdb'`: NanoVDB images in a
+   * `@pmndrs/vdb` `VDBGridPool`, bound as ONE read-only storage buffer at group 2 binding `PT_VOLUME_BINDING` (kernel option `volumeNanovdb`; no density, majorant or indirection
+   * texture). `nanovdb.wgsl` is the text of `vdbModuleWgsl` for slot `PT_NANOVDB_SLOT` (profile `majorant` with `majorant: 'brick'`, `minima` when the estimator reads the cells'
+   * minima, else `sample`; `outside: 'zero'`, which is this integrator's "zero outside the grid"). Every grid medium carries `grid.gridId`; several grids share the one binding.
+   * The pool's own index-to-world map is not used: `grid.worldToIndex` still takes a world point to the image's index space. The brick majorants live in the pool
+   * (`vdbBrickMajorant(image, { align: 'pathtracer', outside: 'zero', resolution })` or `pool.buildMajorant`). Not with `gridLayout: 'atlas'` or `densityFilter` `'hardware'` /
+   * `'stochastic'`.
+   */
+  gridSource?: 'dense' | 'nanovdb';
+  /**
+   * P1.7: the `@pmndrs/vdb` WGSL module of `gridSource: 'nanovdb'` (see there). The library does not import `@pmndrs/vdb`: the host generates the text. The kernels call
+   * `vdbAccessorInit`, `vdbSample` and, with `majorant: 'brick'`, `vdbMajorantInit`, `vdbMajorantNext` (+ `vdbMajorantMinimum` with minima): the module's `keep` list.
+   * `accessor`: `'segment'` (default) keeps one accessor per ray segment through a medium (made at the segment's first density lookup) and passes it to every lookup of the
+   * segment, so a module with a node cache (`cache: 'lower'` / `'lowerLeaf'`) reads far fewer words per lookup; `'lookup'` makes a new accessor in each lookup (the first build;
+   * kept for the A/B). Same values either way.
+   */
+  nanovdb?: { wgsl: string; accessor?: 'segment' | 'lookup' };
   /**
    * P5.v15 / P5.v16 (megakernel only): extra per-pixel sums in the accumulator tail (`PT_VOLUME_OUTPUT_VEC4` vec4 per pixel after the radiance; layout in
    * `ptDecodeVolumeOutputs`): the radiance of scattering orders 0 and 1 (the light of paths with at most one scatter or bounce vertex, the expectation of a
