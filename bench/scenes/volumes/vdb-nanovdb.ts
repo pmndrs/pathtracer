@@ -12,17 +12,9 @@ import { NvdbFile, vdbBrickMajorant, vdbBuildFromDense } from '@pmndrs/vdb/tools
 
 type Res = readonly [number, number, number];
 
-/** x fastest (`i + nx (j + ny k)`: this repo's arrays, textures) -> x-major (`(i ny + j) nz + k`, z fastest: what `vdbBuildFromDense` reads). */
-export function toXMajor(density: Float32Array, [nx, ny, nz]: Res): Float32Array {
-  if (density.length !== nx * ny * nz) throw new RangeError(`toXMajor: ${density.length} values for ${nx} x ${ny} x ${nz}`);
-  const out = new Float32Array(density.length);
-  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out[(i * ny + j) * nz + k] = density[i + nx * (j + ny * k)] as number;
-  return out;
-}
-
-/** The NanoVDB image (FloatGrid, fog volume, background 0) of a dense grid, in the grid's own index space. */
+/** The NanoVDB image (FloatGrid, fog volume, background 0) of a dense grid, in the grid's own index space. Our arrays are x fastest (`i + nx (j + ny k)`): read as they are. */
 export function nanovdbImageFromDense(density: Float32Array, resolution: Res): Uint32Array {
-  return vdbBuildFromDense(toXMajor(density, resolution), [resolution[0], resolution[1], resolution[2]], { gridName: 'density' });
+  return vdbBuildFromDense(density, [resolution[0], resolution[1], resolution[2]], { gridName: 'density', layout: 'x-fastest' });
 }
 
 /** The first grid image of a `.nvdb` file (`vdb-nanovdb-bake.ts` writes one grid per file). */
@@ -30,8 +22,29 @@ export function nanovdbImageFromFile(bytes: ArrayBuffer): Uint32Array {
   return NvdbFile.fromArrayBuffer(bytes).gridImage(0);
 }
 
+/** What the lean accessor remembers between taps and lookups (`vdbModuleWgsl`'s `cache`, pmndrs/vdb P1.16). `'leaf'` is the reader of the first build. */
+export type NanovdbCache = 'leaf' | 'lower' | 'lowerLeaf';
+
+export interface NanovdbModuleChoice {
+  brick: boolean;
+  minima: boolean;
+  /**
+   * Default `'lower'`: 23-26 words per lookup with one accessor per ray segment, every tap the same work (COUNTERS.md). `'lowerLeaf'` reads the fewest words (12-14) but is NOT
+   * the default: on Apple Metal (M5 Pro, Chrome 158) the brick megakernel with `volumes.outputs`, one accessor per segment and this cache renders a wrong image (the same text
+   * is right on SwiftShader; every other combination is right on Metal: TASKS VDB-P1.14, CLAUDE.md Traps). The quiet pass times both.
+   */
+  cache?: NanovdbCache;
+  /** Default true: the module is cut to `nanovdbKeep` (the functions the kernels call). False: the whole API of the profile (the first build). */
+  keep?: boolean;
+}
+
+/** The `@pmndrs/vdb` functions the kernels call (`volume-wgsl.ts`): the module's `keep` list. */
+export function nanovdbKeep(o: { brick: boolean; minima: boolean }): string[] {
+  return ['vdbAccessorInit', 'vdbSample', ...(o.brick ? ['vdbMajorantInit', 'vdbMajorantNext'] : []), ...(o.brick && o.minima ? ['vdbMajorantMinimum'] : [])];
+}
+
 /** The module options of a kernel: the pool at group 2 binding 16, the lean reader, zero outside the grid; the brick walk (and its minima) only when the estimator uses them. */
-export function nanovdbModuleOptions(o: { brick: boolean; minima: boolean; types?: VDBSlotModuleOptions['types'] }): VDBSlotModuleOptions {
+export function nanovdbModuleOptions(o: NanovdbModuleChoice & { types?: VDBSlotModuleOptions['types'] }): VDBSlotModuleOptions {
   return {
     slot: { ...PT_NANOVDB_SLOT },
     types: o.types ?? ['float'],
@@ -39,11 +52,13 @@ export function nanovdbModuleOptions(o: { brick: boolean; minima: boolean; types
     ...(o.brick ? { majorant: 'brick' as const, minima: o.minima } : {}),
     outside: 'zero',
     reader: 'lean',
+    cache: o.cache ?? 'lower',
+    ...(o.keep === false ? {} : { keep: nanovdbKeep(o) }),
   };
 }
 
 /** The module text alone (no pool, no device): kernel-text tests and `bench/kernel-variants.ts`. */
-export function nanovdbModuleWgsl(o: { brick: boolean; minima: boolean }): string {
+export function nanovdbModuleWgsl(o: NanovdbModuleChoice): string {
   return vdbModuleWgsl(nanovdbModuleOptions(o));
 }
 
@@ -60,7 +75,7 @@ export interface NanovdbBuild {
  * One grid in a new pool. `nvdb`: the bytes of the scene's `.nvdb` asset when the page fetched one (P1.8), else the image is built from the dense array here.
  * `brick`: the pool also gets the brick majorants (`minima` when a residual / telescoping / decomposition estimator reads them).
  */
-export async function buildNanovdb(device: GPUDevice, grid: { resolution: Res; density: Float32Array }, o: { brick: boolean; minima: boolean; nvdb?: ArrayBuffer }): Promise<NanovdbBuild> {
+export async function buildNanovdb(device: GPUDevice, grid: { resolution: Res; density: Float32Array }, o: NanovdbModuleChoice & { nvdb?: ArrayBuffer }): Promise<NanovdbBuild> {
   const resolution: [number, number, number] = [grid.resolution[0], grid.resolution[1], grid.resolution[2]];
   const image = o.nvdb ? nanovdbImageFromFile(o.nvdb) : nanovdbImageFromDense(grid.density, resolution);
   const pool = await VDBGridPool.create(device, { label: 'pt nanovdb pool' });
@@ -68,7 +83,7 @@ export async function buildNanovdb(device: GPUDevice, grid: { resolution: Res; d
   const gridId = pool.add(image, { label: 'pt grid', ...(majorant ? { majorant } : {}) });
   pool.flush();
   await pool.settled();
-  const options = nanovdbModuleOptions({ brick: o.brick, minima: o.minima, types: [...pool.types] });
+  const options = nanovdbModuleOptions({ brick: o.brick, minima: o.minima, ...(o.cache ? { cache: o.cache } : {}), ...(o.keep === false ? { keep: false } : {}), types: [...pool.types] });
   vdbCheckModule(pool, options);
   const majorantBytes = majorant ? majorant.data.byteLength + (majorant.minima?.byteLength ?? 0) : 0;
   return { pool, wgsl: vdbModuleWgsl(options), gridId, memory: { imageBytes: image.byteLength, majorantBytes, poolBytes: pool.usedBytes, denseBytes: grid.density.byteLength } };

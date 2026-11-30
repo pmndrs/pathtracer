@@ -1,9 +1,16 @@
 // P1.7: the @pmndrs/vdb side of `volumes.gridSource: 'nanovdb'` against this repo's own twins (CPU only), and the REAL module text inside the kernels.
 import { buildCaps } from '@pmndrs/raytracer';
 import { brickMajorants, gridDensity, ptMegakernelBuild, ptWavefrontBuild, type PtVolumeOptions } from '@pmndrs/pathtracer';
-import { vdbBrickMajorant, vdbReadValueF32Cpu, vdbSampleTrilinearCpu } from '@pmndrs/vdb/tools';
+import { vdbBrickMajorant, vdbBuildFromDense, vdbReadValueF32Cpu, vdbSampleTrilinearCpu } from '@pmndrs/vdb/tools';
 import { describe, expect, it } from 'vitest';
-import { nanovdbImageFromDense, nanovdbModuleWgsl, toXMajor } from './vdb-nanovdb.ts';
+import { nanovdbImageFromDense, nanovdbKeep, nanovdbModuleOptions, nanovdbModuleWgsl } from './vdb-nanovdb.ts';
+
+/** x fastest (`i + nx (j + ny k)`: this repo's arrays) -> x-major (`(i ny + j) nz + k`: `vdbBuildFromDense`'s default layout). The first build transposed every grid this way. */
+function toXMajor(density: Float32Array, [nx, ny, nz]: readonly [number, number, number]): Float32Array {
+  const out = new Float32Array(density.length);
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out[(i * ny + j) * nz + k] = density[i + nx * (j + ny * k)] as number;
+  return out;
+}
 
 /** A deterministic block with empty regions (whole 8^3 leaves of zeros), values on every face and one exact-zero plane. */
 function block(res: readonly [number, number, number]): Float32Array {
@@ -25,11 +32,13 @@ const IMAGE = nanovdbImageFromDense(DENSE, RES);
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 
 describe('NanoVDB image of a dense grid (P1.7)', () => {
-  it('toXMajor moves voxel (i, j, k) from i + nx (j + ny k) to (i ny + j) nz + k', () => {
-    const x = toXMajor(DENSE, RES);
-    const [nx, ny, nz] = RES;
-    for (const [i, j, k] of [[0, 0, 0], [36, 20, 25], [3, 7, 11], [36, 0, 0], [0, 20, 0], [0, 0, 25]] as const) expect(x[(i * ny + j) * nz + k]).toBe(DENSE[i + nx * (j + ny * k)]);
-    expect(() => toXMajor(DENSE, [37, 21, 25])).toThrow(/values for/);
+  it("layout 'x-fastest' builds the image of the transposed copy, bit for bit (no copy of the grid is made any more)", () => {
+    const transposed = vdbBuildFromDense(toXMajor(DENSE, RES), [...RES], { gridName: 'density' });
+    expect(IMAGE.length).toBe(transposed.length);
+    let diff = 0;
+    for (let w = 0; w < IMAGE.length; w++) if (IMAGE[w] !== transposed[w]) diff++;
+    expect(diff).toBe(0);
+    expect(() => nanovdbImageFromDense(DENSE, [37, 21, 25])).toThrow();
   });
 
   it('every voxel centre reads the dense value bit for bit; outside the grid reads 0', () => {
@@ -66,6 +75,36 @@ describe('NanoVDB image of a dense grid (P1.7)', () => {
     expect(theirs.data).toEqual(ours.values);
     expect(theirs.minima).toEqual(ours.minima);
     expect(Math.max(...ours.values)).toBeGreaterThan(0);
+  });
+});
+
+describe('the module options (pmndrs/vdb P1.16: cache, keep)', () => {
+  it("the default module caches the lower node and carries only what the kernels call", () => {
+    expect(nanovdbModuleOptions({ brick: true, minima: true })).toMatchObject({ reader: 'lean', outside: 'zero', profile: 'majorant', majorant: 'brick', minima: true, cache: 'lower' });
+    expect(nanovdbModuleOptions({ brick: false, minima: false })).toMatchObject({ reader: 'lean', outside: 'zero', profile: 'sample', cache: 'lower' });
+    expect(nanovdbModuleOptions({ brick: true, minima: false, cache: 'lowerLeaf' }).cache).toBe('lowerLeaf');
+    expect(nanovdbKeep({ brick: false, minima: false })).toEqual(['vdbAccessorInit', 'vdbSample']);
+    expect(nanovdbKeep({ brick: true, minima: false })).toEqual(['vdbAccessorInit', 'vdbSample', 'vdbMajorantInit', 'vdbMajorantNext']);
+    expect(nanovdbKeep({ brick: true, minima: true })).toEqual(['vdbAccessorInit', 'vdbSample', 'vdbMajorantInit', 'vdbMajorantNext', 'vdbMajorantMinimum']);
+    for (const o of [{ brick: false, minima: false }, { brick: true, minima: false }, { brick: true, minima: true }]) {
+      const text = nanovdbModuleWgsl(o);
+      const functions = [...text.matchAll(/\nfn (vdb[A-Z]\w*)\(/g)].map((m) => m[1]);
+      // the public functions left are the kept ones and the readers they call
+      for (const name of nanovdbKeep(o)) expect(functions, name).toContain(name);
+      for (const gone of ['vdbIsActive', 'vdbRayClip', 'vdbWorldToIndex', 'vdbIndexToWorld', 'vdbWorldToIndexDir', 'vdbMajorantGlobal']) expect(text, gone).not.toContain(`fn ${gone}(`);
+      if (!o.minima) expect(text).not.toContain('fn vdbMajorantMinimum(');
+      if (!o.brick) expect(text).not.toContain('fn vdbMajorantInit(');
+      // the module without `keep` is the larger text, with the same kept functions character for character
+      const all = nanovdbModuleWgsl({ ...o, keep: false });
+      expect(all.length - text.length, JSON.stringify(o)).toBeGreaterThan(1500);
+      const body = (from: string, name: string): string => from.slice(from.indexOf(`fn ${name}(`), from.indexOf('\nfn ', from.indexOf(`fn ${name}(`) + 4));
+      for (const name of nanovdbKeep(o)) expect(body(text, name)).toBe(body(all, name));
+      expect(all).toContain('fn vdbIsActive(');
+    }
+    // the cache changes the reader, never the walk
+    const walk = (text: string): string => text.slice(text.indexOf('fn vdb_maj_clip('));
+    expect(walk(nanovdbModuleWgsl({ brick: true, minima: true, cache: 'leaf' }))).toBe(walk(nanovdbModuleWgsl({ brick: true, minima: true })));
+    expect(nanovdbModuleWgsl({ brick: true, minima: true, cache: 'leaf' })).not.toBe(nanovdbModuleWgsl({ brick: true, minima: true }));
   });
 });
 

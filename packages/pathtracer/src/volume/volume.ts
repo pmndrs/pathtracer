@@ -150,8 +150,14 @@ export interface PtVolumeOptions {
    * `'stochastic'`.
    */
   gridSource?: 'dense' | 'nanovdb';
-  /** P1.7: the `@pmndrs/vdb` WGSL module of `gridSource: 'nanovdb'` (see there). The library does not import `@pmndrs/vdb`: the host generates the text. */
-  nanovdb?: { wgsl: string };
+  /**
+   * P1.7: the `@pmndrs/vdb` WGSL module of `gridSource: 'nanovdb'` (see there). The library does not import `@pmndrs/vdb`: the host generates the text. The kernels call
+   * `vdbAccessorInit`, `vdbSample` and, with `majorant: 'brick'`, `vdbMajorantInit`, `vdbMajorantNext` (+ `vdbMajorantMinimum` with minima): the module's `keep` list.
+   * `accessor`: `'segment'` (default) keeps one accessor per ray segment through a medium (made at the segment's first density lookup) and passes it to every lookup of the
+   * segment, so a module with a node cache (`cache: 'lower'` / `'lowerLeaf'`) reads far fewer words per lookup; `'lookup'` makes a new accessor in each lookup (the first build;
+   * kept for the A/B). Same values either way.
+   */
+  nanovdb?: { wgsl: string; accessor?: 'segment' | 'lookup' };
   /**
    * P5.v15 / P5.v16 (megakernel only): extra per-pixel sums in the accumulator tail (`PT_VOLUME_OUTPUT_VEC4` vec4 per pixel after the radiance; layout in
    * `ptDecodeVolumeOutputs`): the radiance of scattering orders 0 and 1 (the light of paths with at most one scatter or bounce vertex, the expectation of a

@@ -78,6 +78,9 @@ const CASES: Record<string, Case> = {
   'vol-vdb-smoke-nanovdb': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb' } },
   'vol-vdb-smoke-nanovdb-brick': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick' } },
   'vol-vdb-smoke-nanovdb-file': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeNvdb: 'file', volumeMajorant: 'brick' } },
+  // pmndrs/vdb P1.16: the default is one accessor per ray segment and the lower-node cache; these are the other reader paths (the lower-node + leaf cache, and the first build)
+  'vol-vdb-smoke-nanovdb-brick-lowerleaf': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeNanovdbCache: 'lowerLeaf' } },
+  'vol-vdb-smoke-nanovdb-brick-lookup': { scene: 'vol-vdb-smoke', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeNanovdbCache: 'leaf', volumeNanovdbAccessor: 'lookup' } },
   'vol-grid-cloud-nanovdb-residual': { scene: 'vol-grid-cloud', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeShadow: 'residual', volumeTrRoulette: true } },
   'vol-grid-cloud-nanovdb-decomposition': { scene: 'vol-grid-cloud', settings: { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeFreeFlight: 'decomposition' } },
   'vol-grid-cloud-roulette': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeTrRoulette: true } },
