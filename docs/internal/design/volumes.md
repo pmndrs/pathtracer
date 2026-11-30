@@ -44,7 +44,7 @@ The majorant has two modes, `volumes.majorant`: `global` (`densityMax * max sigm
 holds the max density of each 8^3-voxel brick (group 2 binding 17, `PT_VOLUME_MAJORANT_BINDING`; TS twin `brickMajorants`), and the free-flight loop walks the ray through it with a 3D DDA
 (`ptDdaInit` / `ptDdaNext`, TS twin `ddaSegments`), running delta tracking per segment with that brick's majorant (`ptVolSampleBrick`, shadows `ptVolTrBrick`; `volume-wgsl.ts`). Both schedulers.
 Same image as `global` within noise (`bench/results/VOLUMES.md`); it cuts the null collisions in sparse volumes.
-WebVDB: the density arrives as a dense array. `bench/scenes/volumes/vdb-grid.ts` rasterises a `.vdb` float grid parsed by WebVDB's `vdb-web-tools` (`parseVdb`) to such an array
+WebVDB: the density arrives as a dense array. `bench/scenes/volumes/vdb-grid.ts` rasterises a `.vdb` float grid parsed by `@pmndrs/vdb/tools` (`parseVdb`) to such an array
 (see TASKS P5.v7); a NanoVDB traversal in WGSL (WebVDB's `nanovdb-wgsl`) would keep it sparse but adds a storage buffer and ~10 KB of WGSL (open problem 2).
 
 ## 4. Kernel size and gating
