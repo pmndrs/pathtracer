@@ -178,7 +178,7 @@ export function ptVolumeWgsl(v: PtVolumeOptions, parts: readonly PtVolumePart[] 
   const nano = grid && v.gridSource === 'nanovdb'; // P1.7: the density and the brick majorants come from a @pmndrs/vdb pool (one storage buffer)
   // P1.7 (pmndrs/vdb P1.16): ONE vdb accessor per ray segment through a medium, declared beside the walk and passed to the density function, so the reader's node cache works
   // between the lookups of a segment and the accessor's set-up (15 pool words) is read once, not per lookup. It is made at the segment's FIRST lookup (`vaccOn`): a free flight
-  // that leaves the grid without a tentative collision (36-72% of them on the bench clouds) reads no accessor at all. `nanovdb.accessor: 'lookup'` is the text of before: a new
+  // that leaves the grid without a tentative collision (46-72% of them on the bench clouds) reads no accessor at all. `nanovdb.accessor: 'lookup'` is the text of before: a new
   // accessor inside `ptVolDensity`.
   const seg = nano && v.nanovdb!.accessor !== 'lookup';
   const dens = (at: string, acc = '&vacc, &vaccOn'): string => (seg ? `ptVolDensityAt(${acc}, m, ${at})` : `ptVolDensity(m, ${at})`);

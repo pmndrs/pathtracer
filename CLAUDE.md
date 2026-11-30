@@ -988,13 +988,26 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - A per-surface history length only grows on the frames the pixel SHOWS that surface: "share below the history cap" does not move when a second history per pixel starts working (a minority surface needs 64 visits). Trace single pixels (`edgeHistory({ trace: [[x, y]] })`) and judge by the error on the lost pixels (`edgeQuality`). The Denoiser's `gpuTimings` in the app's browser pane are quantised to 66 us (no developer features): not usable for a pass cost.
 - NanoVDB grid source (VDB-P1.7, `volumes.gridSource: 'nanovdb'`, bench `pt_grid_source=nanovdb`): the library never imports `@pmndrs/vdb`; the host builds the pool and the module text
   (`bench/scenes/volumes/vdb-nanovdb.ts`). The pool is NOT owned by a kernel: destroy the kernels first, then `pool.dispose()` (the adapter does). `vdbBuildFromDense` reads its array
-  x-MAJOR (`(i ny + j) nz + k`), our grids are x fastest: go through `toXMajor` or the grid comes out transposed (a test builds the wrong one on purpose). The grid id is `info.y` of the
+  x-MAJOR (`(i ny + j) nz + k`) unless told otherwise, our grids are x fastest: pass `layout: 'x-fastest'` (`nanovdbImageFromDense` does) or the grid comes out transposed (a test builds the wrong one on purpose). The grid id is `info.y` of the
   medium table, where a dense kernel has the resolution: `grid.gridId` without `gridSource: 'nanovdb'` throws. `pool.update(encoder)` runs before the io bind group is built or reused
   (`PtNanovdbSync`); a growth replaces the pool's buffer and bumps `version`. Images are not bit-equal to the dense kernel (V345): gate on relMSE (`bench/adapters/nanovdb-check.ts --pair`).
   `pt-agreement.ts` throws on a scene without a Mitsuba reference (`vol-grid-slab`): `nanovdb-check.ts --expect <report>` applies the scene's own expectation. The brick megakernel with
-  the pool is 53.9 KB (dense 50.2): over the ~50 KB DXC class.
+  the pool is 54.1 KB (dense 50.1): over the ~50 KB DXC class.
+- NanoVDB reader in the kernels (pmndrs/vdb P1.16): every tracking loop owns ONE `VdbAccessor` per ray segment (`var vacc` / `vaccOn`, made inside `ptVolDensityAt` at the first lookup).
+  A new density call site in a nanovdb kernel takes the segment's accessor (`dens(..)` in `volume-wgsl.ts`); a new accessor per lookup costs 15 pool words plus a walk from the root each
+  time. The module is cut with `keep` (`nanovdbKeep` in `bench/scenes/volumes/vdb-nanovdb.ts`): a `vdb*` function the kernels start to call must be added there or the module does not
+  have it. `keep` does NOT shrink a shipped kernel (our `prune` already drops what the entry point does not reach); do not expect bytes from it.
+- Apple Metal miscompiles one nanovdb kernel (VDB-P1.14): brick megakernel + `volumes.outputs` + one accessor per segment + module `cache: 'lowerLeaf'` gives a wrong, coloured image
+  (the same WGSL is right on SwiftShader; `'lower'`, the default, is right). The same-seed pair checks and `wf-p5-check` run without `outputs` and pass on the broken kernel: after any
+  change to the reader, the module options or the volume tracking text, rerun `vdb-gate.ts` on the BRICK report (`pt_volume_majorant=brick,pt_volume_outputs=1`) too.
+- `vdbBuildFromDense` stores a constant 8^3 block as a tile of its lower node, not as a leaf: a read-count test on a constant grid sees 2 words per tap (mask bit, tile value), not a
+  leaf lookup. Use varying values (`nanovdb-reads.test.ts`).
+- A matrix / runner page is served live by Vite: do not edit `packages/*/src`, `bench/pages`, `bench/adapters` or `bench/scenes` while a GPU run is in progress (a reload restarts or
+  mixes it). Node-only scripts (`nanovdb-counters.ts`) and `.md` files are safe. In zsh a command kept in a variable is not split into words (`$M --name x` runs nothing): put a run
+  list in a bash script.
 - `bench/node_modules/@pmndrs/vdb` is a `link:` to `../../WebVDB/packages/vdb` until `@pmndrs/vdb` 0.2.0 is on npm (TASKS VDB-P1.11): it needs that checkout's `pnpm build` (its exports are
-  `dist/` only, and a stale `dist` without `tools/` fails at import). To run against another build without touching the lockfile, re-point the symlink (`ln -sfn <vdb>/packages/vdb
+  `dist/` only, and a stale `dist` without `tools/` fails at import; since 2026-11-30 it must be vdb main 32a62a2 or later: `cache`, `keep`, `layout: 'x-fastest'`).
+  When that checkout must not be built (another session's), `git archive` its main into a scratch folder, `pnpm install --frozen-lockfile --ignore-scripts && pnpm build` there. To run against another build without touching the lockfile, re-point the symlink (`ln -sfn <vdb>/packages/vdb
   bench/node_modules/@pmndrs/vdb`); `pnpm install` puts the lockfile's target back.
 - The 4096 spp reference PFMs are git-ignored and can be missing while their sidecars are there (`vol-vdb-smoke` 2026-11-30): `pt-agreement.ts` then says "no Mitsuba reference". Re-render with
   `node bench/references/render.ts --scenes <scene> --renderers pbrt,mitsuba --spp 4096` (pbrt 30 s, Mitsuba 220 s for the smoke at load 60) and `git checkout` the sidecars it rewrites (dates only).
