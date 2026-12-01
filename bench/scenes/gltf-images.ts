@@ -36,7 +36,7 @@ export function gltfImageSizes(json: GltfJson, buffers: readonly Uint8Array[], g
 }
 
 // One parsed file and a small decode cache: a scene's textures all come from one glTF, and several textures can share an image.
-let lastFile: { path: string; json: GltfJson; buffers: Buffer[] } | undefined;
+let lastFile: { path: string; json: GltfJson; buffers: Uint8Array[] } | undefined;
 const decoded = new Map<string, DecodedImage>();
 
 export function decodeGltfImage(path: string, image: number, sha256?: string): DecodedImage {

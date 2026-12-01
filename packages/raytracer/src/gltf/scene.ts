@@ -397,7 +397,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
 
   for (const m of materials) for (const n of m.notes) if (/not mapped|different uv/.test(n)) notes.push(`material ${m.index}${m.name ? ` '${m.name}'` : ''}: ${n}`);
   const usedDefault = groups.has(-1);
-  const unsupportedExt = (json.extensionsUsed ?? []).filter((e) => !/^KHR_(materials_(ior|specular|transmission|volume|clearcoat|sheen|iridescence|anisotropy|emissive_strength|dispersion|diffuse_transmission|unlit)|lights_punctual|texture_transform)$/.test(e));
+  const unsupportedExt = (json.extensionsUsed ?? []).filter((e) => !/^KHR_(materials_(ior|specular|transmission|volume|clearcoat|sheen|iridescence|anisotropy|emissive_strength|dispersion|diffuse_transmission|unlit)|lights_punctual|texture_transform)$|^KHR_mesh_quantization$/.test(e));
   if (unsupportedExt.length) notes.push(`extensions not read: ${unsupportedExt.join(', ')}`);
   return {
     materials, ...(usedDefault ? { defaultMaterial } : {}), groups: out, textures, cameras, lights, unsupportedLights, extensionsUsed: json.extensionsUsed ?? [], notes,

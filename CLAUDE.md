@@ -876,6 +876,13 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   wrap them (file I/O, reference class, `SceneDesc` shapes). A mapping change goes in the package, and the Tier 1 goldens test it (download the models with
   `node bench/assets/fetch.ts` or 18 golden tests skip). Never pass a texture field as `undefined` to `createMaterial` (`roughnessMetalTexture: undefined`
   throws): spread it in conditionally. `bench/scenes/tangents.test.ts` fails without `bench/assets/generated/env-sky-512x256.pfm` (`node bench/scenes/tier0/generate-assets.ts`).
+- Compressed glTF (S8, `packages/raytracer/src/gltf/decompress.ts`, `bench/scenes/gltf-decoders.ts`): decoders are options (`decoders: { draco, meshopt, ktx2, webp }`), never package dependencies, and `gltfDecompress` is
+  synchronous once they are initialised (the bench's `readGltfFile` is sync, so `gltf-decoders.ts` awaits their start-up at import). Traps: three's `basis_transcoder.js` is a plain script that exports nothing under ESM:
+  evaluate it with `new Function('require', '__dirname', code + 'return BASIS')`; a missing `__dirname` surfaces as Node's misleading `ERR_AMBIGUOUS_MODULE_SYNTAX`. Compressors do not preserve vertex or triangle order (Draco
+  drops degenerate faces and unused vertices, meshopt's index codec rotates triangles), so compare against the plain twin as an unordered triangle set (`gltf-decoders-compare.ts`: best partner, not first fit, or
+  neighbouring small triangles pair wrongly); some Khronos variants were also welded or simplified by their exporter (CarConcept's Draco file has 13,165 fewer triangles, BrainStem's meshopt file merges materials), so
+  compare equal-count groups or one flattened set. `MeshoptEncoder.encodeFilterOct` reads xyzw (4 floats per vector) whatever the stride. A fixture-free test encodes with the same libraries' encoders.
+
 - pmndrs/docs sorts every page by its frontmatter `nav` across the whole site and groups the sidebar in that order (ties: folder order, alphabetical): each section keeps its own range
   (getting-started 0-9, concepts 10-19, raytracer 20-29, pathtracer 30-39). The sidebar label is the folder name.
 - Tweakpane 4 needs `@tweakpane/core` installed next to it for its types (`Pane` has no `addFolder` otherwise).
