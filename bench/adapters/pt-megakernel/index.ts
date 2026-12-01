@@ -131,7 +131,10 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   sort?: 'none' | 'material' | 'octant' | 'both';
   /** P3.9: pick scheduler, refill, layers, appends and sort with `ptwfAutoPolicy` from the film, maxDepth and the device (overrides those settings; the choice is recorded in the row's stats). */
   auto?: boolean;
-  layers?: number;
+  /** Wavefront slots per pixel (needs refill); `'auto'` (P3.5, page arg `pt_layers=auto`) sizes it from the film and the device limits (`ptwfAutoLayersForFilm`; the pick is the `wf_layers` stat). */
+  layers?: number | 'auto';
+  /** P3.8 (page arg `pt_wf_stage_timing=1`, wavefront only): per-kernel-kind GPU time split (`wf_stage_ms_per_spp_<kind>` stats); every dispatch is its own timed pass, so the row is `instrumented` (not a timing). */
+  stageTiming?: boolean;
   /** Scene copy binding (P3.11): `split` (two storage buffers) or `packed` (one). Default: the library default (`DEFAULT_SCENE_PACKING`, `packed` since D32). Images are per-pixel identical; only the addressing differs. */
   scenePacking?: 'split' | 'packed';
   /** bvh scene options (X1.i, D25; page args `pt_bvh`, `pt_bvh_decode`, `pt_bvh_walk`): `nodeFormat` `quantized` (default) | `f32` | the experimental wide `bvh4` | `cwbvh8` (hits are the same, tie order aside); `decode` `exact` | `folded` (wide only, default folded); `walk` `nested` | `single` (bvh4 only). */
@@ -489,7 +492,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
       this.settings = { ...rest, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort };
       this.autoReason = choice.reason;
     }
-    const { denoise: _denoise, denoiseTzaUrl: _tza, refill: _refill, refillThreshold: _thr, layers: _layers, appends: _appends, sort: _sort, mode: _mode, blueNoise: _bnName, ...integratorSettings } = this.settings;
+    const { denoise: _denoise, denoiseTzaUrl: _tza, refill: _refill, refillThreshold: _thr, layers: _layers, stageTiming: _stageTiming, appends: _appends, sort: _sort, mode: _mode, blueNoise: _bnName, ...integratorSettings } = this.settings;
     void _mode;
     void _bnName;
     const needsBlueNoise = integratorSettings.sampler === 'bluenoise' || this.settings.mode === 'realtime'; // P4.1b: the wavefront runs blue noise too
@@ -499,6 +502,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     void _refill;
     void _thr;
     void _layers;
+    void _stageTiming;
     void _appends;
     void _sort;
     const densityFiles = new Map<string, Float32Array>();
@@ -539,7 +543,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
       }
     }
     this.lastKernelOptions = kernelOptions as unknown as PtMegakernelOptions;
-    this.kernel = this.settings.scheduler === 'wavefront' ? await PtWavefront.create(device, caps, { ...kernelOptions, ...(this.settings.refill !== undefined ? { refill: this.settings.refill } : {}), ...(this.settings.refillThreshold !== undefined ? { refillThreshold: this.settings.refillThreshold } : {}), ...(this.settings.layers !== undefined ? { layers: this.settings.layers } : {}), ...(this.settings.appends !== undefined ? { appends: this.settings.appends } : {}), ...(this.settings.sort !== undefined ? { sort: this.settings.sort } : {}) }) : await PtMegakernel.create(device, caps, kernelOptions);
+    this.kernel = this.settings.scheduler === 'wavefront' ? await PtWavefront.create(device, caps, { ...kernelOptions, ...(this.settings.refill !== undefined ? { refill: this.settings.refill } : {}), ...(this.settings.refillThreshold !== undefined ? { refillThreshold: this.settings.refillThreshold } : {}), ...(this.settings.layers !== undefined ? { layers: this.settings.layers } : {}), ...(this.settings.layers === 'auto' ? { film: { width: scene.film.width, height: scene.film.height } } : {}), ...(this.settings.stageTiming ? { stageTiming: true } : {}), ...(this.settings.appends !== undefined ? { appends: this.settings.appends } : {}), ...(this.settings.sort !== undefined ? { sort: this.settings.sort } : {}) }) : await PtMegakernel.create(device, caps, kernelOptions);
     this.kernel.setScene(this.trace, this.sceneBuffers);
     this.kernel.setFilm(scene.film.width, scene.film.height);
     this.kernel.setCamera(scene.camera);
@@ -552,7 +556,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     this.limits = { maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, rrStartDepth: this.settings.rrStartDepth ?? scene.integrator.rrStartDepth, ...(this.settings.maxVolumeDepth !== undefined ? { maxVolumeDepth: this.settings.maxVolumeDepth } : volumes && this.settings.mode && ptModePreset(this.settings.mode).limits?.maxVolumeDepth !== undefined ? { maxVolumeDepth: ptModePreset(this.settings.mode).limits!.maxVolumeDepth! } : {}) };
     this.kernel.setLimits(this.limits);
     this.kernel.setSeed(this.settings.seed ?? 0);
-    this.lastStats = { kernel_bytes: this.kernel.wgslBytes, ...(alphaClasses.length > 0 ? { alpha_tri_total: alphaClasses.reduce((a, c) => a + c.triangles, 0), alpha_tri_mixed: alphaClasses.reduce((a, c) => a + c.mixed, 0), alpha_tri_solid: alphaClasses.reduce((a, c) => a + c.solid, 0), alpha_tri_transparent: alphaClasses.reduce((a, c) => a + c.transparent, 0) } : {}), ...(this.kernel instanceof PtWavefront ? { ...Object.fromEntries(Object.entries(this.kernel.kernelBytes).map(([k, v]) => [`kernel_bytes_${k}`, v])), path_state_bytes: this.kernel.memory().stateBytesPerPath, wavefront_bytes: this.kernel.memory().totalBytes } : {}), ...(materials ? { openpbr: 1, mat_mix: +materials.features.mix, mat_thin: +materials.features.thin, mat_layered: +materials.features.layered, mat_medium: +materials.features.medium, ...(materials.features.aniso ? { mat_aniso: 1 } : {}) } : {}), scene_copy_bytes: copy.byteLength, env_map: hdriMap ? 1 : 0, env_importance: hdriMap && this.envSampling(true) === 'importance' ? 1 : 0, ...(copy.textures ? { texture_arrays: copy.textures.buckets.length, texture_bytes: copy.textures.byteLength, texture_count: copy.textures.slots.length } : {}) };
+    this.lastStats = { kernel_bytes: this.kernel.wgslBytes, ...(alphaClasses.length > 0 ? { alpha_tri_total: alphaClasses.reduce((a, c) => a + c.triangles, 0), alpha_tri_mixed: alphaClasses.reduce((a, c) => a + c.mixed, 0), alpha_tri_solid: alphaClasses.reduce((a, c) => a + c.solid, 0), alpha_tri_transparent: alphaClasses.reduce((a, c) => a + c.transparent, 0) } : {}), ...(this.kernel instanceof PtWavefront ? { ...Object.fromEntries(Object.entries(this.kernel.kernelBytes).map(([k, v]) => [`kernel_bytes_${k}`, v])), path_state_bytes: this.kernel.memory().stateBytesPerPath, wavefront_bytes: this.kernel.memory().totalBytes, wf_layers: this.kernel.layers, ...Object.fromEntries(Object.entries(this.kernel.memoryBreakdown()).map(([k, v]) => [`wf_mem_${k}`, v])) } : {}), ...(materials ? { openpbr: 1, mat_mix: +materials.features.mix, mat_thin: +materials.features.thin, mat_layered: +materials.features.layered, mat_medium: +materials.features.medium, ...(materials.features.aniso ? { mat_aniso: 1 } : {}) } : {}), scene_copy_bytes: copy.byteLength, env_map: hdriMap ? 1 : 0, env_importance: hdriMap && this.envSampling(true) === 'importance' ? 1 : 0, ...(copy.textures ? { texture_arrays: copy.textures.buckets.length, texture_bytes: copy.textures.byteLength, texture_count: copy.textures.slots.length } : {}) };
     return { loadMs, compileMs: performance.now() - t1 };
   }
 
@@ -572,6 +576,8 @@ export class PtMegakernelAdapter implements RendererAdapter {
       device.queue.submit([encoder.finish()]);
       await device.queue.onSubmittedWorkDone();
     }
+    const stageTiming = kernel instanceof PtWavefront && !!this.settings.stageTiming;
+    if (kernel instanceof PtWavefront) kernel.resetStageTimes();
     const targets = [...(budget.snapshotsAtSpp ?? []).filter((s) => s < spp), spp];
     const snapshots: NonNullable<RenderResult['snapshots']> = [];
     let readbackMs = 0;
@@ -596,6 +602,12 @@ export class PtMegakernelAdapter implements RendererAdapter {
         device.queue.submit([encoder.finish()]);
         done += n;
         await device.queue.onSubmittedWorkDone();
+        if (stageTiming && kernel instanceof PtWavefront) {
+          // P3.8: the timestamps are read after the submit has finished, and the read is taken out of the wall time (the row is instrumented anyway)
+          const r0 = performance.now();
+          await kernel.collectStageTimes();
+          readbackMs += performance.now() - r0;
+        }
       }
       if (kernel instanceof PtWavefront) await kernel.finish(); // refill: drain the paths still in flight (no-op for the plain scheduler); part of the timed region
       const wallMs = performance.now() - start - readbackMs;
@@ -608,8 +620,18 @@ export class PtMegakernelAdapter implements RendererAdapter {
     const wallMs = performance.now() - start - readbackMs;
     const image = toImage(await kernel.readImage());
     await this.readOutputs(kernel, image);
-    const wfStats: Record<string, number> = kernel instanceof PtWavefront && this.settings.refill ? { wf_refill: this.settings.refill === 'batch' ? 2 : this.settings.refill === 'ordered' ? 3 : 1, wf_layers: this.settings.layers ?? 1, wf_finish_chunks: kernel.lastFinish.chunks, wf_finish_iterations: kernel.lastFinish.iterations, wf_finish_ms: kernel.lastFinish.ms, wf_min_samples: kernel.sampleCount.min, wf_max_samples: kernel.sampleCount.max } : {};
-    return { image, spp, timings: { wallMs }, snapshots, stats: { ...this.lastStats, ...(kernel.instrumented ? { instrumented: 1 } : {}), ...this.outputStats, ...wfStats } };
+    const stageStats: Record<string, number> = {};
+    if (stageTiming && kernel instanceof PtWavefront) {
+      const t = kernel.stageTimes();
+      for (const [kind, v] of Object.entries(t.kinds)) {
+        stageStats[`wf_stage_ms_per_spp_${kind}`] = v.ms / spp;
+        stageStats[`wf_stage_passes_${kind}`] = v.passes;
+      }
+      stageStats.wf_stage_ms_per_spp_total = t.totalMs / spp;
+      stageStats.wf_stage_untimed_passes = t.untimed;
+    }
+    const wfStats: Record<string, number> = kernel instanceof PtWavefront && this.settings.refill ? { wf_refill: this.settings.refill === 'batch' ? 2 : this.settings.refill === 'ordered' ? 3 : 1, wf_layers: kernel.layers, wf_finish_chunks: kernel.lastFinish.chunks, wf_finish_iterations: kernel.lastFinish.iterations, wf_finish_ms: kernel.lastFinish.ms, wf_min_samples: kernel.sampleCount.min, wf_max_samples: kernel.sampleCount.max } : {};
+    return { image, spp, timings: { wallMs }, snapshots, stats: { ...this.lastStats, ...(kernel.instrumented ? { instrumented: 1 } : {}), ...this.outputStats, ...wfStats, ...stageStats } };
   }
 
   private autoReason = '';

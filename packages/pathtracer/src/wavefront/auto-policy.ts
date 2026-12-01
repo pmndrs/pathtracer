@@ -1,3 +1,5 @@
+import { PTWF_HIT_VEC4, PTWF_SHADOW_VEC4, ptwfStateBytes, type PtwfStateOptions } from './layout.ts';
+
 /**
  * P3.9: the auto policy of the scheduling settings, as code. One pure function from facts that are known before the first frame (film size, depth limit,
  * device features) to the scheduler and its settings: `scheduler`, `refill`, `layers`, `appends`, `sort`. The adapter / engine passes the result to
@@ -57,6 +59,55 @@ export function ptwfAutoLayers(pixels: number): number {
   let layers = 1;
   while (layers < 32 && pixels * layers * 2 <= PTWF_AUTO_TARGET_SLOTS) layers *= 2;
   return layers;
+}
+
+/** Input of `ptwfAutoLayersForFilm`: the film, the state the kernel carries and the device's buffer limits. */
+export interface PtwfAutoLayersInput {
+  width: number;
+  height: number;
+  /** The kernel runs a refill scheduler (layers > 1 needs it); without it the answer is 1. */
+  refill: boolean;
+  /** What a path carries (`ptwfStateBytes`). */
+  state: PtwfStateOptions;
+  /** vec4s per shadow ray (3, or 4 with a radiance hook / volumes). Default 3. */
+  shadowVec4?: number;
+  /** vec4s per path in the accumulation buffer (1; more with aovs / volume outputs). Default 1. */
+  accumVec4PerPath?: number;
+  /** `device.limits.maxStorageBufferBindingSize` / `maxBufferSize`: each per-path buffer must fit both. */
+  maxStorageBufferBindingSize: number;
+  maxBufferSize?: number;
+}
+
+export interface PtwfAutoLayersChoice {
+  layers: number;
+  /** What stopped it from going higher (or why it is 1). */
+  limitedBy: 'no-refill' | 'useful' | 'memory' | 'film';
+  /** Bytes per slot of the biggest per-path buffer, and the layers that fit the device (0 when even one does not). */
+  bytesPerPath: number;
+  fitLayers: number;
+}
+
+/**
+ * P3.5 (small part): `layers` from the film and the device, the opt-in `layers: 'auto'` of `PtWavefront`. The largest power of two such that
+ *  - it is useful: `ptwfAutoLayers(pixels)` (at most 32, `pixels * layers` of 0.5-1 M slots: more never helped, P3.2 sweep), and 1 from `PTWF_AUTO_MID_FILM` pixels up (the policy's rule, P3.9), and
+ *  - it fits: every per-path buffer (state, hit, shadow rays, queue, accumulator) with `pixels * layers` paths stays inside `maxStorageBufferBindingSize` (and `maxBufferSize`).
+ * Without `refill` it is 1 (a slot cannot start its next sample). A film that does not fit even at one layer answers 1 too (`limitedBy: 'film'`): `setFilm` then throws its RangeError as
+ * before; the tile / slab mode that would render such a film in pieces is still open (TASKS P3.5).
+ */
+export function ptwfAutoLayersForFilm(i: PtwfAutoLayersInput): PtwfAutoLayersChoice {
+  const pixels = i.width * i.height;
+  if (!(pixels > 0) || !Number.isFinite(pixels)) throw new RangeError(`ptwfAutoLayersForFilm: bad film ${i.width}x${i.height}`);
+  const shadow = (i.shadowVec4 ?? PTWF_SHADOW_VEC4) * 16;
+  const bytesPerPath = Math.max(ptwfStateBytes(i.state), PTWF_HIT_VEC4 * 16, shadow, 12, (i.accumVec4PerPath ?? 1) * 16);
+  const limit = Math.min(i.maxStorageBufferBindingSize, i.maxBufferSize ?? Infinity);
+  const fitLayers = Math.floor(limit / (pixels * bytesPerPath));
+  if (!i.refill) return { layers: 1, limitedBy: 'no-refill', bytesPerPath, fitLayers };
+  if (fitLayers < 1) return { layers: 1, limitedBy: 'film', bytesPerPath, fitLayers };
+  // a film of PTWF_AUTO_MID_FILM pixels or more keeps one layer, as the policy does (P3.9: more layers did not help on Cornell 512x512)
+  const useful = pixels >= PTWF_AUTO_MID_FILM ? 1 : ptwfAutoLayers(pixels);
+  let layers = 1;
+  while (layers * 2 <= Math.min(useful, fitLayers)) layers *= 2;
+  return { layers, limitedBy: layers >= useful ? 'useful' : 'memory', bytesPerPath, fitLayers };
 }
 
 /** `frame` rule (P4.1b, provisional, TASKS P4.1b): the plain wavefront beats the megakernel on a frame only when the scene is big (Sponza, 262k triangles: 0.87-0.91 at 640x360..1280x720, ReSTIR 0.90-0.95) and loses on small scenes (Cornell 1.05-1.12, many-lights 1.15). */
