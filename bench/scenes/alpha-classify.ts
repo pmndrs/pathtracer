@@ -11,7 +11,7 @@
  *    geometry the exact cutout loop has to visit (`integrator.alphaShadow: 'classified'`). A triangle that touches the cutoff contour only along an edge counts
  *    as pure (zero-measure contact; the GPU's 8-bit filter weights move the contour by about 1/256 texel anyway). Level-0 lookups only (`textureLod: 0`).
  */
-import { ALPHA_MODE, buildSceneTextures, createMaterial, type RtMaterialInput, type SceneCopyMesh, type SceneTextures, type TextureWrap } from '@pmndrs/raytracer';
+import { ALPHA_MODE, applyUvTransform, buildSceneTextures, createMaterial, type RtMaterialInput, type SceneCopyMesh, type SceneTextures, type TextureWrap } from '@pmndrs/raytracer';
 import type { DescSceneCopyInput } from './to-scene-copy.ts';
 
 /** Instance mask bit of mixed cards (`integrator.alphaMixedMask`). Solid geometry keeps `INSTANCE_MASK_PLAIN`. */
@@ -212,18 +212,27 @@ export function classifyAlphaCards(input: DescSceneCopyInput, options: ClassifyO
     if (material === undefined || !stored) return;
     const cut = cutoutOf(input.materials[material] as RtMaterialInput, input.textures);
     const mesh = input.meshes[inst.meshIndex] as SceneCopyMesh;
-    if (!cut || !mesh.uvs) return;
+    // The alpha texture's uv set (P1.4c1): a slot that reads the second set is classified on `uvs1` (the first when the mesh has none, as the shader).
+    const cutUvs = stored.slots[cut?.slot ?? -1]?.texCoord === 1 ? (mesh.uvs1 ?? mesh.uvs) : mesh.uvs;
+    if (!cut || !cutUvs) return;
     const key = `${inst.meshIndex}/${material}`;
     let split = cache.get(key);
     if (!split) {
       split = { mixed: [], solid: [], transparent: [] };
       const level = alphaLevelOf(stored, cut.slot);
+      const xf = stored.slots[cut.slot]?.uvTransform;
       const count = mesh.indices ? mesh.indices.length / 3 : mesh.positions.length / 9;
-      const uvs = mesh.uvs;
+      const uvs = cutUvs;
       const vi = (t: number, c: number): number => (mesh.indices ? (mesh.indices[t * 3 + c] as number) : t * 3 + c);
       for (let t = 0; t < count; t++) {
         const uv: number[] = [];
-        for (let c = 0; c < 3; c++) uv.push(uvs[vi(t, c) * 2] as number, uvs[vi(t, c) * 2 + 1] as number);
+        for (let c = 0; c < 3; c++) {
+          const u = uvs[vi(t, c) * 2] as number;
+          const v = uvs[vi(t, c) * 2 + 1] as number;
+          // The alpha texture's own uv transform (P1.4c1): the card is classified on the texels the shader reads.
+          if (xf) uv.push(...applyUvTransform(xf, u, v));
+          else uv.push(u, v);
+        }
         split[classifyTriangle(uv, level, cut.opacity, cut.cutoff)].push(t);
       }
       cache.set(key, split);

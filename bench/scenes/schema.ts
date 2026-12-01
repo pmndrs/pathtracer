@@ -90,7 +90,8 @@ export type TextureDesc = (
   /**
    * An image of a glTF file (`path` relative to bench/assets, `image` = index in the file's `images`; PNG or JPEG), decoded by the Node
    * loader (`gltf-images.ts`, which registers itself with `textures.ts` when imported). `width`/`height` are the decoded size. The loader
-   * has already applied `KHR_texture_transform` to the uvs; it never changes the texels.
+   * has already applied `KHR_texture_transform` to the uvs (`uvTransform: 'bake'`, default) or leaves it to `uvTransform` below
+   * (`'slot'`); it never changes the texels.
    */
   | { generator: 'image'; path: string; image: number; sha256?: string }
   /** Texels computed on first use by a function registered under `key` (`registerLazyTexture`; MaterialX bakes and images, P5): the description stays small and the work happens only for scenes that are rendered. */
@@ -103,6 +104,17 @@ export type TextureDesc = (
   wrap?: 'repeat' | 'clamp' | 'mirror';
   /** Magnification filter the source asked for (glTF sampler). Default `linear`. Informational: the scene copy always samples bilinearly with mips. */
   filter?: 'linear' | 'nearest';
+  /**
+   * P1.4c1: `KHR_texture_transform` of this use of the image, a 2x3 uv matrix (`TextureUvTransform`: `u' = m0 u + m1 v + m2`, `v' = m3 u + m4 v + m5`).
+   * Our renderer reads the texture at the transformed mesh uv (the scene copy's per-slot record); the native exporters (pbrt, Mitsuba) throw on it
+   * (they get the baked-uv form instead). A material that reads the texture as its normal map also turns its tangent frame.
+   */
+  uvTransform?: readonly [number, number, number, number, number, number];
+  /**
+   * P1.4c1: which uv set of the mesh this use of the image reads: 0 (default) = `MeshDesc.uv`, 1 = `MeshDesc.uv1` (glTF `texCoord` 1). Our renderer only: the native
+   * exporters (pbrt, Mitsuba) have one uv set per texture and throw on 1. The same image read from both sets is two entries.
+   */
+  texCoord?: 1;
 };
 
 /** The package's OpenPBR parameter set (`@pmndrs/raytracer` gltf/openpbr.ts) plus the bench-only MaterialX key. */
@@ -202,7 +214,7 @@ export type GeometryDesc =
       /** glTF only: only the triangles of this glTF material index (-1 = primitives without a material), merged over all nodes. Default: everything. */
       select?: { material: number };
       /** glTF only (`gltf-scene.ts` options): `normals` default `geometric`; `uvs` = the material's texture coordinates (with `KHR_texture_transform` applied); `tangents`, `colors` (COLOR_0 as rgba) are carried on the `TriangleMesh` for consumers that read them. */
-      attributes?: { normals?: 'geometric' | 'shading'; uvs?: boolean; tangents?: boolean; colors?: boolean };
+      attributes?: { normals?: 'geometric' | 'shading'; uvs?: boolean; /** The second uv set the material's slots read (glTF `TEXCOORD_<n>` of `uvSets: 'slot'`; P1.4c1). */ uvs1?: boolean; tangents?: boolean; colors?: boolean };
     };
 
 export interface MeshDesc {
@@ -220,7 +232,16 @@ export interface MeshDesc {
    * Give the tessellation uvs (`quad`: u along local +X, v along +Z, both 0..1 across the quad; `sphere`: u around +Y from +X toward +Z, v from the
    * north pole down; seams are un-welded so no texel smears), times `scale`. Needed by any material that uses a texture.
    */
-  uv?: { scale?: readonly [number, number] };
+  uv?: {
+    scale?: readonly [number, number];
+    /** A 2x3 matrix (`u' = m0 u + m1 v + m2`, `v' = m3 u + m4 v + m5`) applied to the uvs after `scale`: the baked form of `TextureDesc.uvTransform` (P1.4c1 A/B). */
+    matrix?: readonly [number, number, number, number, number, number];
+  };
+  /** A second uv set (P1.4c1): the same tessellation mapping as `uv` with its own `scale` / `matrix`, for the texture slots with `TextureDesc.texCoord` 1. Needs `uv`. */
+  uv1?: {
+    scale?: readonly [number, number];
+    matrix?: readonly [number, number, number, number, number, number];
+  };
 }
 
 export type LightDesc =

@@ -76,6 +76,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   for (const [name, integrator] of Object.entries(outputVariantOptions(hookDemo))) variants[`out-${name}`] = () => mk(caps, { format: {}, layout, integrator } as never);
   variants['out-pbr-albedo-all'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } }, hooks: hookDemo, counters: true, aovs: true } } as never);
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
+  // Second uv set per texture slot (P1.4c1): `tex` plus the uv1 decode and the set-1 lookups, alone and with per-slot uv transforms; `tex` above stays byte-identical.
+  variants['tex-uvset1'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, uvSets: true } });
+  variants['tex-xf-uvset1'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true } });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
   // Alpha policy (R2): the exact kernel above is the default; these drop the cutout test for shadow rays and / or indirect extension rays.
@@ -126,6 +129,8 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     env: { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } },
     pcg: { format: {}, layout, integrator: { sampler: 'pcg', nee: false } },
     tex: { format: {}, layout: texLayout, textures },
+    'tex-uvset1': { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, uvSets: true } },
+    'tex-xf-uvset1': { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true } },
     // Alpha MASK (P3.7, R2): cutout pass-through in intersect, masked shadow loop; the policy variants drop one or both.
     'tex-mask': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } },
     'tex-mask-opaqueShadow': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, alphaPolicy: 'opaqueShadow' } },

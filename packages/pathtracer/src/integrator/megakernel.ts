@@ -144,6 +144,7 @@ export const minifyWgsl = rtMinifyWgsl;
 export function ptShadingModulesWgsl(options: Pick<PtMegakernelOptions, 'layout' | 'integrator' | 'textures'>): { integratorOptions: PtIntegratorOptions; parts: string[] } {
   const integratorOptions: PtIntegratorOptions = { ...options.integrator, ...(options.textures ? { textures: true } : {}) };
   const integrator = resolveIntegratorOptions(integratorOptions);
+  if (integratorOptions.materialx && options.textures?.uvSets) throw new Error('integrator.materialx does not support textures that read a second uv set (texCoord 1, P1.4c1): the graph reads its own uvs');
   if (integratorOptions.materialx && !integrator.textures) throw new Error('integrator.materialx needs a scene copy with textures (uv, position and tangent come with them); add a texture or a 1x1 placeholder');
   const mats = integrator.materials;
   if (integrator.sampler === 'bluenoise' && integrator.primary === 'vbuffer') throw new Error("ptMegakernelBuild: sampler 'bluenoise' with primary 'vbuffer' is allowed (the jitter pair is not consumed) only through the engine's own jitter; remove one");
@@ -458,6 +459,7 @@ export class PtMegakernel {
     // A wide scene read by a binary walk (or the reverse) is garbage, not an error: the node formats must agree (X1.i).
     if (trace.nodeFormat !== sceneFormatOf(this.options.format).nodeFormat) throw new Error(`PtMegakernel.setScene: the kernel walks '${sceneFormatOf(this.options.format).nodeFormat}' nodes but the scene is '${trace.nodeFormat}'`);
     if ((this.options.scenePacking ?? DEFAULT_SCENE_PACKING) !== scene.packing) throw new Error(`PtMegakernel.setScene: the kernel was built for scene packing '${this.options.scenePacking ?? DEFAULT_SCENE_PACKING}' but the scene copy is '${scene.packing}' (build both with the same packing)`);
+    if (!!this.options.textures?.uvSets !== !!scene.textures?.layout.uvSets || !!this.options.textures?.transforms !== !!scene.textures?.layout.transforms) throw new Error('PtMegakernel.setScene: the kernel and the scene copy disagree on the texture slot layout (uv transforms / second uv set, P1.4c1): build the kernel from this scene copy\'s textureLayout');
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     if (rtUsesResourceTable(this.options.textures) !== rtUsesResourceTable(scene.textures?.layout)) throw new Error(`PtMegakernel.setScene: the kernel reads textures through ${rtUsesResourceTable(this.options.textures) ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${scene.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
     this.walkGroup = this.device.createBindGroup({ label: 'pt walk', layout: this.walkLayout, entries: rtSceneBindGroupEntries(trace) });

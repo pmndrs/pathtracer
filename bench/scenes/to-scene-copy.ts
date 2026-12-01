@@ -159,8 +159,8 @@ export function sceneDescToCopyInput(scene: SceneDesc, options: DescToSceneCopyO
           : (() => {
               throw new Error(`scene '${scene.name}': mesh '${desc.name}' is file geometry '${geometry.path}'; pass resolveFile`);
             })()
-        : tessellate(geometry, desc.uv ? { uv: desc.uv } : {});
-    meshes.push({ positions: local.positions, indices: local.indices, normals: local.normals, ...(local.uvs ? { uvs: local.uvs } : {}), ...(local.tangents ? { tangents: local.tangents } : {}) });
+        : tessellate(geometry, { ...(desc.uv ? { uv: desc.uv } : {}), ...(desc.uv1 ? { uv1: desc.uv1 } : {}) });
+    meshes.push({ positions: local.positions, indices: local.indices, normals: local.normals, ...(local.uvs ? { uvs: local.uvs } : {}), ...(local.uvs1 ? { uvs1: local.uvs1 } : {}), ...(local.tangents ? { tangents: local.tangents } : {}) });
     meshNames.push(desc.name);
     instances.push({
       meshIndex: i,
@@ -175,7 +175,10 @@ export function sceneDescToCopyInput(scene: SceneDesc, options: DescToSceneCopyO
   if (directional.length > 1) throw new RangeError(`scene '${scene.name}': ${directional.length} directional lights; the scene copy holds one sun`);
   const sun = directional[0] ? { direction: [...directional[0].direction] as [number, number, number], irradiance: [...directional[0].irradiance] as [number, number, number], angularRadius: directional[0].angularRadius ?? 0 } : null;
 
-  const textures = textureNames.map((name) => ({ ...generateTexture((scene.textures as NonNullable<SceneDesc['textures']>)[name] as NonNullable<SceneDesc['textures']>[string]), label: name }));
+  const textures = textureNames.map((name) => {
+    const desc = (scene.textures as NonNullable<SceneDesc['textures']>)[name] as NonNullable<SceneDesc['textures']>[string];
+    return { ...generateTexture(desc), label: name, ...(desc.uvTransform ? { uvTransform: desc.uvTransform } : {}), ...(desc.texCoord === 1 ? { texCoord: 1 as const } : {}) };
+  });
   return { meshes, instances, materials, materialNames, meshNames, materialVolumes: mediumNames.length > 0 ? materialVolumes : [], ...(textures.length > 0 ? { textures } : {}), sun, environment: environmentFromDesc(scene.environment, options), options: options.copy };
 }
 

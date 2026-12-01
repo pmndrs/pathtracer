@@ -38,6 +38,10 @@ export interface LoadGltfOptions {
   decodeImage?: GltfImageDecoder;
   /** Base URL of relative `uri`s when `source` is bytes. Default: the source URL, else the page location. */
   baseUrl?: string | URL;
+  /** Where `KHR_texture_transform` is applied: `bake` (default, into the mesh uvs, one transform per material) or `slot` (a matrix per texture, exact; P1.4c1). See `GltfSceneOptions.uvTransform`. */
+  uvTransform?: 'bake' | 'slot';
+  /** Which uv sets the texture slots read: `first` (default: the material's first slot's set) or `slot` (the first slot's and one more, `TextureInput.texCoord`; P1.4c1). See `GltfSceneOptions.uvSets`. */
+  uvSets?: 'first' | 'slot';
   /** `fetch` to use (default the global one): add credentials, caching or progress reporting. */
   fetch?: (url: string) => Promise<Response>;
 }
@@ -160,6 +164,8 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
   const scene = gltfSceneFromJson(json, buffers, {
     normals: options.normals ?? 'shading',
     uvs: options.textures ?? true,
+    ...(options.uvTransform ? { uvTransform: options.uvTransform } : {}),
+    ...(options.uvSets ? { uvSets: options.uvSets } : {}),
     tangents,
     imageSize: (i) => {
       const image = images.get(i);
@@ -180,7 +186,7 @@ export function gltfSceneToInput(scene: GltfScene, images: ReadonlyMap<number, G
     const image = images.get(t.image);
     if (!image) continue;
     textureIndex.set(t.key, textures.length);
-    textures.push({ width: image.width, height: image.height, data: image.data, colorSpace: t.colorSpace, wrap: t.wrap, label: t.key });
+    textures.push({ width: image.width, height: image.height, data: image.data, colorSpace: t.colorSpace, wrap: t.wrap, label: t.key, ...(t.uvTransform ? { uvTransform: t.uvTransform } : {}), ...(t.texCoord === 1 ? { texCoord: 1 as const } : {}) });
   }
   const texture = (key: string): number => {
     const i = textureIndex.get(key);
@@ -196,8 +202,8 @@ export function gltfSceneToInput(scene: GltfScene, images: ReadonlyMap<number, G
   const instances: SceneCopyInstance[] = [];
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   for (const group of scene.groups) {
-    const { positions, normals, indices, uvs, tangents } = group.mesh;
-    meshes.push({ positions, normals, indices, ...(uvs ? { uvs } : {}), ...(tangents ? { tangents } : {}) });
+    const { positions, normals, indices, uvs, uvs1, tangents } = group.mesh;
+    meshes.push({ positions, normals, indices, ...(uvs ? { uvs } : {}), ...(uvs1 ? { uvs1 } : {}), ...(tangents ? { tangents } : {}) });
     instances.push({ meshIndex: meshes.length - 1, instanceIndex: meshes.length - 1, objectToWorld: identity, material: materialOf(group.materialIndex), mask: 0x01 });
   }
 
