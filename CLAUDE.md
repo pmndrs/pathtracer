@@ -113,6 +113,8 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Non-finite pixels are excluded from every metric and counted; the viewer shows them magenta.
 - Metal fma contraction broke watertight triangle tests in bvh (fixed there as `bvhEdgeFunction`). Any new
   triangle/box test must pass the bvh watertight oracle on Apple.
+- Never test NaN / infinity with a float comparison in WGSL: on Apple/Metal `x != x` caught 0 of 6 NaN patterns and `x - x != 0.0` missed both infinities (`--page finite-check`). Use
+  `rtIsFinite` (`packages/raytracer/src/contract/finite.ts`, exponent bits through `bitcast<u32>`); append `rtFiniteWgsl()` to a module that needs it.
 - WGSL has no single-dispatch "last workgroup" handoff guarantee (downsampler learned this). Use separate dispatches.
 - Windows DXC compile time blows up with shader size; keep generated kernels under ~50 KB WGSL.
 - Bindless (`chromium-experimental-sampling-resource-table`) is textures-only and not on macOS yet.
