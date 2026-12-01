@@ -10,7 +10,7 @@
  * Opening the page by hand in Chrome works too: it draws a green or red summary.
  */
 
-import { QUERY_TOKEN, REPORT_PROPERTY, RESERVED_QUERY, UPLOAD_PATH, type AdapterSummary, type BenchReport, type BenchResult, type UploadRecord } from './contract.ts';
+import { BLOB_PATH, QUERY_TOKEN, REPORT_PROPERTY, RESERVED_QUERY, UPLOAD_PATH, type AdapterSummary, type BenchReport, type BenchResult, type UploadRecord } from './contract.ts';
 
 const startTime = performance.now();
 const params = new URLSearchParams(location.search);
@@ -55,6 +55,20 @@ export async function uploadImage(name: string, image: UploadableImage): Promise
   if (!response.ok || 'error' in json) throw new Error(`Upload of "${name}" failed: ${'error' in json ? json.error : response.status}`);
   uploaded.push(name);
   return json;
+}
+
+/**
+ * Sends a binary file to the runner (a saved network, extension `ptnn`): written to bench/results/incoming/<run-id>/<slot>/<name>.<ext>, which a later
+ * run loads as `/bench/results/incoming/<run-id>/<slot>/<name>.<ext>`. Returns the repository-relative path.
+ */
+export async function uploadBlob(name: string, ext: 'ptnn', bytes: Uint8Array): Promise<string> {
+  const query = new URLSearchParams({ name, ext });
+  if (token) query.set(QUERY_TOKEN, token);
+  const response = await fetch(`${BLOB_PATH}?${query}`, { method: 'POST', body: bytes as unknown as BodyInit, headers: { 'Content-Type': 'application/octet-stream' } });
+  const json = (await response.json()) as { path: string } | { error: string };
+  if (!response.ok || 'error' in json) throw new Error(`Upload of "${name}.${ext}" failed: ${'error' in json ? json.error : response.status}`);
+  uploaded.push(`${name}.${ext}`);
+  return json.path;
 }
 
 /** `adapter.info` as plain fields (it does not JSON.stringify). */

@@ -318,7 +318,7 @@ type Jitter = 'sampler' | 'upscaler' | 'centre';
 const jitterOwner = (): Jitter => (value('jitter') === 'upscaler' ? 'upscaler' : value('jitter') === 'centre' ? 'centre' : 'sampler');
 
 function networkKeyParts(scene: SceneDesc, session: NrcPipelineSession): Promise<string> {
-  return sceneHash(scene).then((h) => networkKey({ sceneHash: h, network: JSON.stringify([PRESET.network, PRESET]), maxDepth: NrcPipelineSession.limits(session.options).maxDepth }));
+  return sceneHash(scene).then((h) => networkKey({ sceneHash: h, network: JSON.stringify([PRESET.network, PRESET]), maxDepth: NrcPipelineSession.limits(session.options).maxDepth, fingerprint: session.adapter.debug.copy.fingerprint, target: session.cache.networkIdentity() }));
 }
 
 async function build(): Promise<void> {
