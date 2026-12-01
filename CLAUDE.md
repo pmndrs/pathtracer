@@ -278,6 +278,8 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   the PLY); Mitsuba `bitmap` reads v as glTF does (verified with an asymmetric marker texture; `MITSUBA_FLIP_V` in the exporter).
 - pbrt `imagemap filter "bilinear"` still picks a mip level from ray differentials scaled by max(1/8, 1/sqrt(spp)); Mitsuba bilinear is
   level 0 only. Keep reference textures at most ~8 texels per pixel (or compare with Mitsuba) so pbrt stays on level 0.
+- Per-slot uv transform (P1.4c1): a scene whose textures carry `uvTransform` has `TextureLayout.transforms` and 3 vec4u per texture slot; every kernel and scene copy must agree (a layout without it reads the one-vec4 records at the wrong stride). `rtTexRecord` returns the base record with the table index of the matrix in `.w`
+  (the mip count, read by no shader), so any new WGSL that reads a record must pass it back to `rtTexSampleRecord` / `rtTexLodOf` untouched and never read `.w` itself. Keep `bake` for reference scenes: pbrt / Mitsuba exports throw on a `uvTransform`. A normal map's tangent turn assumes a conformal mesh uv map (V501). `node bench/runner/run.ts --page texture-transform-check` is the check.
 - Normal map frames: glTF green = image up = decreasing v; the bitangent is cross(n, t) x handedness. Verify any change with
   `--page texture-check` (closed-form normal-map planes to 1e-7), not by eye.
 - A texture bucket is one binding + one sampler (wrap mode is part of the bucket); 8 buckets by default, merged when more. WGSL has no

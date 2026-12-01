@@ -4,6 +4,7 @@ import { readAccessor } from './gltf-read.ts';
 import type { GltfJson } from './gltf-read.ts';
 import { applyUvTransform, gltfSceneFromJson } from './gltf-scene.ts';
 import { encodePng } from '../exporters/png.ts';
+import { applyUvTransform as applyUvTransformMatrix, uvTransformMatrix } from '@pmndrs/raytracer';
 
 /** Builds a glTF in memory: typed arrays go into one buffer, each in its own bufferView (optionally strided). */
 class Builder {
@@ -208,6 +209,43 @@ describe('loadGltfScene materials, textures, uvs', () => {
     expect(uv[0]).toBeCloseTo(0.25, 6); expect(uv[1]).toBeCloseTo(0.5, 6); // (0, 0) -> offset
     // identity check against the spec matrices: rotation 0 is a plain scale + offset
     expect(applyUvTransform({ offset: [1, 2], rotation: 0, scale: [3, 4] }, 0.5, 0.25)).toEqual([2.5, 3]);
+  });
+  it('uvTransform: slot keeps the file uvs and gives each texture entry its own matrix; the same image with two transforms is two entries (P1.4c1)', () => {
+    const a = { offset: [0.25, 0.5], rotation: Math.PI / 2, scale: [2, 1] };
+    const b = { offset: [0, 0], rotation: 0.3, scale: [1, 3] };
+    const mat = { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: a } }, metallicRoughnessTexture: { index: 1, extensions: { KHR_texture_transform: b } } }, emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0, extensions: { KHR_texture_transform: b } } };
+    const baked = load(textured(mat));
+    expect(baked.materials[0]!.notes.join(' ')).toMatch(/different uv sets or transforms/); // today's behaviour: one transform per material
+    expect(baked.textures.every((t) => t.uvTransform === undefined)).toBe(true);
+    const slot = load(textured(mat), { uvTransform: 'slot' });
+    expect(Array.from(slot.groups[0]!.mesh.uvs!.slice(0, 6))).toEqual([0, 0, 1, 0, 1, 1]); // the file's uvs, untouched
+    expect(slot.materials[0]!.notes.join(' ')).not.toMatch(/different uv sets/);
+    expect(slot.materials[0]!.uvTransform).toBeUndefined();
+    const want = uvTransformMatrix([0.25, 0.5], Math.PI / 2, [2, 1]);
+    expect(slot.textures.map((t) => [t.key, t.colorSpace])).toEqual([['t0', 'srgb'], ['t1_lin', 'linear'], ['t0~1', 'srgb']]);
+    expect(slot.textures[0]!.uvTransform).toEqual(want);
+    expect(slot.textures[1]!.uvTransform).toEqual(uvTransformMatrix([0, 0], 0.3, [1, 3]));
+    expect(slot.materials[0]!.material).toMatchObject({ baseColorTexture: 't0', metallicRoughnessTexture: 't1_lin', emissiveTexture: 't0~1' });
+  });
+  it('uvTransform: slot with one transform equals baking it into the uvs, vertex by vertex', () => {
+    const tt = { offset: [0.25, 0.5], rotation: 0.7, scale: [2, 1.5] };
+    const mat = { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: tt } } } };
+    const baked = load(textured(mat)).groups[0]!.mesh.uvs!;
+    const slot = load(textured(mat), { uvTransform: 'slot' });
+    const m = slot.textures[0]!.uvTransform!;
+    const raw = slot.groups[0]!.mesh.uvs!;
+    for (let i = 0; i < raw.length / 2; i++) {
+      const [u, v] = applyUvTransformMatrix(m, raw[i * 2]!, raw[i * 2 + 1]!);
+      expect(u).toBeCloseTo(baked[i * 2]!, 6);
+      expect(v).toBeCloseTo(baked[i * 2 + 1]!, 6);
+    }
+  });
+  it('uvTransform: slot with no extension leaves entries exactly as before (no matrix, same keys)', () => {
+    const mat = { pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1 } } };
+    const a = load(textured(mat));
+    const b = load(textured(mat), { uvTransform: 'slot' });
+    expect(b.textures).toEqual(a.textures);
+    expect(Array.from(b.groups[0]!.mesh.uvs!)).toEqual(Array.from(a.groups[0]!.mesh.uvs!));
   });
   it('KHR_texture_transform texCoord override picks TEXCOORD_1; conflicting slots are noted and the first wins', () => {
     const over = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: { texCoord: 1 } } } } }, { uv1: true }));

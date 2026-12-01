@@ -235,7 +235,7 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
     device.queue.submit([encoder.finish()]);
     if (generator?.release) for (const texture of gpuTextures) generator.release(texture);
   }
-  const layout: TextureLayout = { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(useTable ? { binding: 'table' as const } : {}) };
+  const layout: TextureLayout = { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(useTable ? { binding: 'table' as const } : {}), ...(textures.transforms ? { transforms: true as const } : {}) };
   if (!useTable) return { textures: gpuTextures, views, samplers, layout, byteLength: textures.byteLength };
   const table = (device as unknown as { createResourceTable(d: { label?: string; size: number }): RtResourceTable }).createResourceTable({ label: `${label} textures`, size: textureTableSize(layout) });
   // Order is the WGSL's contract: view i at index i, sampler i at index count + i. A fresh table hands out 0, 1, 2, ...; check rather than assume.

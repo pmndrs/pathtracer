@@ -72,6 +72,7 @@ export function usedTextures(scene: SceneDesc, renderer: string): Map<string, Us
     const desc = scene.textures?.[m.reflectanceTexture];
     if (!desc) throw new Error(`material '${materialName}': unknown texture '${m.reflectanceTexture}'`);
     if (desc.colorSpace !== 'srgb') throw new Error(`texture '${m.reflectanceTexture}' is linear data; a reflectance texture is sRGB`);
+    if (desc.uvTransform) throw new Error(`texture '${m.reflectanceTexture}' has a per-slot uv transform (P1.4c1), which the native exports do not write; load the glTF with uvTransform 'bake'`);
     if (!out.has(m.reflectanceTexture)) {
       const t = generateTexture(desc);
       out.set(m.reflectanceTexture, { name: m.reflectanceTexture, file: `tex-${m.reflectanceTexture.replace(/[^A-Za-z0-9_-]+/g, '_')}.png`, ...t });
