@@ -1,6 +1,6 @@
 {
   "name": "@pmndrs/pathtracer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WebGPU physically based path tracer (OpenPBR materials, megakernel and wavefront schedulers) built on @pmndrs/raytracer.",
   "type": "module",
   "sideEffects": false,
