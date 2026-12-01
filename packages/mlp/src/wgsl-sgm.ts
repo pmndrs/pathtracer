@@ -23,7 +23,9 @@
 
 import { layerCount, layerIn, layerOut, type MlpShape } from './config.ts';
 import { encodingWgsl } from './encoding.ts';
-import { header, rowStride, type MlpWgslOptions } from './wgsl.ts';
+import { header, laneLoop, rowStride, type MlpWgslOptions } from './wgsl.ts';
+
+export { laneLoop };
 
 export type SgmScalar = 'f16' | 'f32';
 
@@ -394,21 +396,6 @@ ${cases.join('\n')}
   nnPacked[w] = v;
 }
 `;
-}
-
-/**
- * `count` work items over the workgroup's lanes with a CONSTANT trip count (`i` = item): a `for (var i = lid; ...)` loop
- * gets Tint's 64-bit loop counter, which cost the blocked kernel's ReLU passes ~4x at 64 records on NVIDIA (N2r-c, as P-W1).
- */
-export function laneLoop(count: number, wg: number, body: string): string {
-  const trips = Math.ceil(count / wg);
-  const guarded = count % wg ? `if (i < ${count}u) {
-    ${body}
-    }` : body;
-  return `  for (var j = 0u; j < ${trips}u; j++) {
-    let i = lid + j * ${wg}u;
-    ${guarded}
-  }`;
 }
 
 /** Inference kernel `nnInferSgm` in the 'blocked' layout (see `SgmOptions.layout`). Same bindings and hooks as 'row'. */

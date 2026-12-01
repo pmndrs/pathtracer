@@ -14,7 +14,7 @@
  */
 
 import { layerCount, layerIn, layerOffset, layerOut, weightCount } from './config.ts';
-import { header, type MlpWgslOptions } from './wgsl.ts';
+import { header, laneLoop, type MlpWgslOptions } from './wgsl.ts';
 
 export type GradientKind = 'perWeight' | 'tiled' | 'sgm';
 
@@ -86,8 +86,7 @@ fn nnGradientTile(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_i
   for (var c = 0u; c < chunks; c++) {
     let base = begin + c * NN_CHUNK;
     workgroupBarrier();
-    for (var e = lid; e < NN_CHUNK * ${rowVec4}u; e += ${TILE_THREADS}u) {
-      let rr = e / ${rowVec4}u;
+${laneLoop(g.chunk * rowVec4, TILE_THREADS, `let rr = e / ${rowVec4}u;
       let k = e % ${rowVec4}u;
       let r = base + rr;
       var dv = vec4f(0.0);
@@ -98,8 +97,7 @@ fn nnGradientTile(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_i
         av = vec4f(nnActs[row]);
       }
       nnSDelta[e] = dv;
-      nnSAct[e] = av;
-    }
+      nnSAct[e] = av;`, 'e')}
     workgroupBarrier();
     for (var rr = 0u; rr < NN_CHUNK; rr++) {
       let dv = nnSDelta[rr * ${rowVec4}u + ty];

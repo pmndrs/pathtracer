@@ -277,7 +277,7 @@ function armsOnScreen(): ArmName[] {
  * the steps per gated frame.
  */
 function autoGateFrames(denoiser: string, stepsPerGatedFrame: number): number {
-  const steps = denoiser === 'svgf' ? 120 : denoiser.startsWith('oidn') ? 600 : 12;
+  const steps = denoiser === 'svgf' || denoiser === 'recurrent' ? 120 : denoiser.startsWith('oidn') ? 600 : 12;
   return Math.ceil(steps / Math.max(1, stepsPerGatedFrame));
 }
 
@@ -484,7 +484,7 @@ function applyDenoiser(): void {
   if (v === 'oidn') live?.session.setDenoiser('oidn', { aux, stillSamples, hold: !hero });
   else if (v === 'oidn-fast') live?.session.setDenoiser('oidn', { aux, moving: 'fast', stillSamples: Infinity, hold: false });
   else if (v === 'oidn-std') live?.session.setDenoiser('oidn', { aux, moving: 'balanced', stillSamples: Infinity, hold: false });
-  else live?.session.setDenoiser(v === 'none' ? 'none' : 'svgf');
+  else live?.session.setDenoiser(v === 'none' ? 'none' : v === 'recurrent' ? 'recurrent' : 'svgf');
 }
 for (const id of ['denoiserSel', 'oidnAux', 'stillSamples']) $(id).addEventListener('change', applyDenoiser);
 $('plainSpp').addEventListener('change', () => {
@@ -581,7 +581,7 @@ if (args.get('stepsMoving')) $<HTMLInputElement>('stepsMoving').value = args.get
 if (args.get('upHistoryMoving')) $<HTMLInputElement>('upHistoryMoving').value = args.get('upHistoryMoving') as string;
 // ?upAutoExposure=1: the upscaler's own pre-exposure metering (the A/B of V344)
 if (args.get('upAutoExposure')) $<HTMLInputElement>('upAutoExposure').checked = args.get('upAutoExposure') === '1';
-// ?denoiser=svgf|oidn|oidn-fast|oidn-std|none  ?oidnAux=albedo  ?stillSamples=8
+// ?denoiser=svgf|recurrent|oidn|oidn-fast|oidn-std|none  ?oidnAux=albedo  ?stillSamples=8
 if (args.get('denoiser')) $<HTMLSelectElement>('denoiserSel').value = args.get('denoiser') as string;
 if (args.get('oidnAux')) $<HTMLSelectElement>('oidnAux').value = args.get('oidnAux') as string;
 if (args.get('stillSamples')) $<HTMLInputElement>('stillSamples').value = args.get('stillSamples') as string;

@@ -374,7 +374,9 @@ export interface PipelineSettings {
   displayHeight: number;
   /** SVGF options (`DiffuseSpecularDenoiser`); `remodulate` is always on. Default: the Denoiser's defaults (SVGF, anti-lag auto). */
   denoiser?: Record<string, unknown>;
-  /** Which denoiser the arm runs (switchable with `setDenoiser`): 'svgf' (default), 'oidn', or 'none' (raw to the upscaler). */
+  /** `DiffuseSpecularDenoiser` options of the 'recurrent' kind (the Denoiser's `RecurrentOptions`; `filter` and `remodulate` are set here). `denoiser` is used by 'svgf' only. */
+  recurrent?: Record<string, unknown>;
+  /** Which denoiser the arm runs (switchable with `setDenoiser`): 'svgf' (default), 'recurrent' (the Denoiser's recurrent filter), 'oidn', or 'none' (raw to the upscaler). */
   denoise?: DenoiserKind;
   oidn?: Partial<OidnArmSettings>;
   /** Upscaler runtime settings overrides (`Upscaler.settings`). */
@@ -405,8 +407,16 @@ export interface PipelineSettings {
 
 const align = (n: number, a: number) => Math.ceil(n / a) * a;
 
+/** Options of the arm's `DiffuseSpecularDenoiser` for a filter: `settings.denoiser` (svgf) or `settings.recurrent` (recurrent), then `overrides`; `remodulate` is always on. */
+function denoiserConfig(s: PipelineSettings, filter: 'svgf' | 'recurrent', overrides: Record<string, unknown>): Record<string, unknown> {
+  return filter === 'recurrent'
+    ? { ...(s.recurrent ?? {}), ...overrides, filter: 'recurrent', remodulate: true }
+    : { ...(s.denoiser ?? {}), ...overrides, remodulate: true };
+}
+
 export type PipelineStage = 'raw' | 'denoised' | 'final';
-export type DenoiserKind = 'svgf' | 'oidn' | 'none';
+/** 'svgf' / 'recurrent': the Denoiser's `DiffuseSpecularDenoiser` with `filter: 'svgf'` (default) or `'recurrent'` (N11.3). */
+export type DenoiserKind = 'svgf' | 'recurrent' | 'oidn' | 'none';
 
 export interface PipelineFrameBuffers {
   accum: GPUBuffer;
@@ -551,7 +561,7 @@ export class PipelineArm {
     device.queue.writeBuffer(depthParams, 0, new Float32Array([s.near ?? PIPE_NEAR, s.far ?? PIPE_FAR, 0, 0]));
     const depthGroup = device.createBindGroup({ layout: depthPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: depthParams } }, { binding: 1, resource: tex.viewZ.createView() }] });
 
-    const denoiser = new DiffuseSpecularDenoiser(device, { ...(s.denoiser ?? {}), remodulate: true } as never);
+    const denoiser = new DiffuseSpecularDenoiser(device, denoiserConfig(s, s.denoise === 'recurrent' ? 'recurrent' : 'svgf', {}) as never);
     denoiser.configure({ width: w, height: h });
     const tonemapParams = device.createBuffer({ label: `${label} tonemap params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     device.queue.writeBuffer(tonemapParams, 0, new Float32Array([1, 0, 0, 0]));
@@ -568,7 +578,7 @@ export class PipelineArm {
     await upscaler.prepare();
     Object.assign(upscaler.settings, s.upscaler ?? {});
     // The accumulate and pack groups need the kernel's planes buffer: built on the first `accumulate`.
-    const arm = new PipelineArm({ device, s, denoiser, upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPipe, emisParams });
+    const arm = new PipelineArm({ device, s, denoiser, filter: s.denoise === 'recurrent' ? 'recurrent' : 'svgf', upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPipe, emisParams });
     if (et) arm.emissionTemporal = { enabled: true, alpha: et.alpha ?? 0.1, clip: et.clip ?? 0 };
     arm.setDenoiser(s.denoise ?? 'svgf', s.oidn ?? {});
     return arm;
@@ -577,6 +587,15 @@ export class PipelineArm {
   /** Switches the denoiser (compare arms with the same one). Drops the progressive OIDN mean, the held frame and the histories. */
   setDenoiser(kind: DenoiserKind, oidn: Partial<OidnArmSettings> = {}): void {
     this.kind = kind;
+    // 'svgf' and 'recurrent' are two filters of the same Denoiser class: switching rebuilds it (history dropped with it).
+    const filter = kind === 'recurrent' ? 'recurrent' : 'svgf';
+    if ((kind === 'svgf' || kind === 'recurrent') && filter !== this.filter) {
+      this.filter = filter;
+      this.denoiser.dispose();
+      this.denoiser = new DiffuseSpecularDenoiser(this.device, denoiserConfig(this.s, filter, filter === 'svgf' ? this.denoiserOverrides : {}) as never);
+      this.denoiser.configure({ width: this.s.width, height: this.s.height });
+      this.lastSvgf = null;
+    }
     this.oidn = { ...DEFAULT_OIDN_ARM, ...oidn };
     this.oidnCount = 0;
     this.oidnCamera = '';
@@ -589,6 +608,8 @@ export class PipelineArm {
     }
   }
 
+  /** The filter of the `DiffuseSpecularDenoiser` currently built (`setDenoiser`). */
+  private filter: 'svgf' | 'recurrent' = 'svgf';
   private signalHistoryLimit = 0;
   setSignalHistoryLimit(limit: number): void {
     if (limit === this.signalHistoryLimit) return;
@@ -618,7 +639,7 @@ export class PipelineArm {
     this.denoiserKey = key;
     this.denoiserOverrides = { ...options };
     this.denoiser.dispose();
-    this.denoiser = new DiffuseSpecularDenoiser(this.device, { ...this.s.denoiser, ...options, remodulate: true } as never);
+    this.denoiser = new DiffuseSpecularDenoiser(this.device, denoiserConfig(this.s, this.filter, options) as never);
     this.denoiser.configure({ width: this.s.width, height: this.s.height });
     this.lastSvgf = null;
     this.resetHistory();
@@ -631,7 +652,7 @@ export class PipelineArm {
    * Internal textures of the denoiser (the Denoiser package's `@internal` debug access, may move): 'accum' = the diffuse signal's temporal
    * accumulation (rgb, alpha = history length in frames), 'gradient' = the anti-lag lambda (with `antiLag` on).
    */
-  denoiserDebug(name: 'accum' | 'gradient'): GPUTexture | undefined {
+  denoiserDebug(name: 'accum' | 'gradient' | 'acc' | 'history' | 'data'): GPUTexture | undefined {
     return (this.denoiser as unknown as { pipes: { debugTexture(n: string): GPUTexture | undefined }[] }).pipes[0]?.debugTexture(name);
   }
 
@@ -730,7 +751,7 @@ export class PipelineArm {
     }
     const t = this.tex;
     const kind: DenoiserKind = options.denoise === false ? 'none' : this.kind;
-    if (kind === 'svgf') {
+    if (kind === 'svgf' || kind === 'recurrent') {
       const dOut = this.denoiser.dispatchBoth(
         { diffuse: { radiance: t.diffuse, hitDistance: t.hitD, ...(this.gradient ? { gradient: this.gradient.diffuse } : {}) }, specular: { radiance: t.specular, hitDistance: t.hitS, demodulation: t.specF, ...(this.gradient ? { gradient: this.gradient.specular } : {}) } } as never,
         { depth: this.depth, normal: t.normal, motion: t.motion, roughness: t.roughness, albedo: t.albedo, viewZ: t.viewZ, motionZ: t.motionZ },
@@ -762,7 +783,8 @@ export class PipelineArm {
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
       pass.end();
-      if (this.reactivePipe && this.reactiveMask && this.reactiveParams) {
+      // The reactive mask reads SVGF's history-length alpha; the recurrent filter keeps its own layout (not mapped: no mask with it).
+      if (kind === 'svgf' && this.reactivePipe && this.reactiveMask && this.reactiveParams) {
         // History length (alpha of the diffuse signal's accumulation texture) -> the upscaler's reactive mask.
         const accum = (this.denoiser as unknown as { pipes: { debugTexture(n: string): GPUTexture | undefined }[] }).pipes[0]?.debugTexture('accum');
         if (!accum) throw new Error('reactive mask: the denoiser has no accum debug texture');
@@ -774,7 +796,7 @@ export class PipelineArm {
         rp.end();
       }
       this.device.queue.submit([encoder.finish()]);
-      this.lastDenoiser = 'svgf';
+      this.lastDenoiser = kind;
     } else if (kind === 'oidn') {
       await this.denoiseOidn(camera, reset, options.progressiveInput);
     } else {

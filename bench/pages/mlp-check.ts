@@ -42,6 +42,14 @@ function maxRelError(gpu: ArrayLike<number>, cpu: ArrayLike<number>, n = cpu.len
   return { rel: worst / Math.max(scale, 1e-30), scale, worstIndex };
 }
 
+/** FNV-1a over the float bits: two runs of a bit-identical kernel give the same string (N2r-e before / after checks). */
+function bitsHash(x: Float32Array): string {
+  const u = new Uint32Array(x.buffer, x.byteOffset, x.length);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < u.length; i++) h = Math.imul(h ^ (u[i] as number), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, '0');
+}
+
 try {
   const args = getArgs();
   let precision = (args.precision ?? 'f32') as Precision;
@@ -148,7 +156,7 @@ try {
         update_rel_error: update.rel,
         loss_first: first.loss,
       },
-      notes: { arm: arm.description, inferScale: infer.scale, gradientScale: gradient.scale, updateScale: update.scale, updateP99, worstUpdateIndex: update.worstIndex, worstUpdateRelGradient: worstGrad },
+      notes: { hashInfer: bitsHash(gpuOut), hashGradient: bitsHash(gpuGrad), hashWeights: bitsHash(gpuWeights), arm: arm.description, inferScale: infer.scale, gradientScale: gradient.scale, updateScale: update.scale, updateP99, worstUpdateIndex: update.worstIndex, worstUpdateRelGradient: worstGrad },
     },
     { adapter: adapterSummary, deviceErrors },
   );
