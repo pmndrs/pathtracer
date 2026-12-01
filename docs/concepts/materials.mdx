@@ -59,9 +59,10 @@ On top of these:
 - **Thin film**: an uncoated metal or opaque dielectric with `thinFilmWeight` > 0 gets an iridescent Fresnel. It needs `layering: 'albedo'` (below).
 - **Anisotropy**: `specularAnisotropy` stretches the GGX lobe of metals along the vertex tangent. The mesh needs tangents (glTF `TANGENT`).
 - **Emission**: from the front face, or both faces with `emissionTwoSided`. An emitter without an emission texture is also a light (see [Lights](/concepts/lights)).
-- **Alpha mask**: with `alphaMode` mask, a hit where the base colour alpha × `opacity` is below `alphaCutoff` is passed through. The kernel only compiles the cutout test for a textured scene.
+- **Alpha mask**: with `alphaMode` mask, a hit where the base colour alpha × `opacity` is below `alphaCutoff` is passed through. With no base colour texture the constant `opacity` decides, for the whole card.
+- **Alpha blend**: with `alphaMode` blend, a hit is kept with probability base colour alpha × `opacity` and passed through otherwise (stochastic transparency, as pbrt's `alpha` and Mitsuba's `mask`). Camera, bounce and shadow rays all see it, so a card of opacity a in front of a background reads a × card + (1 − a) × background after averaging. Light that crosses the card is not tinted by it: this is straight-through transparency, not a thin absorbing sheet.
 
-The coat weight and the transmission weight are thresholded at 0.5: there is no partial coat or partial transmission. These parameters are stored but not rendered yet: coat colour, `alphaMode` blend (partial opacity renders opaque), subsurface, diffuse roughness, and the metal's F82 tint. `dispersion` is only read in spectral mode (**Experimental**).
+The coat weight and the transmission weight are thresholded at 0.5: there is no partial coat or partial transmission. These parameters are stored but not rendered yet: coat colour, subsurface, diffuse roughness, and the metal's F82 tint. `dispersion` is only read in spectral mode (**Experimental**).
 
 ## Layered BSDF settings
 

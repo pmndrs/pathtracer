@@ -124,6 +124,7 @@ export function pbrtOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx): 
   if (tx.base) note(`base colour texture '${tx.base.key}' (${tx.base.width}x${tx.base.height}, sRGB, wrap ${tx.base.wrap}): imagemap bilinear, which still selects a mip level from the scaled camera ray differentials`);
   const reflectance = (): string => (baseName ? `"texture reflectance" "${baseName}"` : rgbP('reflectance', d.base));
   let shapeParams = '';
+  if (d.blend !== undefined) shapeParams = ` "float alpha" ${num(d.blend)}`;
   if (d.mask) {
     const { opacity, cutoff, texture } = d.mask;
     if (!texture) {

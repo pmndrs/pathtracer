@@ -42,7 +42,7 @@ describe('glTF core', () => {
   it('maps the factors, double sided and alpha modes', () => {
     const r = gltfMaterialToOpenPbr({ pbrMetallicRoughness: { baseColorFactor: [0.5, 0.25, 0.125, 0.5], metallicFactor: 0, roughnessFactor: 0.4 }, doubleSided: true, alphaMode: 'BLEND' });
     expect(r.material).toMatchObject({ baseColor: [0.5, 0.25, 0.125], baseMetalness: 0, specularRoughness: 0.4, doubleSided: true, alphaMode: 'blend', geometryOpacity: 0.5 });
-    expect(r.class).toBe('C');
+    expect(r.class).toBe('B');
     const mask = gltfMaterialToOpenPbr({ alphaMode: 'MASK', alphaCutoff: 0.3, pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.9] } });
     expect(mask.material).toMatchObject({ alphaMode: 'mask', alphaCutoff: 0.3, geometryOpacity: 0.9 });
     const opaque = gltfMaterialToOpenPbr({ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.5] } });
@@ -256,7 +256,8 @@ describe('class assignment (tier1.md section 2)', () => {
     expect(cls({ baseMetalness: 1, thinFilmWeight: 1 })).toBe('C');
     expect(cls({ baseColor: [0, 0, 0], specularWeight: 0.5 })).toBe('C');
     expect(cls({ transmissionWeight: 1, geometryThinWalled: true, specularRoughness: 0.3 })).toBe('C');
-    expect(cls({ alphaMode: 'blend', geometryOpacity: 0.5 })).toBe('C');
+    expect(cls({ alphaMode: 'blend', geometryOpacity: 0.5 })).toBe('B'); // S12: a constant opacity is a stochastic pass-through in pbrt and Mitsuba
+    expect(cls({ alphaMode: 'blend', geometryOpacity: 0.5, baseColorTexture: 'x' })).toBe('C');
     expect(cls({ baseMetalness: 1, alphaMode: 'blend', geometryOpacity: 1 })).toBe('A');
   });
   it('the worst feature wins and reasons are reported', () => {
