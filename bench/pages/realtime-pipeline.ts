@@ -21,6 +21,10 @@
  *           is reported, not gated: shared hits move edge pixels), then per stage (`schedStages=trace,pack,post,frame`) `schedRounds` rounds, one batch per arm per round, order alternating (ABBA for two arms): ms per
  *           iteration (median, min, max), the per-round ratio against the first arm, and the CPU ms per iteration spent before the final wait (`_cpu`: encode + writeBuffer for trace / pack, the whole queueing loop for
  *           frame). `frame - (trace + pack + post + tonemap)` per arm is the queued-frame overlap loss. BEST EFFORT: the load is recorded by the runner.
+ *  confcheck R7: the confidence pass against closed forms (moved-object boxes vs the CPU twin; the local light detector's noise floor and response on rt-gate-lamp).
+ *  gate     R8 (bench/realtime/gate.ts): the gate scenes and failure scenarios (alpha, glossy, open, thin, cut, spin, disocclusion, lamp-switch, lamp-fade) per variant:
+ *           mean / max final relMSE, relBias, FLIP, boil and lag against our own references; one command: `--args scenarios=gate [gate=cut,spin] [gateVariants=svgf,svgf-reactive]
+ *           [res=480x270] [gateRefSpp=256] [gateStaticFrames=32]` (docs/internal/design/realtime.md section 6).
  *
  * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,recurrent,oidn-fast,none
  *       res=960x540 (display 2x; a scene whose film is not 16:9 uses its film as the render size)  frames=64  checkpoints=1,2,4,8,16,32,64  stableFrom=32
@@ -47,6 +51,9 @@ import { readTextureRgba16f, resample, type PipelineStage } from '../realtime/ch
 import { autoExposureCpu } from '../realtime/chain-math.ts';
 import { RealtimePipelineSession } from '../realtime/session.ts';
 import { accumulateAgreement, freshAgreement, FRAME_PLANES, worstRel } from '../realtime/frame-agree.ts';
+import { GATE_ENTRIES, combineRefs, gateEntry, summariseScores, type GateEntry } from '../realtime/gate.ts';
+import { lampEditor } from '../realtime/gate-lights.ts';
+import { growBox, insideBoxes, lightChangeMagnitude, worldPositionOf, type ConfidenceSettings } from '../realtime/confidence.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
@@ -57,12 +64,22 @@ const notes: Record<string, unknown> = {};
 const STAGES = ['raw', 'denoised', 'final'] as const;
 
 /** Chain variants: the denoiser (and the reactive mask) of the arm. */
-const VARIANTS: Record<string, { denoise: 'svgf' | 'recurrent' | 'oidn' | 'none'; reactive: boolean; oidn?: { moving: 'fast'; stillSamples: number; hold: boolean } }> = {
+const VARIANTS: Record<string, { denoise: 'svgf' | 'recurrent' | 'oidn' | 'none'; reactive: boolean; oidn?: { moving: 'fast'; stillSamples: number; hold: boolean }; /** R7: renderer-driven history confidence (needs a session built with `confidence`) */ conf?: ConfidenceSettings; /** R7 comparator: a light edit cuts every history (what the daylight controls do) */ cutOnLight?: boolean }> = {
   svgf: { denoise: 'svgf', reactive: false },
   'svgf-reactive': { denoise: 'svgf', reactive: true },
   recurrent: { denoise: 'recurrent', reactive: false },
   'oidn-fast': { denoise: 'oidn', reactive: false, oidn: { moving: 'fast', stillSamples: Infinity, hold: false } },
   none: { denoise: 'none', reactive: false },
+  // R7 (docs/internal/design/realtime.md section 7): the renderer tells the chain a light changed.
+  'svgf-cut': { denoise: 'svgf', reactive: false, cutOnLight: true },
+  'svgf-conf-global': { denoise: 'svgf', reactive: true, conf: { light: 'global' } },
+  'svgf-conf-local': { denoise: 'svgf', reactive: true, conf: { light: 'local' } },
+  'svgf-conf-motion': { denoise: 'svgf', reactive: false, conf: { light: 'global', reactive: false } },
+  'svgf-conf-motion-g1': { denoise: 'svgf', reactive: false, conf: { light: 'global', reactive: false, gain: 1 } },
+  'svgf-conf-motion-h8': { denoise: 'svgf', reactive: false, conf: { light: 'global', reactive: false, hold: 8 } },
+  'svgf-conf-local-motion': { denoise: 'svgf', reactive: false, conf: { light: 'local', reactive: false } },
+  'svgf-conf-mask': { denoise: 'svgf', reactive: true, conf: { light: 'global', motion: false } },
+  'svgf-conf-objects': { denoise: 'svgf', reactive: true, conf: { light: 'off', objects: true } },
 };
 
 async function fetchPfmOrNull(path: string): Promise<Img | null> {
@@ -74,9 +91,10 @@ async function fetchPfmOrNull(path: string): Promise<Img | null> {
 }
 
 /** Our own reference: the accumulating plain kernel (NEE, maxDepth `maxDepth`, no RR) at `spp`, size w x h, camera `camera`. */
-async function ownReference(scene: SceneDesc, w: number, h: number, spp: number, camera: PtLookAtCamera, maxDepth: number, seed = 4242): Promise<Img> {
-  const adapter = new PtMegakernelAdapter({ nee: true });
+async function ownReference(scene: SceneDesc, w: number, h: number, spp: number, camera: PtLookAtCamera, maxDepth: number, seed = 4242, lamps?: [number, number]): Promise<Img> {
+  const adapter = new PtMegakernelAdapter({ nee: true, ...(lamps ? { scenePacking: 'packed' } : {}) });
   await adapter.load(scene);
+  if (lamps) lampEditor(adapter).set(lamps); // the gate's lamp room: emission scales of the two lamps (the image is linear in them)
   const kernel = adapter.renderer as PtMegakernel;
   const device = adapter.gpuContext!.device;
   kernel.setFilm(w, h);
@@ -191,6 +209,269 @@ async function readR32f(device: GPUDevice, texture: GPUTexture): Promise<Float32
   return out;
 }
 
+/**
+ * Gate scenario (R8): every entry of `GATE_ENTRIES` (bench/realtime/gate.ts) through the chain, per variant. Truth = our own references (plain tracer at the
+ * chain's path length, `gateRefSpp`), combined linearly per frame; per scored frame: final relMSE / relBias against the truth, FLIP on a few frames, boil on
+ * camera paths, lag after an event. Plus one static control per scene (the settled error with no motion: what the path numbers are to be read against).
+ */
+async function runGate(args: Record<string, string>, gateRows: string[]): Promise<void> {
+  const ids = (args.gate ?? 'all') === 'all' ? GATE_ENTRIES.map((e) => e.id) : args.gate!.split(',');
+  const variants = (args.gateVariants ?? 'svgf').split(',');
+  const [width, height] = (args.res ?? '480x270').split('x').map(Number) as [number, number];
+  const displayWidth = 2 * width;
+  const displayHeight = 2 * height;
+  const refSpp = numberArg(args, 'gateRefSpp', 256);
+  const maxDepth = numberArg(args, 'maxDepth', 2);
+  const doFlip = numberArg(args, 'flip', 1) === 1;
+  const staticFrames = numberArg(args, 'gateStaticFrames', 32);
+  const warm = numberArg(args, 'gateWarm', 4);
+  const reactiveCap = numberArg(args, 'reactiveCap', 8);
+  const adapterExtra = Object.fromEntries((args.ad ?? '').split(',').filter(Boolean).map((kv) => { const [k, v] = kv.split(':'); return [k, v === 'true' ? true : v === 'false' ? false : Number.isFinite(Number(v)) ? Number(v) : v]; }));
+  const refCache = new Map<string, Img>();
+  const refFor = async (scene: SceneDesc, camera: PtLookAtCamera, lamps?: [number, number]): Promise<Img> => {
+    const key = `${scene.name}|${JSON.stringify(camera)}|${lamps ? lamps.join(',') : ''}`;
+    let r = refCache.get(key);
+    if (!r) {
+      const t0 = performance.now();
+      r = await ownReference(scene, displayWidth, displayHeight, refSpp, camera, maxDepth, 4242, lamps);
+      refCache.set(key, r);
+      notes[`gate_ref_${refCache.size}`] = `${key.slice(0, 90)}: ${((performance.now() - t0) / 1000).toFixed(1)} s, ${refSpp} spp`;
+    }
+    return r;
+  };
+  for (const id of ids) {
+    const e = gateEntry(id);
+    const scene = getScene(e.scene);
+    const base = scene.camera as PtLookAtCamera;
+    const isLamp = !!e.lamps;
+    const refs: Img[] = [];
+    for (const r of e.refs) refs.push(await refFor(scene, r.camera(base), r.lamps));
+    const needReactive = variants.includes('svgf-reactive');
+    const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, adapter: { ...adapterExtra, ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(needReactive ? { reactive: { cap: reactiveCap } } : {}), ...gateSessionExtras(variants) });
+    const device = session.device;
+    deviceErrors = watchDevice(device);
+    adapterSummary = session.adapter.gpuContext!.summary;
+    const lamps = isLamp ? lampEditor(session.adapter) : null;
+    // Static control (baseline svgf chain, no motion, `gateStaticFrames` frames) at the entry's truth poses: the path numbers are read against it (a view's own
+    // error floor differs a lot between poses and scenes). Camera paths: every truth frame; events: the last frame (its final lamp state / pose).
+    const staticAt: number[] = [];
+    {
+      const staticFramesOf = !isLamp && e.eventAt === undefined ? Array.from({ length: e.frames }, (_, f) => f).filter((f) => e.truth(f)) : [e.frames - 1];
+      applyGateVariant(session, 'svgf');
+      for (const f of staticFramesOf) {
+        const w = e.truth(f) as number[];
+        const truth = combineRefs(refs, w) as unknown as Img;
+        lamps?.set(e.lamps ? e.lamps(f) : [1, 1]);
+        session.cutNext();
+        const cam = e.camera(base, f);
+        for (let k = 0; k < staticFrames; k++) await session.frame(cam, { tonemap: false });
+        await device.queue.onSubmittedWorkDone();
+        const fin = await readTextureRgba16f(device, session.arm.stage('final'));
+        const m = compareImages(fin as unknown as Image, truth as unknown as Image);
+        metrics[`gate_${id}_static_f${f}_relmse`] = m.relMse;
+        metrics[`gate_${id}_static_f${f}_relbias`] = m.relBias;
+        staticAt.push(m.relMse);
+      }
+    }
+    const staticMean = staticAt.reduce((a, v) => a + v, 0) / staticAt.length;
+    metrics[`gate_${id}_static_relmse`] = staticMean;
+    for (const variant of variants) {
+      applyGateVariant(session, variant);
+      const meter = new BoilMeter(1, 2);
+      const relmse: number[] = new Array(e.frames).fill(NaN);
+      const relbias: number[] = new Array(e.frames).fill(NaN);
+      const flips: number[] = [];
+      const key = `gate_${id}_${variant}`;
+      const flipFrames = new Set<number>([e.frames - 1, ...(e.eventAt !== undefined ? [e.eventAt + 1, e.eventAt + 4] : [])]);
+      let prevLamps: [number, number] | null = null;
+      lamps?.set([1, 1]);
+      session.cutNext();
+      for (let f = 0; f < e.frames; f++) {
+        if (lamps && e.lamps) {
+          const k = e.lamps(f);
+          if (!prevLamps || k[0] !== prevLamps[0] || k[1] !== prevLamps[1]) {
+            lamps.set(k);
+            signalLightChange(session, variant, prevLamps, k);
+          }
+          prevLamps = k;
+        }
+        const cam = e.camera(base, f);
+        await session.frame(cam, { tonemap: false });
+        await device.queue.onSubmittedWorkDone();
+        const w = f < warm ? null : e.truth(f); // the first frames after the start cut are not scored (the upscaler's first frame varies between runs: 0.016-0.33)
+        const needBoil = !isLamp;
+        if (w || needBoil) {
+          const fin = await readTextureRgba16f(device, session.arm.stage('final'));
+          if (w) {
+            const truth = combineRefs(refs, w) as unknown as Img;
+            const m = compareImages(fin as unknown as Image, truth as unknown as Image);
+            relmse[f] = m.relMse;
+            relbias[f] = m.relBias;
+            if (doFlip && (flipFrames.has(f) || !isLamp)) flips.push(flipLdr(fin as unknown as Image, truth as unknown as Image).mean);
+          }
+          if (needBoil) {
+            const mo = await readTextureRgba16f(device, session.arm.tex.motion);
+            const vz = await readR32f(device, session.arm.tex.viewZ);
+            const mz = await readR32f(device, session.arm.tex.motionZ);
+            const motion = new Float32Array(width * height * 2);
+            for (let i = 0; i < width * height; i++) {
+              motion[i * 2] = mo.data[i * 4] as number;
+              motion[i * 2 + 1] = mo.data[i * 4 + 1] as number;
+            }
+            if (f === 0) meter.restart();
+            meter.push({ luma: tonemappedLuma(fin.data, displayWidth, displayHeight), width: displayWidth, height: displayHeight, motion, viewZ: vz, motionZ: mz, mw: width, mh: height });
+          }
+        }
+      }
+      const sum = summariseScores(relmse, e.eventAt);
+      const scored = relbias.filter(Number.isFinite);
+      metrics[`${key}_relmse_mean`] = sum.mean;
+      metrics[`${key}_relmse_max`] = sum.max;
+      metrics[`${key}_relmse_settled`] = sum.settled;
+      metrics[`${key}_relbias_mean`] = scored.reduce((a, v) => a + v, 0) / Math.max(1, scored.length);
+      metrics[`${key}_relbias_absmax`] = scored.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+      if (flips.length) metrics[`${key}_flip_mean`] = flips.reduce((a, v) => a + v, 0) / flips.length;
+      if (e.eventAt !== undefined) {
+        metrics[`${key}_lag_frames`] = sum.lag;
+        metrics[`${key}_pre_relmse`] = relmse[e.eventAt - 1] as number;
+        for (const d of [0, 1, 2, 4, 8, 16]) if (e.eventAt + d < e.frames) {
+          metrics[`${key}_post${d}_relmse`] = relmse[e.eventAt + d] as number;
+          metrics[`${key}_post${d}_relbias`] = relbias[e.eventAt + d] as number;
+        }
+      }
+      if (!isLamp) metrics[`${key}_boil_final1`] = meter.result().boil;
+      notes[`${key}_relmse_series`] = relmse.map((v, f) => (Number.isFinite(v) ? `f${f}:${Number(v.toPrecision(3))}` : '')).filter(Boolean).join(' ');
+      notes[`${key}_relbias_series`] = relbias.map((v, f) => (Number.isFinite(v) ? `f${f}:${Number((100 * v).toPrecision(3))}%` : '')).filter(Boolean).join(' ');
+      const st = staticMean;
+      metrics[`${key}_motion_ratio`] = sum.mean / st;
+      gateRows.push(`| ${id} | ${e.scene} | ${variant} | ${sum.mean.toExponential(2)} | ${sum.max.toExponential(2)} | ${st.toExponential(2)} | ${(sum.mean / st).toFixed(2)} | ${(100 * (metrics[`${key}_relbias_absmax`] as number)).toFixed(1)}% | ${metrics[`${key}_flip_mean`] !== undefined ? (metrics[`${key}_flip_mean`] as number).toFixed(4) : '-'} | ${e.eventAt !== undefined ? sum.lag : '-'} | ${isLamp ? '-' : (metrics[`${key}_boil_final1`] as number).toFixed(4)} |`);
+    }
+    lamps?.set([1, 1]);
+    session.destroy();
+  }
+}
+
+/** Extra session options of the gate variants (R7 confidence settings are wired here). */
+function gateSessionExtras(variants: string[]): Record<string, unknown> {
+  return variants.some((v) => VARIANTS[v]?.conf) ? { confidence: { light: 'off' } } : {};
+}
+
+/** Variant switch of the gate: the denoiser / reactive mask of `VARIANTS`. */
+function applyGateVariant(session: RealtimePipelineSession, name: string): void {
+  const v = VARIANTS[name];
+  if (!v) throw new Error(`unknown variant ${name} (${Object.keys(VARIANTS).join(', ')})`);
+  session.setDenoiser(v.denoise, v.oidn ?? {});
+  session.arm.reactiveEnabled = v.reactive;
+  if (session.arm.confidence) session.arm.setConfidence(v.conf ?? null);
+}
+
+/** A renderer-side light edit happened between two frames: tell the chain (R7). `svgf-cut` cuts every history instead (the daylight controls' behaviour); the baselines ignore it. */
+function signalLightChange(session: RealtimePipelineSession, variant: string, before: [number, number] | null, after: [number, number]): void {
+  if (!before) return; // the first state is not a change
+  if (VARIANTS[variant]?.cutOnLight) session.cutNext();
+  else session.arm.signalLightChange(lightChangeMagnitude(before, after));
+}
+
+async function readRgba8(device: GPUDevice, texture: GPUTexture): Promise<Uint8Array> {
+  const { width: w, height: h } = texture;
+  const stride = Math.ceil((w * 4) / 256) * 256;
+  const staging = device.createBuffer({ size: stride * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: stride, rowsPerImage: h }, { width: w, height: h });
+  device.queue.submit([enc.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const raw = new Uint8Array(staging.getMappedRange().slice(0));
+  staging.unmap();
+  staging.destroy();
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) out.set(raw.subarray(y * stride, y * stride + w * 4), y * w * 4);
+  return out;
+}
+
+/**
+ * confcheck (R7): the confidence pass against closed forms on `rt-gate-lamp`. (1) moved-object boxes: the pass's mask against the CPU twin (the box around `mover`, position rebuilt
+ * from the kernel's viewZ). (2) the local light detector: its mask in a static scene with the level forced to 1 (the noise floor: what a region that did not change reads) and
+ * after lamp A switches off (inside the pixels that lose > 30% of their light vs the pixels that lose < 5%: where the detector fires).
+ */
+async function runConfCheck(args: Record<string, string>): Promise<void> {
+  const [width, height] = (args.res ?? '480x270').split('x').map(Number) as [number, number];
+  const scene = getScene('rt-gate-lamp');
+  const base = scene.camera as PtLookAtCamera;
+  const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth: 2 * width, displayHeight: 2 * height, maxDepth: 2, adapter: {}, confidence: { light: 'off' } });
+  const device = session.device;
+  deviceErrors = watchDevice(device);
+  adapterSummary = session.adapter.gpuContext!.summary;
+  const lamps = lampEditor(session.adapter);
+  session.setDenoiser('svgf');
+  const arm = session.arm;
+  // (1) boxes
+  arm.setConfidence({ light: 'off', objects: true, motion: false });
+  const box = growBox({ min: [-1.55, 0, -1.15], max: [-0.85, 0.9, -0.45] }, 0.02);
+  arm.setMovedBoxes([box]);
+  session.cutNext();
+  for (let f = 0; f < 3; f++) await session.frame(base, { tonemap: false });
+  await device.queue.onSubmittedWorkDone();
+  {
+    const mask = await readRgba8(device, arm.confidence!.mask);
+    const vz = await readR32f(device, arm.tex.viewZ);
+    let inside = 0;
+    let mismatch = 0;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const z = vz[y * width + x] as number;
+      const want = z < 0 && insideBoxes(worldPositionOf(base, width / height, width, height, x, y, z), [box]);
+      const got = (mask[(y * width + x) * 4] as number) > 127;
+      if (want) inside++;
+      if (want !== got) mismatch++;
+    }
+    metrics.confcheck_objects_inside_px = inside;
+    metrics.confcheck_objects_mismatch_px = mismatch;
+  }
+  // (2) the local detector: noise floor (no change, level forced to 1 every frame), then lamp A off
+  arm.setConfidence({ light: 'local', motion: false });
+  arm.setMovedBoxes([]);
+  lamps.set([1, 1]);
+  session.cutNext();
+  const refA = await ownReference(scene, width, height, 128, base, 2, 4242, [1, 0]);
+  const refB = await ownReference(scene, width, height, 128, base, 2, 4242, [0, 1]);
+  const changed = new Uint8Array(width * height);
+  const unchanged = new Uint8Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const a = lum(refA.data, i, refA.channels);
+    const share = a / (a + lum(refB.data, i, refB.channels) + 1e-4);
+    changed[i] = share > 0.3 ? 1 : 0;
+    unchanged[i] = share < 0.05 ? 1 : 0;
+  }
+  metrics.confcheck_changed_px = changed.reduce((a, b) => a + b, 0);
+  metrics.confcheck_unchanged_px = unchanged.reduce((a, b) => a + b, 0);
+  const maskStats = async (tag: string) => {
+    const m = await readRgba8(device, arm.confidence!.mask);
+    let ac = 0, nc = 0, au = 0, nu = 0, all = 0;
+    for (let i = 0; i < width * height; i++) {
+      const v = (m[i * 4] as number) / 255;
+      all += v;
+      if (changed[i]) { ac += v; nc++; }
+      if (unchanged[i]) { au += v; nu++; }
+    }
+    metrics[`confcheck_${tag}_mask_all`] = all / (width * height);
+    metrics[`confcheck_${tag}_mask_changed`] = nc ? ac / nc : NaN;
+    metrics[`confcheck_${tag}_mask_unchanged`] = nu ? au / nu : NaN;
+  };
+  for (let f = 0; f < 12; f++) {
+    arm.signalLightChange(0.5); // level 1 every frame, nothing changed
+    await session.frame(base, { tonemap: false });
+    if (f === 4 || f === 11) { await device.queue.onSubmittedWorkDone(); await maskStats(`still_f${f}`); }
+  }
+  lamps.set([0, 1]);
+  for (let d = 0; d < 6; d++) {
+    if (d === 0) arm.signalLightChange(0.5);
+    await session.frame(base, { tonemap: false });
+    await device.queue.onSubmittedWorkDone();
+    await maskStats(`switch_post${d}`);
+  }
+  lamps.set([1, 1]);
+  session.destroy();
+}
+
 try {
   const args = getArgs();
   const sceneNames = (args.scenes ?? 'sponza-white').split(',');
@@ -238,6 +519,7 @@ try {
   const policyIter: (string | null)[] = policyNames.length ? policyNames : [null];
   const adapterExtra = Object.fromEntries((args.ad ?? '').split(',').filter(Boolean).map((kv) => { const [k, v] = kv.split(':'); return [k, v === 'true' ? true : v === 'false' ? false : Number.isFinite(Number(v)) ? Number(v) : v]; }));
   const needReactive = [...staticVariants, ...pathVariants, args.timingVariant ?? ''].includes('svgf-reactive');
+  const needConf = [...staticVariants, ...pathVariants, args.timingVariant ?? ''].some((v) => v.startsWith('svgf-conf'));
   // restir=on: DI; gi: DI + GI (both `bias`); giu: DI + GI, both unbiased (DI without initial visibility); gi_spatial / gi_temporal / gi_radius tune the GI passes (P5).
   const restirOptions = (mode = 'on'): PtRestirOptions => {
     const unbiased = mode === 'giu';
@@ -246,9 +528,12 @@ try {
   };
   const rows: string[] = [];
   const pathRows: string[] = [];
+  const gateRows: string[] = [];
   let firstConfig = true;
+  if (scenarios.includes('gate')) await runGate(args, gateRows);
+  if (scenarios.includes('confcheck')) await runConfCheck(args);
 
-  for (const sceneName of sceneNames) {
+  for (const sceneName of scenarios.every((x) => x === 'gate' || x === 'confcheck') ? [] : sceneNames) {
     const scene = isInterior(sceneName) ? await loadInterior(sceneName) : getScene(sceneName);
     const film = scene.film;
     const wide = Math.abs(film.width / film.height - 16 / 9) < 0.01;
@@ -302,7 +587,7 @@ try {
     for (const [restirMode, jitter] of restirModes.flatMap((m) => jitters.map((j): [string, 'sampler' | 'upscaler' | 'centre'] => [m, j]))) for (const policy of policyIter) {
       const pol = policy ? parsePolicy(policy) : { rrStartDepth: 0, throughputCutoff: 0 };
       const tag = `${sceneName}_${restirMode === 'off' ? 'nee' : restirMode === 'on' ? 'restir' : restirMode}${args.jitter === undefined ? '' : `_j${jitter}`}${policy ? `_${policy.replace('+', '_')}` : ''}`;
-      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, rrStartDepth: pol.rrStartDepth, ...(emisConfigs.length ? { emissionTemporal: {} } : {}), adapter: { ...adapterExtra, ...(pol.throughputCutoff > 0 ? { throughputCutoff: pol.throughputCutoff } : {}), ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}) });
+      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, rrStartDepth: pol.rrStartDepth, ...(emisConfigs.length ? { emissionTemporal: {} } : {}), adapter: { ...adapterExtra, ...(pol.throughputCutoff > 0 ? { throughputCutoff: pol.throughputCutoff } : {}), ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}), ...(needConf ? { confidence: { light: 'off' } } : {}) });
       const device = session.device;
       deviceErrors = watchDevice(device);
       adapterSummary = session.adapter.gpuContext!.summary;
@@ -319,6 +604,7 @@ try {
         if (!v) throw new Error(`unknown variant ${name} (${Object.keys(VARIANTS).join(', ')})`);
         session.setDenoiser(v.denoise, v.oidn ?? {});
         session.arm.reactiveEnabled = v.reactive;
+        if (session.arm.confidence) session.arm.setConfidence(v.conf ?? null);
       };
       const measure = async (prefix: string, upload: boolean, stages: readonly PipelineStage[] = STAGES): Promise<void> => {
         await device.queue.onSubmittedWorkDone();
@@ -640,6 +926,8 @@ try {
 
   notes.staticTable = ['| config | variant | frame | raw relMSE | denoised relMSE | final relMSE | bias raw / den / final | final FLIP |', '|---|---|---|---|---|---|---|---|', ...rows].join('\n');
   notes.pathTable = ['| config | variant | boil final k=1 | k=4 | denoised k=1 | albedo control k=1 | valid | per-pose final error |', '|---|---|---|---|---|---|---|---|', ...pathRows].join('\n');
+  notes.gateTable = ['| entry | scene | variant | mean relMSE | max relMSE | static relMSE (same poses) | mean / static | max abs bias | FLIP | lag (frames) | boil k=1 |', '|---|---|---|---|---|---|---|---|---|---|---|', ...gateRows].join('\n');
+  if (gateRows.length) console.log(notes.gateTable);
   if (rows.length) console.log(notes.staticTable);
   if (pathRows.length) console.log(notes.pathTable);
 

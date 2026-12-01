@@ -195,7 +195,7 @@ costs 2.3x the boil (0.0082 against 0.0036): off by default, a quality-vs-steadi
 **P4.7, the preview pipeline,** is the same chain with `denoise: 'oidn'` (`moving: 'fast'` every frame, `stillSamples: Infinity`, `hold: false`) at a lower render size and maxDepth 4 (`RealtimePipelineSession { preview: true }`, page args `res=640x360 maxDepth=4 variants=svgf,oidn-fast`).
 It runs the real-time frame kernel (OIDN's albedo and normal guides come from the frame planes), not `mode: 'preview'` (whose AOV path serves `pt_denoise=oidn`, the converged-frame variant). Numbers: REALTIME-PIPELINE.md. OIDN small costs 4.6 ms at 640 x 360 and 11.8 ms at 960 x 540 on the M5 Pro (wall clock, awaited, provisional) against 1.2 ms for SVGF at 960 x 540; the preview frame (640 x 360 -> 1280 x 720, maxDepth 4) is 20.1 ms (13.3 trace + 0.6 pack + 5.0 OIDN + 0.4 upscale), SVGF in the same configuration 14.9 ms.
 
-**What the chain does not do yet.** Instance motion (moving objects: the scene copy has only the current transforms), motion of reflections (the virtual-motion variants). (Both schedulers run the chain's kernel since P4.1b / P4.2a: `scheduler=wavefront` in `realtime-pipeline`; ReSTIR GI too since P5.6: `restir=gi,giu`, docs/internal/design/restir-gi.md.)
+**What the chain does not do yet.** Instance motion (moving objects: the scene copy has only the current transforms; section 7 has a box mask for them that is verified but not yet measured on a moving instance), motion of reflections (the virtual-motion variants). The gate (scenes and failure list) is section 6. (Both schedulers run the chain's kernel since P4.1b / P4.2a: `scheduler=wavefront` in `realtime-pipeline`; ReSTIR GI too since P5.6: `restir=gi,giu`, docs/internal/design/restir-gi.md.)
 Emitters seen directly by the primary ray are handled (P4.5a): plane 6 is summed over the frame's samples by `pipeAccumulate`, packed as an `rgba16float` texture (clamped at 65000: a visible sun disc, 7e5, saturates) and added by the composite AFTER the
 filter (`diffuse + specular + emission` where the primary ray hit, the raw beauty, which holds the sky, where it missed); the upscaler sees the full image. Only the sub-pixel emitter's silhouette aliasing remains (above).
 
@@ -218,3 +218,129 @@ against 0.0090 for OIDN small, the preview pipeline's denoiser. P4 exit gate (ab
 the second half holds (2.5x / 1.9x lower boil, 20% lower FLIP than OIDN small at the same size); the first half is an ESTIMATE: this Mac's trace is 15.2 ms, the only 3060L-over-M5 ratio we have is 74.1 ms (3060L, 8 vertices with RR from 4, throttled, N11) against
 55.5 ms (M5 Pro, 8 vertices, no RR, load 14), i.e. 1.3x (more once RR is accounted for: about 2.1x), so the 3060L trace is about 20-32 ms; with the track N chain's 11 ms of pack, denoise and upscale on that GPU the frame is 31-43 ms without ReSTIR (23-32 fps) and
 34-54 ms with it (19-29 fps): borderline without ReSTIR, short with it on a full Sponza. The M5 Pro is comfortably inside the gate (32-51 fps). Settle on the 3060 (`realtime-pipeline` with `--gpu nvidia`; TASKS P4.5b) before calling the gate.
+
+## 6. The gate: scenes and failure scenarios (R8)
+
+`node bench/runner/run.ts --page realtime-pipeline --timeout 3000000 --args scenarios=gate` runs the whole table below through the chain (`gate=cut,spin` picks entries, `gateVariants=svgf,svgf-reactive`
+the chain variants, `res=480x270` the render size (display 2x), `gateRefSpp=256`, `gateStaticFrames=32`, `ad=seed:N` another noise seed). The table is `bench/realtime/gate.ts` (pure data, unit-tested),
+the scenes are `bench/scenes/ab/realtime-gate.ts` plus the existing `sponza-white` / `sponza-glossy`. Every entry is scored per frame against OUR OWN plain tracer at the chain's path length (maxDepth 2, NEE,
+no RR) at the display size (V565), as everywhere on this page: **final** relMSE and relBias (frames 0-3 after the start cut are not scored: the upscaler's first frame reads 0.016-0.33 between runs of the same code),
+LDR-FLIP on the pose frames, boil (k = 1) on camera paths, and for an event (a cut, a lamp switch) the **lag** = frames after the event until the error stays within 1.25x of its settled value. The **static
+control** is the same chain, no motion, 32 frames, at the same poses (a view's own error floor differs by 10x between scenes and poses, so `mean / static` is the number that says what motion or change costs).
+
+| entry | scene | what it breaks |
+|---|---|---|
+| `alpha` | `rt-gate-foliage` (foliage-mask: 36 cutout cards, 16:9) | alpha-heavy: orbit + dolly, cutout silhouettes disocclude, thin leaf edges |
+| `glossy` | `sponza-glossy` | glossy interior: polished floor (0.15) and satin columns (0.3); motion vectors follow the surface, not the reflection |
+| `open` | `rt-gate-open` (4 km ground, 60 trees at 15-400 m, 8 towers to 900 m, sun + sky) | open world: fly 1.2 m / frame; far plane past the chain's 200 m default (the session derives it), big depth range |
+| `thin` | `rt-gate-thin` (12 mm bars, 8 mm wires, about 1 px at 480 x 270) | thin geometry: slow sub-pixel strafe |
+| `cut` | `sponza-white` | a camera cut the chain is NOT told about: 110 degrees at frame 24 (history rejected by depth / normal only) |
+| `spin` | `sponza-white` | fast rotation: 8 degrees per frame for 24 frames |
+| `disocclusion` | `sponza-white` | a 0.125 m / frame strafe past the colonnade (parallax uncovers what the columns hid) |
+| `lamp-switch` | `rt-gate-lamp` | dynamic light: lamp A off at frame 24, camera still |
+| `lamp-fade` | `rt-gate-lamp` | animated emissive: the two lamps cross-fade sinusoidally (24-frame period): a moving light as a continuous light change |
+
+`rt-gate-lamp` is a closed room lit only by two quad lamps (no sky), so its image is exactly `kA R_A + kB R_B`: two references (one lamp each) give the truth of every frame of a switch or a fade (V565).
+Lamp edits go through `bench/realtime/gate-lights.ts` (the light records and the lamp materials' emission rewritten in the packed scene copy, like the daylight controls, but WITHOUT the daylight controls' history cut).
+The object-motion entry (a sliding box) is not built: the adapter builds every instance static and merged (a moved instance needs `SceneTrees.setTransform` and rewritten scene-copy instance records), see TASKS R7.
+
+### Baseline: the failure list on the current defaults (SVGF + upscaler, `reactive` off), 2026-12-02
+
+M5 Pro, Chrome 158 headless, 480 x 270 -> 960 x 540, 256 spp references (the references' own noise is a floor on every relMSE here, about `raw relMSE / 256`, below 0.02), 24-48 frames per entry.
+**Machine load average 40-90 with 3-4 foreign GPU processes (`--no-lock --load-wait 0`): quality numbers do not depend on load, no timing is quoted.** One seed (`ad=seed:0`); a rerun with another seed moves
+the lamp entries' means by 10-30% (see section 7), the camera paths' by a few percent.
+
+| entry | variant | mean relMSE | max relMSE | static relMSE (same poses) | mean / static | max abs bias | FLIP | lag (frames) | boil k=1 |
+|---|---|---|---|---|---|---|---|---|---|
+| alpha | svgf | 1.38e-1 | 1.43e-1 | 1.27e-1 | 1.09 | 3.2% | 0.2332 | - | 0.0014 |
+| alpha | svgf-reactive | 1.36e-1 | 1.42e-1 | 1.27e-1 | 1.07 | 3.1% | 0.2314 | - | 0.0024 |
+| glossy | svgf | 9.84e-2 | 1.83e-1 | 6.48e-2 | 1.52 | 13.2% | 0.1331 | - | 0.0063 |
+| glossy | svgf-reactive | 1.17e-1 | 2.23e-1 | 6.48e-2 | 1.81 | 6.7% | 0.1319 | - | 0.0138 |
+| open | svgf | 1.46e-1 | 1.56e-1 | 5.93e-2 | 2.47 | 0.4% | 0.0229 | - | 0.0041 |
+| open | svgf-reactive | 1.17e-1 | 1.28e-1 | 5.93e-2 | 1.98 | 0.5% | 0.0208 | - | 0.0045 |
+| thin | svgf | 1.08e-1 | 1.20e-1 | 7.37e-2 | 1.46 | 0.2% | 0.0169 | - | 0.0013 |
+| thin | svgf-reactive | 6.82e-2 | 6.95e-2 | 7.37e-2 | 0.92 | 1.6% | 0.0145 | - | 0.0083 |
+| cut | svgf | 1.83e-2 | 8.21e-2 | 1.09e-2 | 1.68 | 17.9% | 0.1044 | 2 | 0.0023 |
+| cut | svgf-reactive | 2.12e-2 | 1.22e-1 | 1.09e-2 | 1.95 | 13.4% | 0.0976 | 2 | 0.0135 |
+| spin | svgf | 1.80e-2 | 3.64e-2 | 1.39e-2 | 1.30 | 15.4% | 0.1002 | - | 0.0040 |
+| spin | svgf-reactive | 1.94e-2 | 3.99e-2 | 1.39e-2 | 1.40 | 11.6% | 0.0988 | - | 0.0105 |
+| disocclusion | svgf | 9.18e-2 | 1.78e-1 | 6.38e-2 | 1.44 | 21.1% | 0.1194 | - | 0.0070 |
+| disocclusion | svgf-reactive | 1.92e-1 | 4.70e-1 | 6.38e-2 | 3.01 | 6.5% | 0.1192 | - | 0.0150 |
+| lamp-switch | svgf | 1.46e-2 | 1.58e-1 | 1.96e-3 | 7.45 | 15.1% | 0.1393 | 9 | - |
+| lamp-switch | svgf-reactive | 1.10e-2 | 1.21e-1 | 1.96e-3 | 5.61 | 13.4% | 0.1017 | 10 | - |
+| lamp-fade | svgf | 2.22e-2 | 4.29e-2 | 3.13e-3 | 7.09 | 10.2% | 0.1603 | - | - |
+| lamp-fade | svgf-reactive | 1.37e-2 | 2.61e-2 | 3.13e-3 | 4.36 | 7.5% | 0.1455 | - | - |
+
+**The failure list, worst first (SVGF, mean / static):**
+
+1. **Dynamic light (`lamp-switch`, `lamp-fade`): 7.5x / 7.1x its static error, 9 frames of lag.** The frame after lamp A switches off reads +15% bright (relMSE 0.158 against a settled 0.002), the history holds the old light for about 9 frames, then
+   the upscaler's darkening takes over (-8..-10%). The SVGF history length is no light-change signal: the mask built from it does not help (`svgf-reactive` 5.6x, lag 10). R7 below.
+2. **Open world: 2.5x.** The static floor is already 0.059 (FLIP 0.014: the error is far geometry sampled below a pixel, trees at 100-400 m), and under the fly path it grows to 0.15 at every pose. Sponza-class
+   parallax is not what hurts: the minified far field shimmers under 1 spp and the history cannot fix what is below a pixel. Open: whether the upscaler or SVGF is the stage (per-stage numbers: `static` scenario on `rt-gate-open`).
+3. **Glossy interior: 1.5x, bias -13%, the first pose 0.18.** The chain darkens a polished floor (specular plane reprojected by SURFACE motion: the reflection does not move with the floor) more than the diffuse scenes
+   (-11% static, -13% on the path); `svgf-reactive` halves the bias (-6.7%) at 2.2x the boil.
+4. **Thin geometry: 1.5x.** The 12 mm bars and wires are not lost (static 0.074, path 0.108, bias 0.2%), but the sub-pixel strafe costs 46%; `svgf-reactive` removes the penalty (0.92x) at 6x the boil (0.0083 against 0.0013).
+5. **Disocclusion: 1.44x, bias -21%.** Parallax behind columns costs the first pose most (0.178 at frame 13, 0.007 at frame 39). `svgf-reactive` is WORSE here (3.0x, max 0.47): fresh pixels favour the 1-spp current frame
+   over a denoised history, which is exactly wrong when the disoccluded area is wide.
+6. **Fast rotation: 1.3x** (8 degrees per frame, 15% darker at the end: the upscaler's darkening), no failure.
+7. **Cut without telling the chain: no failure.** 110 degrees at frame 24: the error is 0.026 at the cut frame, 0.017 at +1, within 1.25x of its settled 0.0126 at +2 (depth and normal tests reject the old history).
+8. **Alpha-heavy: 1.09x, static floor 0.127 (FLIP 0.23)** the worst floor of the set: cutout leaves at 1 spp with the blue-noise shift; motion adds almost nothing. Not a motion failure but a floor to
+   look at (R2 / D31 alpha shadows).
+
+The upscaler's darkening (N11.5: -7% at 960 x 540, -11..-18% on sponza at this size) shows in every `max abs bias`; judge relBias next to it. **Not built:** an animated geometry entry (a moved instance, see R7) and a
+sun-moves entry (the daylight controls' sun edit is not wired into the gate).
+
+## 7. Renderer-driven history confidence (R7)
+
+The chain's two histories (SVGF's temporal accumulation, the upscaler's) learn about a CHANGE only from the image (anti-lag, neighbourhood clamp, the history-length reactive mask of section 5). The renderer knows
+more: it edited a light, it moved an object. `bench/realtime/confidence.ts` (`HistoryConfidence`, built by `PipelineArm` with `settings.confidence`, switched at run time with `arm.setConfidence(settings | null)`) turns that into a
+per-pixel confidence `c` in [0, 1] and applies `1 - c` two ways: a random `1 - c` share of the pixels gets its motion vector pushed off screen in a COPY of the motion plane that SVGF and the upscaler both read (a soft reset of
+both histories; the kernel's own plane is untouched, so boil and every check still read it), and `1 - c` is `max`ed into the upscaler's reactive mask. Off by default; the chain without it is byte-for-byte what it was (no kernel
+changed, no WGSL of the library touched). V566, V567.
+
+| source | setting | how the host drives it | what it knows |
+|---|---|---|---|
+| light edit, global | `light: 'global'` | `arm.signalLightChange(lightChangeMagnitude(before, after))` after each edit | level = min(1, gain x relative change of the emitted power), falling linearly to 0 over `hold` frames (defaults gain 2, hold 4); the same level for every pixel |
+| light edit, local | `light: 'local'` | the same call | level x a per-pixel detector: the mean raw luminance of the pixel's 16 x 16 window (64 taps) against the previous frame's mean at the reprojected position, `c = abs(a - b) / (a + b)`, smoothstep(0.15, 0.45); a detection is latched, reprojected and decays by `1 - 1/hold` per frame (the change shows in ONE frame; the histories keep the old light for several) |
+| moved object | `objects: true` | `arm.setMovedBoxes([...])` each frame (old + new bounds of every moved instance, grown by a margin; at most 8) | pixels whose primary hit (position rebuilt from viewZ and the camera) lies in a box |
+| apply | `motion` (default true), `reactive` (default true) | | the two ways above, separately switchable |
+
+**Checks (`--page realtime-pipeline --args scenarios=confcheck`, `rt-gate-lamp`, 480 x 270, load 40-90).** Moved-object boxes against the CPU twin (`worldPositionOf`, position from the kernel's viewZ): 4,028 pixels inside the box,
+**0 mismatches**. The local detector, level forced to 1 with nothing changing (the noise floor): mean mask 0.4-1.0% of the pixels (0.2-0.3% where the true light share is unchanged). After lamp A switches off (88,121 pixels lose > 30%
+of their light, 1,137 lose < 5%): the frame of the change flags **79%** of the changed pixels and **0.9%** of the unchanged ones; the latch then reads 59% / 44% / 33% on the next three frames (changed) and under 0.7% (unchanged),
+then 0. `bench/realtime/confidence.test.ts`: magnitude, level schedule, world position round trip through `chain-math`'s cameras, boxes.
+
+**A/B on the failure list (`lamp-switch`, `lamp-fade`; 480 x 270 -> 960 x 540, 256 spp references, linear-combination truth, load 60-90, seeds 0 and 7 agree to 3%, so only code or state moves a number).** Variants:
+`svgf` (no signal, the baseline), `svgf-cut` (the daylight controls' behaviour: every history cut on an edit), `svgf-reactive` (the section 5 mask), `svgf-conf-global` (global level, motion + mask), `svgf-conf-motion` (global, motion only),
+`-g1` / `-h8` (gain 1 / hold 8 of it), `svgf-conf-local` (detector, motion + mask), `svgf-conf-local-motion`. `median / static`: the median over the scored frames of the final relMSE, over the same view's static error (1.96e-3 / 3.13e-3);
+the **window** column is the median over the 9 frames from the switch (frame 24) on. A mean over 36-44 frames is NOT used to rank: one firefly frame (a fresh 1 spp frame that the upscaler lets through, relMSE 0.3-0.4 in one frame) moves it by 0.01, more than the effect.
+
+| variant | switch: window median / static | switch: lag (frames) | switch: bias at the first frame | switch: FLIP | fade: median / static | fade: worst frame |
+|---|---|---|---|---|---|---|
+| svgf (no signal) | 9.6 | 9 | +15.1% | 0.139 | 7.1 | 0.043 |
+| svgf-cut | **1.4** | 4 | -4.9% | **0.047** | **2.6** | 0.271 |
+| svgf-reactive | 3.5 | 10 | +13.4% | 0.103 | 4.5 | 0.027 |
+| svgf-conf-global | 2.9 | 9 | -3.3% | 0.057 | 3.0 | 0.346 |
+| svgf-conf-motion | 2.1 | 4 | -3.5% | 0.066 | 3.2 | 0.296 |
+| svgf-conf-motion-g1 | 4.1 | 5 | +8.6% | 0.096 | 4.7 | 0.022 |
+| svgf-conf-motion-h8 | 3.0 | 7 | -3.6% | 0.063 | 3.1 | 0.107 |
+| svgf-conf-local | 3.3 | 13 | +4.3% | 0.075 | 4.5 | 0.029 |
+| svgf-conf-local-motion | 4.2 | 5 | +4.1% | 0.097 | 6.5 | 0.034 |
+
+What it says (suggestion, not a D-row; default stays off):
+
+1. **Any renderer signal beats none.** The no-signal chain keeps the old light for 9 frames (+15% at the first frame, 9.6x its static error over the window); a signal brings the window to 1.4-4.2x and a fade from 7.1x to 2.6-4.7x.
+   The section 5 history-length mask barely helps a switch (3.5x but lag 10, +13% at the first frame: SVGF's own history is what holds the light, the mask only reaches the upscaler); the mask alone (`motion: false`) never fixes the SVGF ghost.
+2. **The motion copy is what works; the mask adds nothing measurable:** `svgf-conf-motion` (motion only) is 2.1x on the switch window against 2.9x with the mask and 3.2x against 3.0x on the fade; the mask alone (`motion: false`, first run, pre-latch code) left the first frame at 0.123 relMSE, the baseline's value.
+3. **In this room the hard cut is as good as the soft signal** (switch window 1.4x, FLIP 0.047; fade median 2.6x), so R7's soft variant has NOT earned a default here. The room is the best case for a cut: two lamps light everything, flat walls, so a fresh
+   frame is cheap to denoise. The soft variants differ from the cut in how much is thrown away: a light that affects part of the image, and the detector (`local`: 79% of the changed pixels against 0.9% of the others in `confcheck`), are the case a
+   cut loses, and this gate has no such entry yet (a TASKS R7 follow-up: a room where a small lamp switches while a bright one stays).
+4. **Gain 2 has outlier frames** (relMSE 0.3-0.4 in one frame for `-motion` and `-global`, 0.11 with hold 8; gain 1: 0.022 on the fade, 0.076 on the switch): level 1 throws every pixel's history away, which is a cut that does not reset the upscaler, and
+   a fresh 1 spp frame can pass a firefly. Gain 1 (level 0.5 for one of two lamps switching off) has fewer and keeps part of the gain (4.1x, +8.6% at the first frame: half the history survives). Not decided: the defaults stay gain 2 / hold 4; the A/B for the maintainer is the command below.
+5. **The local detector costs nothing in the room it was not needed in** (3.3x on the switch window, 4.5x on the fade, lag 13 because the latch decays slowly) and needs no knowledge of WHICH light changed, only that the host reports a change; it is
+   the variant that can win where a cut and a global level lose, and that is not measured.
+6. **Object motion: the mask is verified, the ghosting is not measured.** The moved-box mask matches its CPU twin exactly, but no moving-instance scene can be built with the adapter today (it builds every instance static and merged; a moved
+   instance needs `SceneTrees.setTransform` and rewritten scene-copy instance records), so "ghosting with vs without" on an object slide is open (TASKS R7).
+
+Reproduce: `node bench/runner/run.ts --page realtime-pipeline --timeout 3000000 --no-lock --load-wait 0 --args scenarios=gate gate=lamp-switch,lamp-fade gateVariants=svgf,svgf-cut,svgf-reactive,svgf-conf-global,svgf-conf-motion,svgf-conf-motion-g1,svgf-conf-motion-h8,svgf-conf-local,svgf-conf-local-motion ad=seed:0`
+and `--args scenarios=confcheck`; read `gate_<entry>_<variant>_relmse_series` in the notes for the per-frame series and take medians (the table's own mean / max columns are outlier-driven).
