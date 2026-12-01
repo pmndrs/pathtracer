@@ -46,6 +46,7 @@ export function ptRestirUnsupported(options: Pick<PtMegakernelOptions, 'integrat
     if (m.features.aniso) return 'anisotropic materials are not supported with ReSTIR yet (the target would need the tangent frame of the first vertex)';
     if (m.features.fuzz) return 'fuzz materials are not supported with ReSTIR yet (the target would need the fuzz lobe state)';
     if (m.features.thinFilm) return 'thin-film materials are not supported with ReSTIR yet';
+    if (m.features.diffTrans) return 'diffuse-transmission materials (subsurface weight) are not supported with ReSTIR yet (the G-buffer pass does not carry the transmittance)';
     if (m.features.layered && (m.layered?.layering ?? 'albedo') === 'stochastic') return "stochastic layering is not supported with ReSTIR (its f is a random walk: the target must be deterministic); use layering: 'albedo'";
     if (o.lod !== 'off' && o.lodDepth === 0) return 'materialLodDepth 0 reduces the first vertex: not supported with ReSTIR';
   }

@@ -2,7 +2,7 @@
  * bsdf-check: correctness only (no timing). Runs `ptBsdfEval` and `ptBsdfSample` (WGSL, packages/pathtracer/src/bsdf)
  * on the GPU for a fixed seeded set of inputs and compares with the TS twin (f64, inputs rounded to f32 first).
  *
- * Three module configurations: VNDF standard + radiance transport, VNDF spherical cap + radiance, standard + importance.
+ * Four module configurations: VNDF standard + radiance transport, VNDF spherical cap + radiance, standard + importance, and the diffuse-transmission build (P2.29).
  * Cases mix diffuse, smooth/rough conductor (gold, isotropic and anisotropic alpha), smooth/rough dielectric (ior 1.5,
  * wo on both sides), black. Tolerance: |gpu - cpu| <= tol * max(|gpu|, |cpu|) + abs for f and pdf, direction 1e-3 abs.
  * A flag mismatch (u at a Fresnel decision boundary, grazing TIR) is counted, not compared, and must stay under 0.5 %.
@@ -12,7 +12,7 @@
 
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import type { AdapterSummary } from '../runner/contract.ts';
-import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFUSE, ptBsdfEval, ptBsdfSample, type PtBsdfOptions, type PtBsdfParams, type PtVec3 } from '../../packages/pathtracer/src/bsdf/bsdf.ts';
+import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFUSE, ptBsdfEval, ptBsdfSample, type PtBsdfOptions, type PtBsdfParams, type PtVec3 } from '../../packages/pathtracer/src/bsdf/bsdf.ts';
 import { ptBsdfWgsl } from '../../packages/pathtracer/src/bsdf/bsdf-wgsl.ts';
 
 const IN_STRIDE = 24;
@@ -82,24 +82,24 @@ function unit(rand: () => number, upperOnly: boolean): PtVec3 {
   return [f32(v[0] / l), f32(v[1] / l), f32(v[2] / l)];
 }
 
-function makeCases(n: number, seed: number): Case[] {
+function makeCases(n: number, seed: number, diffTrans = false): Case[] {
   const rand = rng(seed);
   const cases: Case[] = [];
   for (let i = 0; i < n; i++) {
-    const kind = [PT_BSDF_DIFFUSE, PT_BSDF_CONDUCTOR, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIELECTRIC, PT_BSDF_BLACK][Math.floor(rand() * 6)] as number;
+    const kind = (diffTrans ? [PT_BSDF_DIFFUSE, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFTRANS, PT_BSDF_DIELECTRIC, PT_BSDF_BLACK] : [PT_BSDF_DIFFUSE, PT_BSDF_CONDUCTOR, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIELECTRIC, PT_BSDF_BLACK])[Math.floor(rand() * 6)] as number;
     const a = ROUGH_ALPHA[Math.floor(rand() * ROUGH_ALPHA.length)] as number;
     const aniso = rand() < 0.2;
     const alpha: [number, number] = aniso ? [f32(a), f32(Math.max(0.05, a * (0.3 + rand())))] : [f32(a), f32(a)];
     const p: PtBsdfParams = {
       kind,
       reflectance: [f32(rand()), f32(rand()), f32(rand())],
-      eta: kind === PT_BSDF_CONDUCTOR ? GOLD_ETA.map(f32) as unknown as PtVec3 : [0, 0, 0],
+      eta: kind === PT_BSDF_CONDUCTOR ? GOLD_ETA.map(f32) as unknown as PtVec3 : kind === PT_BSDF_DIFFTRANS ? [f32(rand()), f32(rand()), f32(rand())] : [0, 0, 0],
       k: kind === PT_BSDF_CONDUCTOR ? GOLD_K.map(f32) as unknown as PtVec3 : [0, 0, 0],
       alpha,
       ior: f32(rand() < 0.5 ? 1.5 : 1.33),
     };
     // Dielectric: both sides; others: upper hemisphere (Lambert and the conductor also accept the lower one, test some).
-    const wo = unit(rand, kind !== PT_BSDF_DIELECTRIC && rand() < 0.9);
+    const wo = unit(rand, kind !== PT_BSDF_DIELECTRIC && kind !== PT_BSDF_DIFFTRANS && rand() < 0.9);
     // Half of the eval directions are far from the lobes (uniform), keep that; the sampled direction is checked in the sample path.
     const wi = unit(rand, false);
     cases.push({ p, wo, wi, u: [f32(rand()), f32(rand()), f32(rand())] });
@@ -172,7 +172,7 @@ function compare(cases: Case[], out: Float32Array, options: PtBsdfOptions, tol: 
     if (s.flags === 0) return;
     // The standard VNDF sampler (pbrt) picks its tangent t1 by `wh.z < 0.99999`: next to that threshold a 1 ulp-scale
     // difference in the GPU's normalize() flips the basis, which is a different (equally valid) u -> wi mapping.
-    if (options.vndf !== 'cap' && c.p.kind !== PT_BSDF_DIFFUSE) {
+    if (options.vndf !== 'cap' && c.p.kind !== PT_BSDF_DIFFUSE && c.p.kind !== PT_BSDF_DIFFTRANS) {
       const wx = c.p.alpha[0] * c.wo[0];
       const wy = c.p.alpha[1] * c.wo[1];
       const whz = Math.abs(c.wo[2]) / Math.hypot(wx, wy, c.wo[2]);
@@ -224,13 +224,15 @@ try {
     { name: 'standard-radiance', options: { vndf: 'standard', transport: 'radiance' } },
     { name: 'cap-radiance', options: { vndf: 'cap', transport: 'radiance' } },
     { name: 'standard-importance', options: { vndf: 'standard', transport: 'importance' } },
+    // P2.29: the diffuse-transmission lobe (kind 6) is compiled only with the option; its cases mix it with Lambert, a dielectric and black.
+    { name: 'difftrans', options: { vndf: 'standard', transport: 'radiance', diffTrans: true } },
   ];
   const metrics: Record<string, number> = {};
   const problems: string[] = [];
   let seed = 20261114;
 
   for (const config of configs) {
-    const cases = makeCases(count, seed++);
+    const cases = makeCases(count, seed++, config.options.diffTrans === true);
     const input = pack(cases);
     const inBuf = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(inBuf, 0, input);
