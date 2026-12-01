@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ASSETS_DIR, loadFileGeometry } from '../file-geometry.ts';
 import { allScenes, getScene } from '../index.ts';
-import { sponzaWhite, SPONZA_GLTF } from './sponza-white.ts';
+import { sponzaWhite, sponzaWhiteAo, SPONZA_GLTF } from './sponza-white.ts';
 
 describe('tier2 scenes', () => {
   it('are registered, uniquely named and well formed', () => {
@@ -15,6 +15,15 @@ describe('tier2 scenes', () => {
     expect(sponzaWhite.integrator).toEqual({ maxDepth: 8, rrStartDepth: 4 });
     expect(Object.values(sponzaWhite.materials)).toEqual([{ type: 'diffuse', reflectance: [0.5, 0.5, 0.5] }]);
     for (const m of sponzaWhite.meshes) expect(sponzaWhite.materials[m.material]).toBeDefined();
+  });
+  it('sponza-white-ao: white diffuse under a uniform sky only, two vertices, no RR', () => {
+    expect(getScene('sponza-white-ao')).toBe(sponzaWhiteAo);
+    expect(sponzaWhiteAo.camera).toEqual(sponzaWhite.camera);
+    expect(sponzaWhiteAo.lights).toEqual([]);
+    expect(sponzaWhiteAo.environment).toEqual({ type: 'uniform', radiance: [1, 1, 1] });
+    expect(sponzaWhiteAo.integrator).toEqual({ maxDepth: 2 });
+    expect(Object.values(sponzaWhiteAo.materials)).toEqual([{ type: 'diffuse', reflectance: [0.8, 0.8, 0.8] }]);
+    for (const m of sponzaWhiteAo.meshes) expect(sponzaWhiteAo.materials[m.material]).toBeDefined();
   });
   it('pins the same sha256 as bench/assets/MANIFEST.json', () => {
     const manifest = JSON.parse(readFileSync(join(ASSETS_DIR, 'MANIFEST.json'), 'utf8')) as { assets: { files: { path: string; sha256: string }[] }[] };
