@@ -14,7 +14,7 @@
  *       check=materials verifies evaluated shading normal, roughness, reflectance, and lobe.
  *       check=factor-room|factor-metal|checker tests bootstrap, rough-metal training, or saturated texture contrast with factorization=off|lambert|reflectance.
  *       check=depths checks inline gate/target/stop-depth semantics with an analytic frozen network.
- *       training=inline|replay  updateBlock=2  trainSelect=tile|pixel (inline)  tol=0.03 (mean)  tolMax=0.1
+ *       training=inline|replay  updateBlock=2  trainSelect=tile|pixel|subgroup (inline)  tol=0.03 (mean)  tolMax=0.1
  */
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, watchDevice } from '../runner/page-client.ts';
@@ -350,7 +350,7 @@ async function main() {
     training: args.training === 'replay' ? 'replay' : 'inline',
     ...materialArgs(args.factorization, args.materialInputs, args.directionInput),
     updateBlock: numberArg(args, 'updateBlock', 2),
-    trainSelect: args.trainSelect === 'pixel' ? 'pixel' : 'tile',
+    trainSelect: args.trainSelect === 'pixel' || args.trainSelect === 'subgroup' ? args.trainSelect : 'tile',
     outputInit: args.outputInit === 'he' ? 'he' : 'zero',
     warmupFrames: numberArg(args, 'warmupFrames', 0),
     lrWarmupFrames: numberArg(args, 'lrWarmupFrames', 0),
