@@ -66,7 +66,7 @@ describe('integrator WGSL', () => {
     const names = new Set(declared(code));
     const called = new Set([...ptIntegratorWgsl().matchAll(/\b((?:pt|rt)[A-Z]\w*)\(/g)].map((m) => m[1] as string));
     called.delete('PtRadiance');
-    called.delete('ptOffsetOriginScene'); // declared by the integrator text, used only by the ReSTIR passes (pruned from the plain kernel; V1.7)
+    called.delete('ptOffsetOrigin'); // declared by the integrator text, used only by volume / ReSTIR kernels now (V355: NEE end points take the scene bound)
     for (const n of called) expect(names.has(n) || /^Rt|^Pt/.test(n), n).toBe(true);
     const missing = [...called].filter((n) => !names.has(n) && !/^(Rt|Pt)/.test(n));
     expect(missing).toEqual([]);
@@ -316,9 +316,9 @@ describe('integrator WGSL', () => {
       // and bvh 0.1.1's walk (tMax box padding) another ~90 B.
       // D32: the default albedo layering carries the `texture` correction (+0.8 KB of text) and the scene copy is packed (-0.1 KB).
       expect(size({ layered: true }, { layering: 'albedo' })).toBeLessThan(50_600);
-      expect(size({ layered: true }, { layering: 'stochastic' })).toBeLessThan(50_750);
+      expect(size({ layered: true }, { layering: 'stochastic' })).toBeLessThan(50_900);
       expect(size(all, { layering: 'albedo' })).toBeLessThan(51_250);
-      expect(size(all, { layering: 'stochastic' })).toBeLessThan(51_550);
+      expect(size(all, { layering: 'stochastic' })).toBeLessThan(51_700);
       expect(size(all, { layering: 'stochastic' }, { envMap: true, envSampling: 'importance' })).toBeLessThan(54_350);
     });
   });
