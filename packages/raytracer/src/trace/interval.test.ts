@@ -14,7 +14,14 @@ import {
   cascadeStart,
   inInterval,
   intervalBounds,
+  INTERVAL_ORDERS,
+  intervalCellIndex,
+  intervalCellOfIndex,
   intervalRayCount,
+  isPow2Cells,
+  mortonChildIndex,
+  mortonDecode2,
+  mortonEncode2,
   intervalResultBytes,
   nextDownF32,
   nextUpF32,
@@ -200,6 +207,84 @@ describe('equal-area octahedral directions', () => {
       const len = Math.hypot(...(mean as [number, number, number]));
       const dotp = (mean[0]! * parent[0] + mean[1]! * parent[1] + mean[2]! * parent[2]) / len;
       expect(dotp).toBeGreaterThan(0.99);
+    }
+  });
+});
+
+describe('result order (P5.rc6)', () => {
+  it('morton encode / decode invert each other and match the textbook Z-order', () => {
+    expect([mortonEncode2(0, 0), mortonEncode2(1, 0), mortonEncode2(0, 1), mortonEncode2(1, 1), mortonEncode2(2, 0), mortonEncode2(0, 2)]).toEqual([0, 1, 2, 3, 4, 8]);
+    for (let x = 0; x < 64; x++) for (let y = 0; y < 64; y++) expect(mortonDecode2(mortonEncode2(x, y))).toEqual([x, y]);
+    expect(mortonDecode2(mortonEncode2(65535, 65535))).toEqual([65535, 65535]);
+  });
+
+  it('both orders are a permutation of the same cell set, for every power-of-two bundle', () => {
+    for (const n of [1, 2, 4, 8, 16, 32]) {
+      for (const order of INTERVAL_ORDERS) {
+        const seen = new Set<number>();
+        for (let y = 0; y < n; y++)
+          for (let x = 0; x < n; x++) {
+            const c = intervalCellIndex(order, x, y, n);
+            expect(c).toBeGreaterThanOrEqual(0);
+            expect(c).toBeLessThan(n * n);
+            seen.add(c);
+            expect(intervalCellOfIndex(order, c, n)).toEqual([x, y]);
+          }
+        expect(seen.size).toBe(n * n);
+      }
+    }
+  });
+
+  it('row order is the default layout, and morton refuses a bundle that is not a power of two', () => {
+    expect(intervalCellIndex('row', 3, 2, 8)).toBe(2 * 8 + 3);
+    expect(intervalCellIndex('row', 2, 1, 6)).toBe(8);
+    expect(() => intervalCellIndex('morton', 1, 1, 6)).toThrow(/power-of-two/);
+    expect(isPow2Cells(8) && isPow2Cells(1) && !isPow2Cells(6) && !isPow2Cells(0)).toBe(true);
+  });
+
+  it('the four children of a cell are one contiguous run of the next cascade in morton order (and not in row order)', () => {
+    const n = 8;
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) {
+        const parent = intervalCellIndex('morton', x, y, n);
+        const run: number[] = [];
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) run.push(intervalCellIndex('morton', 2 * x + dx, 2 * y + dy, 2 * n));
+        expect(run.slice().sort((a, b) => a - b)).toEqual([4 * parent, 4 * parent + 1, 4 * parent + 2, 4 * parent + 3]);
+        expect(run).toEqual([0, 1, 2, 3].map((k) => 4 * parent + k));
+        expect(mortonChildIndex(parent, 1, 0)).toBe(4 * parent + 1);
+        expect(mortonChildIndex(parent, 0, 1)).toBe(4 * parent + 2);
+      }
+    const rowRun = [0, 1].flatMap((dy) => [0, 1].map((dx) => intervalCellIndex('row', 2 * 3 + dx, 2 * 2 + dy, 16)));
+    expect(rowRun[2]! - rowRun[0]!).toBe(16);
+  });
+
+  it('a workgroup of 64 consecutive results covers an 8 x 8 block of directions in morton order', () => {
+    for (let block = 0; block < 4; block++) {
+      const xs = new Set<number>();
+      const ys = new Set<number>();
+      for (let k = 0; k < 64; k++) {
+        const [x, y] = intervalCellOfIndex('morton', block * 64 + k, 16);
+        xs.add(x);
+        ys.add(y);
+      }
+      expect(xs.size).toBe(8);
+      expect(ys.size).toBe(8);
+    }
+  });
+
+  it('order morton only changes the probes kernel; the default text has no morton code', () => {
+    const row = rtIntervalKernelWgsl(noFeatures, { source: 'probes', output: 'hit', workgroupSize: 64 });
+    expect(row).not.toContain('Morton');
+    expect(row).toBe(rtIntervalKernelWgsl(noFeatures, { source: 'probes', output: 'hit', workgroupSize: 64, order: 'row' }));
+    const z = rtIntervalKernelWgsl(noFeatures, { source: 'probes', output: 'hit', workgroupSize: 64, order: 'morton' });
+    expect(z).toContain('fn rtIvMortonDecode(');
+    expect(z.length).toBeGreaterThan(row.length);
+    expect(() => resolveIntervalOptions({ source: 'rays', output: 'hit', order: 'morton' })).toThrow(/probes/);
+    for (const output of ['hit', 'distance', 'visible'] as const) {
+      const code = rtIntervalKernelWgsl(allFeatures, { source: 'probes', output, workgroupSize: 64, order: 'morton', indirect: true });
+      expect(balanced(code)).toBe(true);
+      expect(code.length).toBeLessThan(KERNEL_BYTE_LIMIT);
+      for (const name of declaredIdentifiers(rtIntervalEntryWgsl(resolveIntervalOptions({ source: 'probes', output, order: 'morton' })))) expect(RESERVED.has(name), name).toBe(false);
     }
   });
 });

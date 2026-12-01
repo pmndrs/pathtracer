@@ -142,6 +142,68 @@ export function bundleDirection(x: number, y: number, n: number, jitter: readonl
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Result order of a probe bundle (P5.rc6)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Order of one probe's `directions x directions` results: `row` (default) = `y * N + x`; `morton` = the Z-order index of `(x, y)`
+ * (bit 2k of the index is bit k of x, bit 2k + 1 is bit k of y; N a power of two). In Morton order the four children `(2x + dx, 2y + dy)`
+ * of cell `m` in the next cascade (2N per axis) sit at `4 m + (dx | dy << 1)`: a merge reads them as one contiguous vec4 run, and a
+ * workgroup of 64 covers an 8 x 8 block of directions instead of eight rows of N.
+ */
+export type IntervalOrder = 'row' | 'morton';
+export const INTERVAL_ORDERS: readonly IntervalOrder[] = ['row', 'morton'];
+
+export function isPow2Cells(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && (n & (n - 1)) === 0;
+}
+
+/** Z-order index of the cell `(x, y)`, each below 2^16. */
+export function mortonEncode2(x: number, y: number): number {
+  const spread = (v: number): number => {
+    let w = v & 0xffff;
+    w = (w | (w << 8)) & 0x00ff00ff;
+    w = (w | (w << 4)) & 0x0f0f0f0f;
+    w = (w | (w << 2)) & 0x33333333;
+    w = (w | (w << 1)) & 0x55555555;
+    return w;
+  };
+  return (spread(x) | (spread(y) << 1)) >>> 0;
+}
+
+/** Inverse of `mortonEncode2`. Twin of WGSL `rtIvMortonDecode`. */
+export function mortonDecode2(m: number): [number, number] {
+  const compact = (v: number): number => {
+    let w = v & 0x55555555;
+    w = (w ^ (w >>> 1)) & 0x33333333;
+    w = (w ^ (w >>> 2)) & 0x0f0f0f0f;
+    w = (w ^ (w >>> 4)) & 0x00ff00ff;
+    w = (w ^ (w >>> 8)) & 0x0000ffff;
+    return w;
+  };
+  return [compact(m), compact(m >>> 1)];
+}
+
+/** Index inside a probe's results of the cell `(x, y)` of an `n` x `n` bundle. `morton` needs a power of two `n`. */
+export function intervalCellIndex(order: IntervalOrder, x: number, y: number, n: number): number {
+  if (order === 'row') return y * n + x;
+  if (!isPow2Cells(n)) throw new RangeError(`morton order needs a power-of-two directions count, got ${n}`);
+  return mortonEncode2(x, y);
+}
+
+/** The cell `(x, y)` stored at index `c` of a probe's results (inverse of `intervalCellIndex`). */
+export function intervalCellOfIndex(order: IntervalOrder, c: number, n: number): [number, number] {
+  if (order === 'row') return [c % n, Math.floor(c / n)];
+  if (!isPow2Cells(n)) throw new RangeError(`morton order needs a power-of-two directions count, got ${n}`);
+  return mortonDecode2(c);
+}
+
+/** Result index of the four children of the parent cell `c` (parent order and child order the same), `4 c + k`, k = dx | dy << 1 (morton); row order has no contiguous run. */
+export function mortonChildIndex(parent: number, dx: number, dy: number): number {
+  return 4 * parent + (dx | (dy << 1));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // WGSL
 // ---------------------------------------------------------------------------------------------------------------
 
