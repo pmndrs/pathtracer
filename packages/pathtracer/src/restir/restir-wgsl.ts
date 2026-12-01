@@ -124,6 +124,8 @@ export const PT_RESTIR_REGIONS = 4;
  * texture keep the numbers the megakernel gives them: `PT_VBUFFER_BINDING` 9, `PT_BLUENOISE_BINDING` 12).
  */
 export const PT_RESTIR_BINDING = { params: 0, gbuf: 1, reservoirs: 2, hit: 3 } as const;
+/** Group 2 binding of the passes' walk trip log (`integrator.walkTripBudget`, P1.13a; 4 is the GI reservoirs'). */
+export const PT_RESTIR_TRIP_BINDING = 5;
 /** Binding of the final reservoir region in the megakernel's io group (`integrator.restir`). */
 export const PT_RESTIR_SHADE_BINDING = 11;
 /** Binding of the shared primary hit buffer in the megakernel's io group (`restir.sharedHit`). */
