@@ -775,8 +775,14 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
   const hooks = o.hooks;
   // The optional radiance callback (`ptOnRadiance`): call sites only when the hook text defines it (every other kernel keeps its exact text).
   const onRadiance = ptHookWantsRadiance(o.hooks);
-  const addRadiance = (value: string, index: string, indent: string): string =>
-    onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(path, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
+  // P2.16: with a non-finite policy or a clamp every contribution goes through `ptTame(value, vertex depth, path)` (the megakernel's sites; the shadow queue tames before the visibility test, equal to its
+  // after-test clamp whenever visibility is 0 / 1, i.e. every shadow mode but the weighted ones)
+  const policy = o.nonFinite === 'zero' || o.sampleClamp !== 'none';
+  const tame = (value: string, d: string): string => (policy ? `ptTame(${value}, ${d}, path)` : value);
+  const addRadiance = (value0: string, index: string, indent: string, d = 'depth'): string => {
+    const value = tame(value0, d);
+    return onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(path, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
+  };
   const counters = o.counters;
   const aovs = o.aovs;
   const black = fuzz ? '(bp.kind == PT_BSDF_BLACK && !ptFuzzActive(1.0))' : 'bp.kind == PT_BSDF_BLACK';
@@ -787,12 +793,14 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
   // P4.5a: with `frameEmission` (not 'none') the primary-visible emission / sky (and, 'mirror', what perfect-mirror chains reach) goes to plane 6 instead of the demodulated planes
   const emitMode = frameOut && o.frameEmission !== 'none';
   const pureCond = o.frameEmission === 'mirror' ? '!st.impure' : 'depth == 0u';
-  const addPure = (value: string, index: string, indent: string): string =>
-    !emitMode
-      ? addRadiance(value, index, indent)
+  const addPure = (value0: string, index: string, indent: string): string => {
+    const value = tame(value0, 'depth');
+    return !emitMode
+      ? addRadiance(value0, index, indent)
       : onRadiance
         ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    if (${pureCond}) {\n${indent}        fEmit += ptAdded;\n${indent}    } else {\n${indent}        radiance += ptAdded;\n${indent}    }\n${indent}    ptOnRadiance(path, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n`
         : `${indent}if (${pureCond}) {\n${indent}    fEmit += ${value};\n${indent}} else {\n${indent}    radiance += ${value};\n${indent}}\n`;
+  };
   const bn = o.sampler === 'bluenoise';
   const restir = o.restir;
   const gi = o.restirGi;
@@ -812,7 +820,7 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
   const shadowQueue = (ind: string): string =>
     `${ind}ptwfShadowRay[path] = vec4u(bitcast<vec3u>(ld.ray.origin), bitcast<u32>(ld.ray.tMin));
 ${ind}ptwfShadowRay[n + path] = vec4u(bitcast<vec3u>(ld.ray.direction), bitcast<u32>(ld.ray.tMax));
-${ind}ptwfShadowRay[2u * n + path] = vec4u(bitcast<vec3u>(${spec ? 'ptSpecToRgb(beta * ld.contrib)' : 'beta * ld.contrib'}), 0u);
+${ind}ptwfShadowRay[2u * n + path] = vec4u(bitcast<vec3u>(${spec ? `ptSpecToRgb(${tame('beta * ld.contrib', 'vertex')})` : tame('beta * ld.contrib', 'vertex')}), 0u);
 ${vol ? `${ind}ptwfShadowRay[3u * n + path] = vec4u(ld.med, ${volRatio ? 'ptVolFork()' : '0u'}, ${o.volumes?.shadowTracking === 'telescoping' ? 'sampleIndex' : '0u'}, ${vo ? 'select(0u, 1u, vertex == 0u)' : '0u'});
 ` : ''}${onRadiance ? `${ind}ptwfShadowRay[3u * n + path] = vec4u(vertex, ptHookFlags, sampleIndex, path);
 ` : ''}${wf.subgroup ? `${ind}ptwfWantShadow = true;
@@ -1276,14 +1284,14 @@ ${shadowQueue('            ')}        }
     }
 ${gi ? `    if (vertex == 0u && !ptBsdfIsDelta(bp)) {
         // ReSTIR GI: the final reservoir stands for everything after this vertex (the megakernel's 2-bounce estimate); the DI term queued above is the direct light.
-        radiance += beta * ptRestirGiLi(surf.position, frame, wo, bp, ${pixelOf});
+        radiance += ${tame('beta * ptRestirGiLi(surf.position, frame, wo, bp, ' + pixelOf + ')', '1u')};
 ${frameOut ? `        ptFrameBounce(path, n, ptGiDist);
 ` : ''}        ${addOut};
 ${end(7)}        return;
     }
 ` : ''}${hooks ? `    let hv = ${ptHookVertexExpr({ x: 'path % dims.x', y: 'path / dims.x', pixel: 'path', sampleIndex: 'sampleIndex' }, hooks)};
     if (ptOnVertex(hv) == PT_HOOK_TERMINATE) {
-${addRadiance('beta * ptTerminate(hv)', 'vertex + 1u', '        ')}        ${addOut};
+${addRadiance('beta * ptTerminate(hv)', 'vertex + 1u', '        ', 'vertex')}        ${addOut};
 ${counters ? `        ptCountEnd(path, depth, 4u);
 ` : ''}        return;
     }

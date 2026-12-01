@@ -667,7 +667,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
       plane('counter_rays', rays, 1, counters.width, counters.height);
       plane('counter_shadow_rays', word(PT_COUNTER.shadowRays), 1, counters.width, counters.height);
       const { summary } = counters;
-      this.outputStats = { ...this.outputStats, counter_depth_mean: summary.depth, counter_extension_rays_mean: summary.extensionRays, counter_shadow_rays_mean: summary.shadowRays, ...Object.fromEntries(Object.entries(summary.reasons).map(([k, v]) => [`counter_term_${k}`, v])) };
+      this.outputStats = { ...this.outputStats, counter_depth_mean: summary.depth, counter_extension_rays_mean: summary.extensionRays, counter_shadow_rays_mean: summary.shadowRays, counter_nonfinite_per_path: summary.nonFinite, counter_clamped_per_path: summary.clamped, ...Object.fromEntries(Object.entries(summary.reasons).map(([k, v]) => [`counter_term_${k}`, v])) };
     }
     if (this.settings.denoise === 'oidn' && this.lastAovs && this.scene && this.gpuContext) {
       const { denoiseWithOidn } = await import('../shared/oidn.ts');
