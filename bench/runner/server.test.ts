@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseUploadQuery, safeName } from './server.ts';
+import { parseBlobQuery, parseUploadQuery, safeName } from './server.ts';
 
 describe('upload query', () => {
   it('accepts a good query and defaults to 4 channels', () => {
@@ -20,5 +20,17 @@ describe('upload query', () => {
     expect(safeName('.hidden')).toBeNull();
     expect(safeName('a/b')).toBeNull();
     expect(safeName(null)).toBeNull();
+  });
+});
+
+describe('blob query', () => {
+  it('accepts a plain stem with an allowed extension', () => {
+    expect(parseBlobQuery(new URLSearchParams('name=classroom-net&ext=ptnn'))).toEqual({ name: 'classroom-net', ext: 'ptnn' });
+  });
+
+  it('rejects path tricks and other extensions', () => {
+    expect(typeof parseBlobQuery(new URLSearchParams('name=../x&ext=ptnn'))).toBe('string');
+    expect(typeof parseBlobQuery(new URLSearchParams('name=a&ext=js'))).toBe('string');
+    expect(typeof parseBlobQuery(new URLSearchParams('name=a'))).toBe('string');
   });
 });

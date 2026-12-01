@@ -25,6 +25,11 @@
  *       denoiser=svgf|recurrent|oidn|oidn-fast|oidn-std|none  oidnAux=albedo+normal|albedo  stillSamples=8  hold=1  oidnStill=balanced|high
  *       model=hash (M7 / N7c: the hash grid in the network's place, `hg*` args as in nrc-study; the "nrc" arm is then the grid)
  *  5. coldstart (N11.6): per warm-up W in `warmups` (0,10,30,100,300): fresh network, W training frames at the view, a cut, then frames `coldFrames` (1,4).
+ *     `loadArms=fresh,loaded,loaded+opt` (N11.9 follow-up, V475-V477) adds a saved-network arm: the network the warm-up trained is read back (weights, and the
+ *     Adam state for `loaded+opt`) or taken from `netFile=<url>` (a `.ptnn` saved by `saveNet=<name>`; it must be this scene's and network's), then per arm:
+ *     reset to a fresh network (`fresh`), or load it (`loaded` starts a new optimiser, `loaded+opt` continues the saved one), a cut, and `loadFrames` (1,2,4,8,16,32)
+ *     frames of training and measuring (scenarios `cold-<arm>`; `loaded+opt` is `cold-loaded-opt`). `warmups=` (empty) skips the fresh-network W loop.
+ *     Run it per denoiser (`denoiser=svgf|oidn`); the arms share the session and the reference.
  *  6. gate (N11.7, the warm-up gate): per arm in `gates` (`G` or `G:s`; default 0,150): a fresh network gated for G training frames (s steps per frame
  *     during the gate, default `steps`), then a start-up timeline of `gateFrames` (300) frames: the camera looks around near the reference view
  *     (a slow pan, so the moving-camera denoiser path runs and the network trains on nearby views); at each frame in `gateCheckpoints` a cut to the
@@ -41,12 +46,14 @@ import { flipLdr } from '../metrics/flip.ts';
 import { readPFM } from '../metrics/pfm.ts';
 import type { Image } from '../src/adapter.ts';
 import type { AdapterSummary } from '../runner/contract.ts';
-import { getArgs, numberArg, reportError, reportResult, uploadImage, watchDevice } from '../runner/page-client.ts';
+import { getArgs, numberArg, reportError, reportResult, uploadBlob, uploadImage, watchDevice } from '../runner/page-client.ts';
 import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { sponzaWhite } from '../scenes/tier2/sponza-white.ts';
 import { NrcPipelineSession, type ArmName } from '../nrc/pipeline-session.ts';
 import { materialArgs } from '../nrc/cache.ts';
+import { decodeNetworkFile, encodeNetworkFile, networkKey, sceneHash, usableNetwork, type SavedNetwork } from '../nrc/network-store.ts';
+import { usableOptimizer } from '../nrc/optimizer-state.ts';
 import { terminationArgs } from '../nrc/termination.ts';
 import { hashGridArgs } from '../nrc/hash-grid.ts';
 import { networkArg } from './mlp-common.ts';
@@ -200,6 +207,26 @@ try {
     await device.queue.onSubmittedWorkDone();
   }
 
+  // The saved network (N11.9 follow-up): what the warm-up trained, read back before any scenario resets it, or a file from an earlier run.
+  const loadArms = (args.loadArms ?? '').split(',').filter(Boolean);
+  let savedNetwork: SavedNetwork | undefined;
+  if (loadArms.some((a) => a !== 'fresh') || args.saveNet) {
+    if (!session.cache.canExportNetwork) throw new Error('loadArms / saveNet need an MLP cache without spatial features');
+    const key = networkKey({ sceneHash: await sceneHash(scene), network: JSON.stringify([networkArg(args.network), materialArgs(args.factorization, args.materialInputs, args.directionInput)]), maxDepth: NrcPipelineSession.limits(session.options).maxDepth, fingerprint: session.adapter.debug.copy.fingerprint, target: session.cache.networkIdentity() });
+    if (args.netFile) {
+      const response = await fetch(args.netFile);
+      if (!response.ok) throw new Error(`netFile ${args.netFile}: HTTP ${response.status}`);
+      const file = decodeNetworkFile(new Uint8Array(await response.arrayBuffer()));
+      if (!usableNetwork(file, key, file.lighting, session.cache.weightCount)) throw new Error(`netFile ${args.netFile} is not this scene's / network's (key ${(file as SavedNetwork).key} vs ${key}) or is empty`);
+      savedNetwork = file;
+      notes.savedNetwork = `file ${args.netFile}, ${savedNetwork.trained.steps} steps${savedNetwork.optimizer ? ', with the optimiser' : ''}`;
+    } else {
+      savedNetwork = { key, lighting: 'study', savedAt: Date.now(), ...(await session.cache.exportNetwork({ optimizer: true })) };
+      notes.savedNetwork = `read back after the ${warm}-frame warm-up (${savedNetwork.trained.steps} steps)`;
+    }
+    if (args.saveNet) notes.savedNetworkFile = await uploadBlob(args.saveNet, 'ptnn', encodeNetworkFile(savedNetwork));
+  }
+
   // 2. Equal time.
   const t = await session.timeStages(20);
   for (const [k, v] of Object.entries(t)) metrics[`time_${k}${k === 'equalSpp' ? '' : '_ms'}`] = v;
@@ -316,7 +343,7 @@ try {
   // 5. Cold start (N11.6): a fresh network trained W frames at the view, then a cut and single frames (the cache keeps training). Plain does not
   // depend on W; it is measured each time as the noise control. The global `warm` and the timing pass are irrelevant here (fresh network).
   if (scenarios.includes('coldstart')) {
-    const warmups = (args.warmups ?? '0,10,30,100,300').split(',').map(Number);
+    const warmups = (args.warmups ?? '0,10,30,100,300').split(',').filter((w) => w !== '').map(Number);
     const coldFrames = (args.coldFrames ?? '1,4').split(',').map(Number);
     for (const W of warmups) {
       session.cache.resetNetwork();
@@ -329,6 +356,28 @@ try {
       for (let f = 1; f <= Math.max(...coldFrames); f++) {
         await session.frame(refCam, { train: true });
         if (coldFrames.includes(f)) await measure(`cold-w${W}`, f, false);
+        else await device.queue.onSubmittedWorkDone();
+      }
+    }
+  }
+
+  // 5b. Saved-network arms (N11.9 follow-up): the same cut-and-measure curve for a fresh network, a loaded one with a new optimiser and a loaded one that
+  // continues the saved Adam state. Both loaded arms start from the same weights, so a difference between them is the optimiser's.
+  if (scenarios.includes('coldstart') && loadArms.length) {
+    const loadFrames = (args.loadFrames ?? '1,2,4,8,16,32').split(',').map(Number);
+    for (const arm of loadArms) {
+      if (arm !== 'fresh' && arm !== 'loaded' && arm !== 'loaded+opt') throw new Error(`loadArms: ${arm} is not fresh, loaded or loaded+opt`);
+      session.cache.resetNetwork();
+      if (arm !== 'fresh') {
+        const saved = savedNetwork!;
+        if (arm === 'loaded+opt' && !usableOptimizer(saved.optimizer, session.cache.weightCount)) throw new Error('loadArms=loaded+opt: the saved network has no optimiser state');
+        session.cache.loadWeights(saved.weights, saved.trained, arm === 'loaded+opt' ? saved.optimizer : undefined);
+      }
+      session.cutNext();
+      const name = `cold-${arm.replace('+', '-')}`;
+      for (let f = 1; f <= Math.max(...loadFrames); f++) {
+        await session.frame(refCam, { train: true });
+        if (loadFrames.includes(f)) await measure(name, f, f === 1);
         else await device.queue.onSubmittedWorkDone();
       }
     }

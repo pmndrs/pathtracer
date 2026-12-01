@@ -23,6 +23,7 @@
  * → `stepsPerFrame` training steps → render pass → inference → resolve.
  */
 
+import { readOptimizerState, usableOptimizer, writeOptimizerState, type OptimizerState } from './optimizer-state.ts';
 import { MlpEngine, nrcEncodingWgsl, initWeights, layerOffset, MLP_SHAPES, DEFAULT_TRAIN, type MlpNetwork, type Precision, type MlpEngineOptions } from '@pathtracer/mlp';
 import { PtMegakernel, type PtHooksOptions, type PtLookAtCamera, type PtMegakernelOptions } from '@pmndrs/pathtracer';
 import type { Caps } from '@pmndrs/raytracer';
@@ -990,10 +991,16 @@ export class NrcCache {
     this.trainedSteps = 0;
   }
 
-  /** Loads master weights for this network shape and starts a new optimizer and warm-up schedule. */
-  loadWeights(weights: Float32Array, trained: { frames: number; steps: number } = { frames: 0, steps: 0 }): void {
+  /**
+   * Loads weights for this network shape and starts a new optimizer and warm-up schedule. With `optimizer` (N11.9, V475) the weights are the
+   * inference copy and the Adam state continues where it was saved: the next step equals the saved engine's.
+   */
+  loadWeights(weights: Float32Array, trained: { frames: number; steps: number } = { frames: 0, steps: 0 }, optimizer?: OptimizerState): void {
     if (!this.mlp) throw new Error('NrcCache: loadWeights requires an MLP cache');
-    this.mlp.uploadWeights(weights);
+    if (optimizer) {
+      if (!usableOptimizer(optimizer, this.mlp.weightCount)) throw new Error('NrcCache: loadWeights got an optimiser state that does not fit this network');
+      writeOptimizerState(this.mlp, weights, optimizer, this.inferenceUsesEma);
+    } else this.mlp.uploadWeights(weights);
     this.spatial?.reset(this.settings.seed + this.frame);
     // A network that arrives trained (N11.9) keeps its counts, so the warm-up gate and the learning-rate ramp do not start over.
     this.trainedFrames = trained.frames;
@@ -1010,14 +1017,31 @@ export class NrcCache {
     return !!this.mlp && !this.spatial;
   }
 
+  /** Inference reads the EMA copy (the engine's `useEma`). */
+  private get inferenceUsesEma(): boolean {
+    return this.settings.ema !== 'off' || this.settings.useEma;
+  }
+
+  /**
+   * The settings that change what a trained network means, as a string for the saved-network key (V476): the training target (depths,
+   * termination, factorisation, material and direction inputs) and the encoding. Not the schedule (steps, batch, learning rate, seed) or the
+   * backend (precision, kernels): those change how fast it learns, not what.
+   */
+  networkIdentity(): string {
+    const s = this.settings;
+    return JSON.stringify([s.model, s.network, s.materialInputs, s.directionInput, s.positionBands, s.factorization, s.queryDepth, s.trainDepth, s.fullSuffixEvery, s.termination, s.spreadThreshold]);
+  }
+
   /**
    * The network as it is now, for `loadWeights(weights, trained)` later (N11.9). The weights are the ones inference uses (the EMA copy when
-   * it is on): a loaded network starts with zero Adam moments and its EMA equal to these. A readback: never inside a timed region.
+   * it is on); a loaded network then starts with zero Adam moments and its EMA equal to these, unless `optimizer: true` also reads the Adam
+   * state (master weights, moments, step: 2x the size) and `loadWeights` is given it back. A readback: never inside a timed region.
    */
-  async exportNetwork(): Promise<{ weights: Float32Array; trained: { frames: number; steps: number } }> {
+  async exportNetwork(options: { optimizer?: boolean } = {}): Promise<{ weights: Float32Array; trained: { frames: number; steps: number }; optimizer?: OptimizerState }> {
     if (!this.mlp || this.spatial) throw new Error('NrcCache: exportNetwork requires an MLP cache without spatial features');
     const trained = this.trained;
-    return { weights: await this.mlp.readWeights(this.settings.ema !== 'off' || this.settings.useEma ? 'ema' : 'master'), trained };
+    const weights = await this.mlp.readWeights(this.inferenceUsesEma ? 'ema' : 'master');
+    return options.optimizer ? { weights, trained, optimizer: await readOptimizerState(this.mlp) } : { weights, trained };
   }
 
   /** He-initialised weights; with outputInit 'zero' the output layer starts at 0, so a fresh cache predicts no light. */
