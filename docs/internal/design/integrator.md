@@ -281,6 +281,8 @@ refilled slot mixes depths in one queue: the class would have to travel in the q
    quad-light, env-sphere identical; sponza-white 9.33e-3 / 8.12e-3 / 8.12e-3; `lights-mix` (sun+sky key) 1.67e-5 / 2.10e-5 /
    1.29e-5; `lights-mix-lamps` 1.30e-4 / 8.69e-5 / 8.69e-5. `cap:0.5` measured best overall but is our own heuristic; the
    maintainer chose the common rule. Revisit with a light BVH (spatial importance for the area share) or ReSTIR DI (P4).
+   **Light tree built (P2.35, `lightSelection: 'tree'` + `integrator.lightTree`, DIVERGES V510-V514):** pbrt-v4's `BVHLightSampler` for the area share (power x cos-bound / max(d², r²) per node, PMF by re-walking
+   the bit trail); opt-in, equal-time A/B queued in QUIET-PASS, so `pbrt` stays the default.
 4. **Triangle lights: uniform area or spherical triangle.** Keep uniform (matches Mitsuba). Spherical is less noisy close
    to big lights, more ALU. Can be a module constant. Settle: close-up large quad light, relMSE at equal spp.
 5. **RR outside reference mode.** Suggest `rrStartDepth` 4 (Cornell 3.6× faster at 1.6× relMSE). Setting exists.

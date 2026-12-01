@@ -43,6 +43,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
     ...(scene.copy.lightGrid ? { lightGrid: true } : {}),
     ...(alphaMask ? { alphaMask } : {}),
     ...(alphaBlend ? { alphaBlend } : {}),
+    ...(scene.copy.lightTree ? { lightTree: true } : {}),
     ...extra,
     materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
   };

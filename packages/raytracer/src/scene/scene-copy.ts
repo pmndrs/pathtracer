@@ -65,6 +65,7 @@ import { TEXTURED_EMITTER_DEFAULT_GRID, type TexturedEmitters } from './textured
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialExt, packMaterialTable, unpackMaterial, unpackMaterialExt, usesExtTextures, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { buildSceneTextures, textureRecordVec4s, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureSlot, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 import { LIGHT_GRID_HEADER_VEC4S, buildLightGrid, packLightGridHeader, type LightGrid, type LightGridOptions } from './light-grid.ts';
+import { buildLightTree, lightTreeVec4s, packLightTree, type LightTree } from './light-tree.ts';
 
 export interface SceneCopyMesh extends SurfaceMeshInput {
   /** bvh's per-triangle materials (by original triangle number; 0xffff = none, then the instance's applies). */
@@ -93,7 +94,7 @@ export interface SceneCopyOptions {
    * to the map's data. The kernel must be compiled with the same `envSampler` (`rtLightSampleWgsl`). Changes noise and speed, never the pdf.
    */
   envSampler?: EnvSampler;
-  /** Which weights the light alias table is built from (P1.4f): `pbrt` (default, D22), `power`, `kind`, `{ capped: share }`. Changes noise only. */
+  /** Which weights the light alias table is built from (P1.4f): `pbrt` (default, D22), `power`, `kind`, `{ capped: share }`; `tree` (P2.35) adds a light tree for the area lights (needs `integrator.lightTree` in the kernel). Changes noise only. */
   lightSelection?: LightSelection;
   /** Settings of `lightSelection: 'grid'` (R5, light-grid.ts): cells, candidates per cell, `pGlobal`, and the global table's weights (default `pbrt`). Ignored for the other selections. */
   lightGrid?: LightGridOptions;
@@ -168,6 +169,8 @@ export interface SceneCopy {
   alias: AliasTable;
   /** The light grid of `lightSelection: 'grid'` (R5), else null. Its header sits in the table after the light records; `alias` is its global fallback table. */
   lightGrid: LightGrid | null;
+  /** The light tree of `lightSelection: 'tree'` (P2.35), null otherwise. Its section sits after the light records (constants.ts `LIGHT_TREE`); never present together with a grid (one `lightSelection`). */
+  lightTree: LightTree | null;
   totalPower: number;
   bounds: SceneBounds;
   /** vec4u offsets of the sections inside `table`. */
@@ -406,6 +409,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const useGrid = options.lightSelection === 'grid';
   const alias = buildAliasTable(lightSelectionWeights(lights, useGrid ? (options.lightGrid?.global ?? DEFAULT_LIGHT_SELECTION) : (options.lightSelection ?? DEFAULT_LIGHT_SELECTION)));
   const lightGrid = useGrid ? buildLightGrid(lights, alias.pmf, bounds, options.lightGrid) : null;
+  const lightTree = options.lightSelection === 'tree' ? buildLightTree(lights) : null;
   // The real total power, whatever the selection weights are (the alias table's own total is 1 for a non-power selection).
   const totalPower = lights.reduce((sum, l) => sum + l.power, 0);
 
@@ -414,8 +418,10 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const meshBase = (surface.table[1] as number) - SURFACE_TABLE.HEADER_VEC4S + SCENE_HEADER_VEC4S;
   const materialBase = SCENE_HEADER_VEC4S + surfaceBodyVec4s;
   const lightBase = materialBase + (materials.length + 1) * MATERIAL_RECORD_VEC4S;
-  const gridHeaderBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
-  const textureBase = gridHeaderBase + (lightGrid ? LIGHT_GRID_HEADER_VEC4S : 0);
+  const selBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
+  const gridHeaderBase = selBase;
+  const treeBase = selBase;
+  const textureBase = selBase + (lightGrid ? LIGHT_GRID_HEADER_VEC4S : 0) + (lightTree ? lightTreeVec4s(lightTree) : 0);
   const textureStride = textureRecordVec4s(textures?.transforms);
   const extBase = textureBase + (textures ? textures.slots.length * textureStride : 0);
   const totalVec4s = extBase + (extUsed ? (materials.length + 1) * EXT_TEXTURE_VEC4S : 0);
@@ -479,6 +485,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   if (lightGrid) table.set(packLightGridHeader(lightGrid, lightGridBase), gridHeaderBase * 4);
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
 
+  if (lightTree) packLightTree(lightTree, table, treeBase);
   textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * textureStride) * 4, !!textures.transforms));
   if (extUsed) for (let i = 0; i <= materials.length; i++) packMaterialExt(i < materials.length ? (materials[i] as RtMaterial) : fallback, table, (extBase + i * EXT_TEXTURE_VEC4S) * 4);
 
@@ -497,7 +504,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   h(SCENE_HEADER.triangleLightCount, triangleLightCount);
   h(SCENE_HEADER.sunLight, sunLight);
   h(SCENE_HEADER.envLight, environmentLight);
-  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (punctual ? SCENE_FLAG.punctual : 0) | (extUsed ? SCENE_FLAG.extTextures : 0));
+  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (punctual ? SCENE_FLAG.punctual : 0) | (extUsed ? SCENE_FLAG.extTextures : 0) | (lightTree ? SCENE_FLAG.lightTree : 0));
   h(SCENE_HEADER.totalPower, f32Bits(totalPower));
   h(SCENE_HEADER.sceneRadius, f32Bits(bounds.radius));
   if (textures) {
@@ -530,6 +537,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     punctual,
     alias,
     lightGrid,
+    lightTree,
     totalPower,
     bounds,
     sections: { meshes: meshBase, materials: materialBase, lights: lightBase, vec4s: totalVec4s },

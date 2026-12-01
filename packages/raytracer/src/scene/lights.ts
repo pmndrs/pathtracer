@@ -211,16 +211,19 @@ export const DEFAULT_LIGHT_SELECTION: LightSelection = 'pbrt';
  *    (their weights are scaled down when their power share exceeds `c`; never scaled up). With no area power they take everything.
  *  - `grid` (R5, light-grid.ts): a world-space grid of per-cell candidate tables mixed with a global table (`SceneCopyOptions.lightGrid`
  *    gives its settings and the global's weights, default `pbrt`); `lightSelectionWeights` returns the GLOBAL table's weights for it.
+ *  - `tree` (P2.35): the `pbrt` rule with pbrt's light BVH for the area share: a tree over the emissive triangles is walked per shading point
+ *    (light-tree.ts). The alias table still holds the `pbrt` weights (infinite lights and fallbacks read them); the tree needs a kernel built with
+ *    `integrator.lightTree` and refuses ReSTIR and volumes. Exclusive with `grid` (one section after the light records).
  * A light with no power gets weight 0 under every strategy.
  */
-export type LightSelection = 'pbrt' | 'power' | 'kind' | 'grid' | { capped: number };
+export type LightSelection = 'pbrt' | 'power' | 'kind' | 'grid' | 'tree' | { capped: number };
 
-/** Parses the bench/page spelling: `pbrt`, `power`, `kind`, `cap:0.25`. */
+/** Parses the bench/page spelling: `pbrt`, `power`, `kind`, `grid`, `tree`, `cap:0.25`. */
 export function parseLightSelection(text: string): LightSelection {
-  if (text === 'pbrt' || text === 'power' || text === 'kind' || text === 'grid') return text;
+  if (text === 'pbrt' || text === 'power' || text === 'kind' || text === 'grid' || text === 'tree') return text;
   const m = /^cap:(\d*\.?\d+)$/.exec(text);
   if (m) return { capped: Number(m[1]) };
-  throw new RangeError(`light selection '${text}': expected pbrt, power, kind, grid or cap:<share>`);
+  throw new RangeError(`light selection '${text}': expected pbrt, power, kind, grid, tree or cap:<share>`);
 }
 
 export function lightSelectionName(selection: LightSelection): string {
@@ -237,7 +240,7 @@ export function lightSelectionWeights(lights: readonly RtLight[], selectionIn: L
   const scaleGroup = (pred: (l: RtLight) => boolean, share: number, groupTotal: number) =>
     power.map((p, i) => (pred(lights[i] as RtLight) && groupTotal > 0 ? (p / groupTotal) * share : 0));
   if (selection === 'power') return power.map((p) => p / total);
-  if (selection === 'pbrt') {
+  if (selection === 'pbrt' || selection === 'tree') {
     const isInfinite = isInfiniteLight;
     const nInfinite = lights.filter((l, i) => isInfinite(l) && (power[i] as number) > 0).length;
     const pArea = group((l) => !isInfinite(l));

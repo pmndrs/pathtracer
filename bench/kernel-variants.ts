@@ -33,6 +33,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
     'env-alias2d': () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance', envSampler: 'alias2d' } }),
     'env-aliashier': () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance', envSampler: 'aliasHier' } }),
     pcg: () => mk(caps, { format: {}, layout, integrator: { sampler: 'pcg', nee: false } }),
+    // P2.35: light tree selection (`lightSelection: 'tree'` scene copy); every other variant stays byte-identical.
+    'light-tree': () => mk(caps, { format: {}, layout, integrator: { lightTree: true } }),
     readable: () => mk(caps, { format: {}, layout, minify: false, shortenNames: false }),
     // Wide BVH walks (X1.i): bvh4 (nested, single-loop L7) and cwbvh8, folded plane decode (the default of a wide format), and the exact decode.
     'bvh4': () => mk(caps, { format: { nodeFormat: 'bvh4' }, layout }),
@@ -161,6 +163,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     plain: { format: {}, layout },
     env: { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } },
     pcg: { format: {}, layout, integrator: { sampler: 'pcg', nee: false } },
+    'light-tree': { format: {}, layout, integrator: { lightTree: true } },
     tex: { format: {}, layout: texLayout, textures },
     'tex-emitters': { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true } },
     'tex-uvset1': { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, uvSets: true } },

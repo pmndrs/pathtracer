@@ -101,6 +101,7 @@ The table's weights follow `options.lightSelection` of the scene copy input (`'p
 The table's weights follow `options.lightSelection` of the scene copy input (`'pbrt'` by default; also `'power'`, `'kind'`, `{ capped: share }`, and `'grid'`, a world-space light grid with a global fallback: see [Lights](/concepts/lights)). The choice changes noise, never the mean.
 
 `options.texturedEmitters` (`'off'` by default, `'uniform'`, `'luminance'`) puts emissive triangles that have an `emissionTexture` in the table too: NEE reads the texture at the sampled point and picks the point uniformly or by the texture's luminance (`options.texturedEmitterGrid`, default 8, cells per side of the per-triangle table). `SceneCopy.texturedEmitterCount` says how many there are; a pathtracer kernel must be built with `integrator.texturedEmitters` to render such a copy.
+The table's weights follow `options.lightSelection` of the scene copy input (`'pbrt'` by default; also `'power'`, `'kind'`, `{ capped: share }`, and `'tree'`, which adds a light tree section after the light records for kernels built with `lightTree`: `rtSampleLightTree(u, p)` and `rtLightPmfTree(index, p)`, whose pick probability depends on the shading point `p`). The choice changes noise, never the mean.
 
 ### Light sampling
 

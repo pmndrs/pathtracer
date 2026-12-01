@@ -20,6 +20,7 @@
  *     fn rtLightPmf(index: u32) -> f32                probability rtSampleLight picks `index`
  *     fn rtLightIndexOfHit(instance, triangle) -> u32 light index of an emissive triangle hit, RT_NONE otherwise
  *     fn rtLightPmfOfHit(instance, triangle) -> f32   the pmf of that light (0 for a plain triangle): the MIS term for a BSDF-sampled hit
+ *     (with `lightTree: true`, P2.35) rtSampleLightTree(u, p) -> RtLightSample, rtLightPmfTree(index, p) -> f32: the same two with a per-point pmf (light-tree.ts)
  *     fn rtSceneInfo() -> RtSceneInfo                 counts, total power, scene radius
  *     (with `lightGrid: true`, light-grid.ts) rtSampleLightAt(u, p) and rtLightPmfAt(index, p): the point-dependent twins of rtSampleLight / rtLightPmf
  *     (with `sampling: true`) rtSampleLightLi(index, p, u) and the sun / environment helpers: see light-sample.ts
@@ -33,6 +34,7 @@ import { EXT_TEXTURE_FIELDS, EXT_TEXTURE_VEC4S, INSTANCE_LIGHT, LIGHT_FLAG, LIGH
 import { MATERIAL_FLAG, MATERIAL_RECORD_VEC4S } from './material.ts';
 import { rtLightSampleWgsl, type LightSampleWgslOptions } from './light-sample.ts';
 import { rtLightGridWgsl } from './light-grid.ts';
+import { rtLightTreeWgsl } from './light-tree.ts';
 import { SURFACE_TABLE } from '../trace/constants.ts';
 import { TEXTURE_RECORD_VEC4S, TEXTURE_RECORD_VEC4S_XF, type TextureLayout } from './texture.ts';
 
@@ -51,6 +53,8 @@ export interface SceneWgslOptions {
   lightGrid?: boolean;
   /** Emit the texture arrays and lookups (needs `materials`). Bindings follow the buffers (two, or one packed): textures, then samplers (`rtSceneCopyLayoutEntries`). */
   textures?: TextureLayout | null;
+  /** Also emit the light tree walk (`light-tree.ts`: `rtSampleLightTree(u, p)`, `rtLightPmfTree(index, p)`; P2.35). Needs `lights`; the scene copy must be built with `lightSelection: 'tree'`. Default false. */
+  lightTree?: boolean;
   /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding. */
   packing?: SceneCopyPacking;
 }
@@ -682,10 +686,12 @@ export function rtSceneWgsl(o: SceneWgslOptions): string {
   if (o.materials ?? true) source += rtMaterialWgsl({ ext: o.textures?.ext === true, transforms: o.textures?.transforms === true });
   if (o.lights ?? true) source += rtLightsWgsl();
   if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl({ ...(typeof o.sampling === 'object' ? o.sampling : {}), ...(o.punctual ? { punctual: true } : {}) });
+  if (o.lightGrid && o.lightTree) throw new Error('rtSceneWgsl: lightGrid and lightTree are exclusive (one lightSelection)');
   if (o.lightGrid) {
     if (!(o.lights ?? true)) throw new Error('rtSceneWgsl: lightGrid needs lights');
     source += rtLightGridWgsl();
   }
+  if ((o.lights ?? true) && o.lightTree) source += rtLightTreeWgsl();
   if (o.textures) {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
     source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });
