@@ -818,6 +818,9 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
   const sampleFn = fuzz ? 'ptFuzzedSample' : layered ? 'ptSample' : 'ptBsdfSample';
   const lodS = ptLodSnippets(o, '    ');
   const mixU = mats?.features.mix || (o.lod !== 'off' && mats) ? 'ptSample2D(pixelSeed, sampleIndex, ptVertexPair(depth, PT_SLOT_RR)).y' : '0.0';
+  // V610: stochastic weight blend (see the megakernel): the vertex's coat / transmission picks come from their own sampler pair.
+  const wbOn = mats?.weightBlend === 'stochastic';
+  const wbDecl = wbOn ? '    let wbU = ptSample2D(pixelSeed, sampleIndex, ptWeightPair(depth));\n' : '';
   const hooks = o.hooks;
   // The optional radiance callback (`ptOnRadiance`): call sites only when the hook text defines it (every other kernel keeps its exact text).
   const onRadiance = ptHookWantsRadiance(o.hooks);
@@ -1285,8 +1288,8 @@ ${emitMode ? addPure('beta * mat.emissionColor * w', 'depth', '        ') : addR
 ` : ''}    }
 
 ${dtr ? `    ptDt = ptMaterialDiffTrans(hit.material);
-` : ''}${lodS.bsdf(mixU, shadingNormal, true) ?? `    let bp = ptBsdfFromMaterial(mat${mats ? `, ${mixU}` : ''});
-`}${film ? `    ptFilm = select(vec3f(0.0), ptMaterialFilm(hit.material), mat.coatWeight <= 0.5 && mat.transmissionWeight <= 0.5${dtr ? ' && ptDt.x <= 0.0' : ''}${lodS.and});
+` : ''}${wbDecl}${lodS.bsdf(mixU, shadingNormal, true) ?? `    let bp = ptBsdfFromMaterial(mat${mats ? `, ${mixU}${wbOn ? ', wbU' : ''}` : ''});
+`}${film ? `    ptFilm = select(vec3f(0.0), ptMaterialFilm(hit.material), ${wbOn ? '!ptWbCoat(mat, wbU) && !ptWbTrans(mat, wbU)' : 'mat.coatWeight <= 0.5 && mat.transmissionWeight <= 0.5'}${dtr ? ' && ptDt.x <= 0.0' : ''}${lodS.and});
 ` : ''}${fuzz ? `    ptFuzzW = ${lodS.fuzzW};
     ptFuzzC = vec4f(mat.sheenColor, mat.sheenRoughness);
 ` : ''}${aovs ? `    if (depth == 0u) {

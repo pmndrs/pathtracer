@@ -54,8 +54,8 @@ export function conductorKFromReflectance(r: number): number {
 /** GGX alpha from a perceptual roughness, as `rtMaterialAlpha` (`roughness^2`). */
 const alphaOf = (m: RtMaterial): number => m.specularRoughness * m.specularRoughness;
 
-export function ptBsdfFromMaterial(m: RtMaterial, options?: PtMaterialOptions, u = 0): PtBsdfParams {
-  if (options) return ptBsdfFromOpenPbr(m, options, u);
+export function ptBsdfFromMaterial(m: RtMaterial, options?: PtMaterialOptions, u = 0, w?: PtWeightPick): PtBsdfParams {
+  if (options) return ptBsdfFromOpenPbr(m, options, u, w);
   const a = alphaOf(m);
   if (m.transmissionWeight > 0.5) {
     return { kind: PT_BSDF_DIELECTRIC, reflectance: [0, 0, 0], eta: [0, 0, 0], k: [0, 0, 0], alpha: [a, a], ior: m.ior };
@@ -166,6 +166,49 @@ export interface PtMaterialOptions {
    * adapter's own copy of the 8 x 8 table (no binding, so the wavefront's secondary shade kernel needs nothing new).
    */
   reducedCorrection?: 'none' | 'match';
+  /**
+   * How a fractional `coatWeight` and `transmissionWeight` act (OpenPBR mode only; DIVERGES V610). `'threshold'` (default, the old behaviour): the layer is on above 0.5 and off
+   * below. `'stochastic'`: each shading point draws two numbers `w` (a NEW sampler pair, `ptWeightPairIndex(vertex)`: x for transmission, y for the coat) and takes the layer
+   * with probability equal to its weight (`w.x < transmissionWeight`, `w.y < coatWeight`), so the expectation is OpenPBR's linear mix (`mix(base, coated, coat_weight)`,
+   * `mix(opaque, transmissive, transmission_weight)`). Weights 0 and 1 stay exact. `ptMaterialFeatures` must be given the same setting.
+   * The BSDF is a fixed function of the vertex's numbers, so NEE and MIS at a vertex see the same lobe set as its BSDF sample (like the metalness `mix`).
+   * Not combinable with ReSTIR (the G-buffer target would need the pick) or `materialLod: 'secondary'` (the reduced adapter keeps the thresholds): both throw.
+   */
+  weightBlend?: PtWeightBlend;
+}
+
+/** `PtMaterialOptions.weightBlend`. */
+export type PtWeightBlend = 'threshold' | 'stochastic';
+
+/** The two random numbers of a stochastic weight blend: x picks transmission, y the coat. */
+export type PtWeightPick = readonly [number, number];
+
+/** Which layers a vertex takes: the thresholds of the default mode, or the stochastic picks `w.x < transmissionWeight`, `w.y < coatWeight`. TS twin of the WGSL `ptWbTrans` / `ptWbCoat`. */
+export function ptWeightLayers(m: RtMaterial, options: Pick<PtMaterialOptions, 'weightBlend'> | undefined, w: PtWeightPick = [0, 0]): { trans: boolean; coat: boolean } {
+  if (options?.weightBlend === 'stochastic') return { trans: w[0] < m.transmissionWeight, coat: w[1] < m.coatWeight };
+  return { trans: m.transmissionWeight > 0.5, coat: m.coatWeight > 0.5 };
+}
+
+/** The sampler pair index of vertex `vertex`'s weight-blend numbers: far above every vertex pair (`PT_FORCED_VERTEX_BASE` pairs end near 2^26), so it never reuses a dimension of other code. TS twin of WGSL `ptWeightPair`. */
+export const PT_PAIR_WEIGHT_BASE = 0x40000000;
+export function ptWeightPairIndex(vertex: number): number {
+  return PT_PAIR_WEIGHT_BASE + vertex;
+}
+
+/** WGSL of the stochastic weight blend (`weightBlend: 'stochastic'`): the pair index and the two picks. Emitted only then, so default kernels keep their text. */
+export function ptWeightBlendWgsl(): string {
+  return /* wgsl */ `
+const PT_PAIR_WEIGHT_BASE: u32 = ${PT_PAIR_WEIGHT_BASE}u;
+fn ptWeightPair(vertex: u32) -> u32 {
+    return PT_PAIR_WEIGHT_BASE + vertex;
+}
+fn ptWbTrans(m: RtMaterial, wb: vec2f) -> bool {
+    return wb.x < m.transmissionWeight;
+}
+fn ptWbCoat(m: RtMaterial, wb: vec2f) -> bool {
+    return wb.y < m.coatWeight;
+}
+`;
 }
 
 export const PT_NO_FEATURES: PtMaterialFeatures = { mix: false, thin: false, layered: false, medium: false };
@@ -174,9 +217,28 @@ export const PT_NO_FEATURES: PtMaterialFeatures = { mix: false, thin: false, lay
  * The features a material table needs in OpenPBR mode (union over the records; a record the scene never hits still counts, which only
  * costs kernel size). Mirrors the branches of `ptBsdfFromMaterial` with options.
  */
-export function ptMaterialFeatures(materials: readonly RtMaterial[]): PtMaterialFeatures {
+export function ptMaterialFeatures(materials: readonly RtMaterial[], options?: Pick<PtMaterialOptions, 'weightBlend'>): PtMaterialFeatures {
   const f: PtMaterialFeatures = { mix: false, thin: false, layered: false, medium: false };
+  const st = options?.weightBlend === 'stochastic';
   for (const m of materials) {
+    if (st) {
+      // stochastic blend: a layer is possible when its weight is above 0, a layer-free path when it is below 1 (weights 0 / 1 give exactly the threshold answers)
+      if (m.metalness > 0 && m.metalness < 1) f.mix = true;
+      if (m.metalness > 0 && m.specularAnisotropy > 0) f.aniso = true;
+      if (m.thinFilmWeight > 0 && m.thinFilmThickness > 0 && m.coatWeight < 1 && m.transmissionWeight < 1) f.thinFilm = true;
+      if (m.sheenWeight > 0 && Math.max(m.sheenColor[0], m.sheenColor[1], m.sheenColor[2]) > 0) f.fuzz = true;
+      if (m.metalness > 0 && m.coatWeight > 0 && m.coatIor !== 1) {
+        f.coatedMetal = true;
+        f.layered = true;
+      }
+      if (m.metalness >= 1) continue;
+      if (m.transmissionWeight > 0) {
+        if (m.thinWalled) f.thin = true;
+        else if (m.transmissionDepth > 0) f.medium = true;
+      }
+      if (m.transmissionWeight < 1 && ((m.coatWeight > 0 && m.coatIor !== 1) || (m.coatWeight < 1 && m.specularWeight > 0 && m.ior !== 1))) f.layered = true;
+      continue;
+    }
     if (m.metalness > 0 && m.metalness < 1) f.mix = true;
     if (m.metalness > 0 && m.specularAnisotropy > 0) f.aniso = true; // the key exists only when true, as coatedMetal
     if (m.thinFilmWeight > 0 && m.thinFilmThickness > 0 && m.coatWeight <= 0.5 && m.transmissionWeight <= 0.5) f.thinFilm = true;
@@ -220,8 +282,9 @@ export function ptOpenPbrAlpha(roughness: number, anisotropy: number): readonly 
  * The thin film a vertex of this material applies (P2.27), or undefined: the film sits between the coat-free dielectric or metal and the ambient
  * medium, so a coat (`coatWeight > 0.5`) or a transmissive base drops it (DIVERGES V82).
  */
-export function ptFilmOfMaterial(m: RtMaterial): PtThinFilm | undefined {
-  if (!(m.thinFilmWeight > 0 && m.thinFilmThickness > 0) || m.coatWeight > 0.5 || m.transmissionWeight > 0.5) return undefined;
+export function ptFilmOfMaterial(m: RtMaterial, options?: Pick<PtMaterialOptions, 'weightBlend'>, w?: PtWeightPick): PtThinFilm | undefined {
+  const { trans, coat } = ptWeightLayers(m, options, w);
+  if (!(m.thinFilmWeight > 0 && m.thinFilmThickness > 0) || coat || trans) return undefined;
   return { weight: m.thinFilmWeight, thickness: m.thinFilmThickness, ior: m.thinFilmIor };
 }
 
@@ -249,9 +312,10 @@ export function ptLayeredFromBsdf(p: PtBsdfParams, film?: PtThinFilm): PtLayered
 
 const BLACK_PARAMS = (): PtBsdfParams => ({ kind: PT_BSDF_BLACK, reflectance: [0, 0, 0], eta: [0, 0, 0], k: [0, 0, 0], alpha: [0, 0], ior: 1 });
 
-/** OpenPBR-mode adapter (rules in the file comment). `u` in [0, 1) is the vertex's metal/dielectric choice (used with `features.mix`). */
-export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: number): PtBsdfParams {
+/** OpenPBR-mode adapter (rules in the file comment). `u` in [0, 1) is the vertex's metal/dielectric choice (used with `features.mix`); `w` the weight-blend pair (`weightBlend: 'stochastic'`). */
+export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: number, w?: PtWeightPick): PtBsdfParams {
   const f = options.features;
+  const layers = ptWeightLayers(m, options, w);
   const p = BLACK_PARAMS();
   const a = alphaOf(m);
   const metal = f.mix ? u < m.metalness : m.metalness > 0.5;
@@ -265,7 +329,7 @@ export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: 
       p.eta = [1, 1, 1];
       p.k = [0, 1, 2].map((i) => conductorKFromReflectance((m.baseColor[i] as number) * m.baseWeight)) as unknown as PtVec3;
     }
-    if (f.coatedMetal && m.coatWeight > 0.5 && m.coatIor !== 1) {
+    if (f.coatedMetal && layers.coat && m.coatIor !== 1) {
       const ci = m.coatIor;
       const cr = m.coatRoughness * m.coatRoughness;
       p.kind = PT_BSDF_LAYERED;
@@ -277,7 +341,7 @@ export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: 
     }
     return p;
   }
-  if (m.transmissionWeight > 0.5) {
+  if (layers.trans) {
     if (f.thin && m.thinWalled) {
       p.kind = PT_BSDF_THIN;
       p.ior = m.ior;
@@ -298,7 +362,7 @@ export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: 
     return p;
   }
   if (f.layered) {
-    const coat = m.coatWeight > 0.5;
+    const coat = layers.coat;
     const ior = coat ? m.coatIor : m.ior;
     if ((coat || m.specularWeight > 0) && ior !== 1) {
       const r = coat ? m.coatRoughness : m.specularRoughness;
@@ -505,6 +569,9 @@ export function ptBsdfOpenPbrWgsl(options: PtMaterialOptions): string {
   const tint = options.transmissionTint ?? true;
   const thickness = options.layerThickness ?? PT_DEFAULT_LAYER_THICKNESS;
   const internal = ptAlbedoBaseInternal(options.layered);
+  const st = options.weightBlend === 'stochastic';
+  const trE = st ? 'ptWbTrans(m, wb)' : 'm.transmissionWeight > 0.5';
+  const coE = st ? 'ptWbCoat(m, wb)' : 'm.coatWeight > 0.5';
   const num = (v: number): string => (Number.isInteger(v) ? `${v}.0` : String(v));
   return /* wgsl */ `
 fn ptConductorKFromReflectance(r: vec3f) -> vec3f {
@@ -530,8 +597,8 @@ fn ptOpenPbrAlpha(r: f32, a: f32) -> vec2f {
     let ax = r * r * sqrt(2.0 / (1.0 + (1.0 - a) * (1.0 - a)));
     return vec2f(ax, (1.0 - a) * ax);
 }
-` : ''}
-fn ptBsdfFromMaterial(m: RtMaterial, u: f32) -> PtBsdfParams {
+` : ''}${st ? ptWeightBlendWgsl() : ''}
+fn ptBsdfFromMaterial(m: RtMaterial, u: f32${st ? ', wb: vec2f' : ''}) -> PtBsdfParams {
     var p: PtBsdfParams;
     p.kind = PT_BSDF_BLACK;
     p.ior = 1.0;
@@ -550,7 +617,7 @@ fn ptBsdfFromMaterial(m: RtMaterial, u: f32) -> PtBsdfParams {
             p.eta = vec3f(1.0);
             p.k = ptConductorKFromReflectance(m.baseColor * m.baseWeight);
         }
-${f.coatedMetal ? `        if (m.coatWeight > 0.5 && m.coatIor != 1.0) {
+${f.coatedMetal ? `        if (${coE} && m.coatIor != 1.0) {
             let cr = m.coatRoughness * m.coatRoughness;
             p.kind = PT_BSDF_LAYERED;
             p.reflectance = p.eta / m.coatIor;
@@ -561,7 +628,7 @@ ${f.coatedMetal ? `        if (m.coatWeight > 0.5 && m.coatIor != 1.0) {
         }
 ` : ''}        return p;
     }
-    if (m.transmissionWeight > 0.5) {
+    if (${trE}) {
 ${f.thin ? `        if (m.thinWalled) {
             p.kind = PT_BSDF_THIN;
             p.ior = m.ior;
@@ -580,7 +647,7 @@ ${f.diffTrans ? `    if (ptDt.x > 0.0) {
         p.eta = ptDt.yzw * ptDt.x;
         return p;
     }
-` : ''}${f.layered ? `    let coat = m.coatWeight > 0.5;
+` : ''}${f.layered ? `    let coat = ${coE};
     let li = select(m.ior, m.coatIor, coat);
     if ((coat || m.specularWeight > 0.0) && li != 1.0) {
         let lr = select(m.specularRoughness, m.coatRoughness, coat);
