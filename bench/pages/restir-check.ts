@@ -194,8 +194,8 @@ async function checkConverge(name: string, frameCount: number, refFrames: number
  * `biasscan` (P4.2b bias hunt): relBias of the unbiased modes over `seeds` independent runs against one long NEE reference, as mean +- standard error. One accumulated static-camera run
  * correlates its frames through the reuse, so a single seed reads relBias noise of ~1e-3 on a small film: only the mean over many seeds says anything about bias.
  */
-async function checkBiasScan(name: string, frameCount: number, refFrames: number, seeds: number, m: number, k: number, radius: number): Promise<void> {
-  const ctx = await load(name);
+async function checkBiasScan(name: string, frameCount: number, refFrames: number, seeds: number, m: number, k: number, radius: number, film?: { w: number; h: number }, only?: string[]): Promise<void> {
+  const ctx = await load(name, film);
   const nee = await makeKernel(ctx, NEE);
   const ref = await accumulate(ctx, nee, refFrames, 100);
   const p = `biasscan__${name}`;
@@ -207,19 +207,51 @@ async function checkBiasScan(name: string, frameCount: number, refFrames: number
     const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, v.length - 1));
     return { mean, se: sd / Math.sqrt(v.length) };
   };
+  // Hashed seeds (CLAUDE.md "Render seeds (X-seed)"): consecutive small seeds give the same per-pixel streams on permuted rows, which makes the standard error too small.
+  const hashSeed = (x: number): number => {
+    if (args0.seeds_raw === '1') return x; // reproduces the pre-fix scan (consecutive seeds) for the issue-21 comparison only
+    let h = (x + 0x9e3779b9) >>> 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x21f0aaad) >>> 0; h ^= h >>> 15; h = Math.imul(h, 0x735a2d97) >>> 0; h ^= h >>> 15;
+    return h >>> 0;
+  };
+  // relBias of the border band (`radius` px, the spatial reach) and of the interior separately
+  const band = (img: Image): { border: number; interior: number } => {
+    const sums = [0, 0, 0, 0];
+    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+      const edge = x < radius || y < radius || x >= img.width - radius || y >= img.height - radius ? 0 : 2;
+      const i = (y * img.width + x) * 4;
+      for (let c = 0; c < 3; c++) { sums[edge] = (sums[edge] as number) + (img.data[i + c] as number); sums[edge + 1] = (sums[edge + 1] as number) + (ref.data[i + c] as number); }
+    }
+    return { border: (sums[0] as number) / (sums[1] as number) - 1, interior: (sums[2] as number) / (sums[3] as number) - 1 };
+  };
   const neeBias: number[] = [];
-  for (let s = 0; s < seeds; s++) neeBias.push(cmp(await accumulate(ctx, nee, frameCount, 1000 + s), ref).relBias);
+  const neeBorder: number[] = [];
+  const neeInterior: number[] = [];
+  for (let s = 0; s < seeds; s++) {
+    const img = await accumulate(ctx, nee, frameCount, hashSeed(1000 + s));
+    neeBias.push(cmp(img, ref).relBias);
+    const b = band(img);
+    neeBorder.push(b.border);
+    neeInterior.push(b.interior);
+  }
   const nb = stats(neeBias);
   log(`${p}__nee_relbias_mean`, nb.mean);
   log(`${p}__nee_relbias_se`, nb.se);
-  for (const mode of modes(m, k, radius, hasMedia(ctx)).filter((x) => x.name.endsWith('unb') || x.name === 'ris')) {
+  log(`${p}__nee_border_relbias_mean`, stats(neeBorder).mean);
+  log(`${p}__nee_interior_relbias_mean`, stats(neeInterior).mean);
+  for (const mode of modes(m, k, radius, hasMedia(ctx)).filter((x) => (x.name.endsWith('unb') || x.name === 'ris') && (!only || only.includes(x.name)))) {
     const kernel = await makeKernel(ctx, mode.integrator);
     const v: number[] = [];
+    const vBorder: number[] = [];
+    const vInterior: number[] = [];
     const blk = new Float64Array(32 * 32);
     const blkRef = new Float64Array(32 * 32);
     for (let s = 0; s < seeds; s++) {
-      const img = await accumulate(ctx, kernel, frameCount, 2000 + s);
+      const img = await accumulate(ctx, kernel, frameCount, hashSeed(2000 + s));
       v.push(cmp(img, ref).relBias);
+      const bd = band(img);
+      vBorder.push(bd.border);
+      vInterior.push(bd.interior);
       for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
         const b = Math.min(31, Math.floor((y * 32) / img.height)) * 32 + Math.min(31, Math.floor((x * 32) / img.width));
         const i = (y * img.width + x) * 4;
@@ -238,6 +270,13 @@ async function checkBiasScan(name: string, frameCount: number, refFrames: number
     const st = stats(v);
     log(`${p}__${mode.name}_relbias_mean`, st.mean);
     log(`${p}__${mode.name}_relbias_se`, st.se);
+    // the zero line is NEE's own offset against the same reference (its noise is common to every mode): the paired difference is what a bias would show in
+    log(`${p}__${mode.name}_vs_nee_mean`, st.mean - nb.mean);
+    log(`${p}__${mode.name}_vs_nee_se`, Math.hypot(st.se, nb.se));
+    log(`${p}__${mode.name}_border_relbias_mean`, stats(vBorder).mean);
+    log(`${p}__${mode.name}_border_relbias_se`, stats(vBorder).se);
+    log(`${p}__${mode.name}_interior_relbias_mean`, stats(vInterior).mean);
+    log(`${p}__${mode.name}_interior_relbias_se`, stats(vInterior).se);
   }
   dispose(ctx);
 }
@@ -841,7 +880,7 @@ try {
   for (const name of scenes) {
     if (checks.includes('equiv')) await checkEquiv(name, frameCount);
     if (checks.includes('converge')) await checkConverge(name, frameCount, refFrames, m, k, radius);
-    if (checks.includes('biasscan')) await checkBiasScan(name, frameCount, refFrames, seeds, m, k, radius);
+    if (checks.includes('biasscan')) await checkBiasScan(name, frameCount, refFrames, seeds, m, k, radius, args.w ? { w: numberArg(args, 'w', 0), h: numberArg(args, 'h', numberArg(args, 'w', 0)) } : undefined, args.modes ? args.modes.split(',') : undefined);
     if (checks.includes('gi')) await checkGi(name, frameCount, refFrames, seeds, k, radius, args.modes ? args.modes.split(',') : null);
     if (checks.includes('giframes')) await checkGiFrames(name, Math.min(refFrames, 512), step, seeds, m, k, radius);
     if (checks.includes('noise')) await checkNoise(name, refFrames, seeds, m, k, radius);
