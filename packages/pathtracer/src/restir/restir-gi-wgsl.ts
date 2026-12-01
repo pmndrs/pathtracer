@@ -91,8 +91,6 @@ export function resolveRestirGiOptions(o: PtRestirGiOptions = {}): ResolvedResti
 export function ptRestirGiUnsupported(o: { restir: boolean; restirGi: boolean; nee: boolean; textures: boolean; alphaMask: boolean; lod: string; envSampling: string; hooks: unknown; materials: { features: { aniso?: boolean; fuzz?: boolean; thinFilm?: boolean } } | null }): string | null {
   if (!o.restirGi) return 'integrator.restir.gi is not set';
   if (!o.restir) return 'ReSTIR GI needs the ReSTIR DI passes (integrator.restir)';
-  if (o.textures) return 'ReSTIR GI does not support textured scenes yet (the secondary vertex needs the texture footprint of its cone)';
-  if (o.alphaMask) return 'ReSTIR GI does not support alpha MASK yet (the secondary ray would need the cutout loop)';
   if (o.lod !== 'off' && o.materials) return 'ReSTIR GI does not support materialLod with OpenPBR materials (the secondary vertex would be the reduced one)';
   if (o.envSampling === 'none') return "ReSTIR GI ends the path at the first vertex: the environment must be light-sampled (envSampling 'uniform' or 'importance')";
   return null;
@@ -106,6 +104,12 @@ export interface PtRestirGiContext {
   sampleFn: string;
   /** `PT_MIS_WGSL` + `PT_ESCAPED_WGSL` (ptMis, ptMax3, ptEscaped): the secondary vertex's own MIS between its light sample and its BSDF sample, as the shade's. */
   prelude: string;
+  /** `integrator.textures`: x2 and the vertex behind it decode their textures with a ray cone (P5.4). Off: the text is the untextured one, byte for byte. */
+  tex: boolean;
+  /** `integrator.alphaMask` (needs `tex`): the shadow rays of the passes test the cutouts exactly (`ptVisibleMasked`, as DI's, V173). */
+  mask: boolean;
+  /** The secondary rays (x1 -> x2, x2 -> hit2) walk through cutout texels, as the megakernel does at depth >= 1 (`ptMaskIndirect`: policies `exact` and `opaqueShadow`). */
+  maskIndirect: boolean;
   /** The second argument of `ptBsdfFromMaterial` at the secondary vertex: '' (legacy materials), ', 0.0' (OpenPBR without `mix`) or a random draw (OpenPBR with `mix`). */
   mixArg: string;
 }
@@ -133,7 +137,8 @@ fn ptGiDecode(a: vec4u, b: vec4u) -> PtGiRes {
 
 /** The passes (appended to the DI module's text after `ptRestirSpatial`). */
 export function ptRestirGiWgsl(ctx: PtRestirGiContext): string {
-  const { evalFn, sampleFn, mixArg, prelude } = ctx;
+  const { evalFn, sampleFn, mixArg, prelude, tex, mask, maskIndirect } = ctx;
+  const visible = mask ? 'ptVisibleMasked' : 'rtVisible';
   const D = PT_RESTIR_GI_DOMAINS;
   const K = PT_RESTIR_GI_KEY;
   return /* wgsl */ `
@@ -155,7 +160,58 @@ ${prelude}
 
 ${PT_RESTIR_GI_DECODE_WGSL}
 
-fn ptGiEmpty(m: f32) -> PtGiRes {
+${tex ? `/** A closest hit with everything the vertex needs decoded: the surface, the textured material and the normal-mapped shading normal (the megakernel's hit block); \`dead\`: too many cutout skips (the path ends). */
+struct PtGiVert {
+    hit: RtHit,
+    surf: RtSurface,
+    mat: RtMaterial,
+    shadingN: vec3f,
+    coneW: f32,
+    dead: bool,
+}
+
+/** \`ptGiClosest\` from a ray with the cone \`cone0\`: the footprint of the texture lookup at the hit is the cone's width there${maskIndirect ? ', cutout texels are walked through (the cone keeps growing)' : ''}. */
+fn ptGiClosest(ray0: RtRay, cone0: RtCone) -> PtGiVert {
+    var v: PtGiVert;
+    v.dead = false;
+    var ray = ray0;
+    var cone = cone0;
+${maskIndirect ? `    var skips = 0u;
+` : ''}    loop {
+        let hit = rtClosest(ray, RT_MASK_ALL);
+        v.hit = hit;
+        if (hit.t < 0.0) {
+            return v;
+        }
+        let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL | RT_SURF_UV | RT_SURF_TEXFRAME);
+        let coneW = rtConeAt(cone, hit.t);
+        let fp = select(0.0, coneW * surf.uvDensity / max(abs(dot(hit.normal, ray.direction)), 0.001), PT_TEX_CONE);
+        let mat = rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, fp);
+${maskIndirect ? `        if (mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff) {
+            skips += 1u;
+            if (skips > PT_MASK_SKIPS) {
+                v.hit.t = -1.0;
+                v.dead = true;
+                return v;
+            }
+            cone = RtCone(coneW, cone.spread);
+            ray = RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError), 0.0, ray.direction, PT_FAR);
+            continue;
+        }
+` : ''}        var shadingN = surf.shadingNormal;
+        if (mat.normalTexture != RT_TEXTURE_NONE) {
+            let nr = rtTexRecord(mat.normalTexture);
+            shadingN = rtApplyNormalMap(surf.shadingNormal, surf.tangent, rtTexSampleRecord(nr, surf.uv, rtTexLodOf(nr, fp)).xyz);
+        }
+        v.surf = surf;
+        v.mat = mat;
+        v.shadingN = shadingN;
+        v.coneW = coneW;
+        return v;
+    }
+}
+
+` : ''}fn ptGiEmpty(m: f32) -> PtGiRes {
     return PtGiRes(vec3f(0.0), vec3f(0.0, 0.0, 1.0), vec3f(0.0), 0.0, m, false);
 }
 
@@ -199,7 +255,7 @@ fn ptGiTarget(g: PtRsGeom, bp: PtBsdfParams, y: PtGiRes, vis: bool) -> vec3f {
     if (vis) {
         let origin = ptOffsetOriginScene(g.p, ptSideNormal(g.ng, w));
         let end = ptOffsetOriginScene(y.x2, ptSideNormal(y.n2, -w));
-        if (!rtVisible(rtSegment(origin, end, 0.0, 0.0), RT_MASK_ALL)) {
+        if (!${visible}(rtSegment(origin, end, 0.0, 0.0), RT_MASK_ALL)) {
             return vec3f(0.0);
         }
     }
@@ -303,14 +359,25 @@ fn ptRestirGiInit(@builtin(global_invocation_id) id: vec3u) {
     }
     let wi = ptFromLocal(frame1, s.wi);
     let ray = RtRay(ptOffsetOriginScene(g.p, ptSideNormal(g.ng, wi)), 0.0, wi, PT_FAR);
-    let hit = rtClosest(ray, RT_MASK_ALL);
+${tex ? `    // The ray cone of the camera ray at x1 (its width is the pixel angle times the distance, whatever cutouts it walked through) leaves x1 as the megakernel's does: spread + PT_CONE_DIFFUSE_SPREAD.
+    let spread0 = bitcast<f32>(P.reg2.y) * 2.0 * length(P.curUp.xyz) / (length(P.curForward.xyz) * f32(P.dims.y));
+    let spread1 = spread0 + select(PT_CONE_DIFFUSE_SPREAD, 0.0, (s.flags & PT_FLAG_DELTA) != 0u);
+    let v1 = ptGiClosest(ray, RtCone(spread0 * distance(g.p, g.eye), spread1));
+    let hit = v1.hit;
+    if (hit.t < 0.0) {
+        ptGiStore(P.reg.w, pix, ptGiEmpty(1.0));
+        return;
+    }
+    let surf = v1.surf;
+    let mat = v1.mat;
+` : `    let hit = rtClosest(ray, RT_MASK_ALL);
     if (hit.t < 0.0) {
         ptGiStore(P.reg.w, pix, ptGiEmpty(1.0));
         return;
     }
     let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL);
     let mat = rtMaterial(hit.material);
-    let bp2 = ptBsdfFromMaterial(mat${mixArg});
+`}    let bp2 = ptBsdfFromMaterial(mat${mixArg});
     if (bp2.kind == PT_BSDF_BLACK || ptBsdfIsDelta(bp2)) {
         ptGiStore(P.reg.w, pix, ptGiEmpty(1.0));
         return;
@@ -322,7 +389,7 @@ fn ptRestirGiInit(@builtin(global_invocation_id) id: vec3u) {
     // Lo: the direct light x2 reflects toward x1, as the path tracer's depth-2 vertex does it: one light sample (MIS-weighted against the BSDF) plus one BSDF sample
     // whose emission / sky is MIS-weighted against the light sampler. Emission seen at x2 itself is DI's (the first-vertex lights).
     var lo = vec3f(0.0);
-    let frame2 = ptFrameFromNormal(surf.shadingNormal);
+    let frame2 = ptFrameFromNormal(${tex ? 'v1.shadingN' : 'surf.shadingNormal'});
     let wo2 = ptToLocal(frame2, -ray.direction);
     let a = ptRsRand2(seed, P.dims.z, PT_GI_KEY_LIGHT);
     let pick = rtSampleLight(a.x);
@@ -342,7 +409,7 @@ fn ptRestirGiInit(@builtin(global_invocation_id) id: vec3u) {
                 } else {
                     lray = RtRay(origin, 0.0, li.wi, PT_FAR);
                 }
-                if (rtVisible(lray, RT_MASK_ALL)) {
+                if (${visible}(lray, RT_MASK_ALL)) {
                     let pl = pick.pmf * li.pdf;
                     lo = li.radiance * f2 * (select(ptMis(pl, e2.pdf), 1.0, li.delta) / pl);
                 }
@@ -355,19 +422,24 @@ fn ptRestirGiInit(@builtin(global_invocation_id) id: vec3u) {
     if (s2.flags != 0u && s2.pdf > 0.0) {
         let wi2 = ptFromLocal(frame2, s2.wi);
         let ray2 = RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, wi2), surf.positionError), 0.0, wi2, PT_FAR);
-        let hit2 = rtClosest(ray2, RT_MASK_ALL);
-        let beta2 = s2.f * (abs(s2.wi.z) / s2.pdf);
+${tex ? `        let v2 = ptGiClosest(ray2, RtCone(v1.coneW, spread1 + select(PT_CONE_DIFFUSE_SPREAD, 0.0, (s2.flags & PT_FLAG_DELTA) != 0u)));
+        let hit2 = v2.hit;
+` : `        let hit2 = rtClosest(ray2, RT_MASK_ALL);
+`}        let beta2 = s2.f * (abs(s2.wi.z) / s2.pdf);
         if (hit2.t < 0.0) {
-            lo += beta2 * ptEscaped(wi2, false, s2.pdf);
-        } else {
-            let m3 = rtMaterial(hit2.material);
+${tex ? `            if (!v2.dead) {
+                lo += beta2 * ptEscaped(wi2, false, s2.pdf);
+            }
+` : `            lo += beta2 * ptEscaped(wi2, false, s2.pdf);
+`}        } else {
+            let m3 = ${tex ? 'v2.mat' : 'rtMaterial(hit2.material)'};
             if (m3.emissionLuminance > 0.0 && (hit2.frontFace || m3.emissionTwoSided)) {
                 var wm = 1.0;
                 if (PT_NEE) {
                     let lidx = rtLightIndexOfHit(hit2.instance, hit2.triangle);
                     if (lidx != RT_NONE) {
                         let light = rtLight(lidx);
-                        let p3 = rtSurface(hit2, ray2, RT_SURF_POSITION).position;
+                        let p3 = ${tex ? 'v2.surf.position' : 'rtSurface(hit2, ray2, RT_SURF_POSITION).position'};
                         wm = ptMis(s2.pdf, light.pmf * rtTriangleSolidAnglePdf(light.area, length(p3 - surf.position), abs(dot(hit2.normal, wi2))));
                     }
                 }

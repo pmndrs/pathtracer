@@ -251,6 +251,9 @@ export function restirKernelVariants(caps: Caps, scenePacking?: SceneCopyPacking
     'gi-unbiased': { ...base, integrator: { restir: { bias: 'unbiased', initialVisibility: false, gi: { bias: 'unbiased' } } } },
     'gi-env': { ...base, integrator: { restir: { gi: {} }, envMap: true, envSampling: 'importance' } },
     'gi-pbr': { ...base, integrator: { restir: { gi: {} }, materials: pbr } },
+    'gi-tex': { ...tex, integrator: { restir: { gi: {} } } },
+    'gi-tex-mask': { ...tex, integrator: { restir: { gi: {} }, alphaMask: true } },
+    'gi-tex-pbr-mask': { ...tex, integrator: { restir: { gi: {} }, alphaMask: true, materials: pbr } },
     'gi-realtime': { ...base, integrator: { restir: { sharedHit: true, gi: {} }, sampler: 'bluenoise', frame: true } },
   };
   for (const [name, o] of Object.entries(sets)) {
