@@ -9,6 +9,9 @@
  * error = A * t^-k on log-log, and reports the time to reach each target: interpolated between snapshots when bracketed,
  * extrapolated from the fit otherwise (marked), or "not measurable" when the target is under 2x the reference noise floor
  * (the pbrt-vs-Mitsuba relMSE of the scene). Times are medians over the repeats with the min..max spread.
+ * P0.29 / V380: next to every raw relMSE a FLOOR-CORRECTED one (raw minus the reference's own noise, estimated from the pbrt-vs-Mitsuba pair,
+ * bench/metrics/ref-noise.ts; an upper bound on the noise when the two renderers also differ in bias) and a second "time to target" from it.
+ * The raw numbers and the raw targets stay; the corrected target is the one to read where the raw one waits for the reference's noise.
  * --csv appends summary rows (run = `summary`) to bench/results/competitor.csv.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { Image } from '../src/adapter.ts';
 import { compareImages } from '../metrics/metrics.ts';
+import { estimateReferenceNoise, type ReferenceNoise } from '../metrics/ref-noise.ts';
 import { readPFM } from '../metrics/pfm.ts';
 import { xToReach, type SeriesPoint } from '../metrics/convergence.ts';
 import { csvText, CSV_HEADER, type CsvRow } from '../runner/csv.ts';
@@ -136,12 +140,16 @@ export interface CellAnalysis {
   repeats: number;
   spps: number[];
   /** Per spp: median over repeats of the snapshot wall time, with spread, and the error (median over repeats). */
-  rows: Array<{ spp: number; wallMs: number; wallMin: number; wallMax: number; relMseMitsuba: number; relMsePbrt: number }>;
+  rows: Array<{ spp: number; wallMs: number; wallMin: number; wallMax: number; relMseMitsuba: number; relMsePbrt: number; relMseMitsubaCorr: number; relMsePbrtCorr: number }>;
   msPerSpp: { median: number; min: number; max: number };
   fitMitsuba: FitResult | null;
   fitPbrt: FitResult | null;
   targetsMitsuba: Array<TargetResult & { msMin?: number; msMax?: number }>;
   targetsPbrt: TargetResult[];
+  /** P0.29: time to each target from the floor-corrected series (vs Mitsuba); empty without a second reference. */
+  targetsMitsubaCorr: TargetResult[];
+  /** The references' own noise (pbrt-vs-Mitsuba pair); null without a pbrt reference. */
+  refNoise: { mitsuba: ReferenceNoise; pbrt: ReferenceNoise } | null;
   meanRatio: number[];
   relBiasPct: number;
   blockMean: { maxRel: number; rmsRel: number };
@@ -176,6 +184,7 @@ export function analyseCell(entry: RunLogEntry, targets: readonly number[], bloc
   const mitsuba = readImage(mitsubaPath);
   const pbrt = pbrtPath ? readImage(pbrtPath) : null;
   const floor = pbrt ? compareImages(mitsuba, pbrt).relMse : 0;
+  const refNoise = pbrt ? { mitsuba: estimateReferenceNoise(mitsuba, pbrt), pbrt: estimateReferenceNoise(pbrt, mitsuba) } : null;
   const passRuns = run.runs.filter((r) => r.outcome === 'pass' && r.result);
   const spps = [...entry.snapshots.filter((s) => s < entry.spp), entry.spp];
   const perSpp = new Map<number, { wall: number[]; mit: number[]; pbrt: number[] }>();
@@ -236,7 +245,7 @@ export function analyseCell(entry: RunLogEntry, targets: readonly number[], bloc
   const rows = spps
     .map((s) => ({ s, d: perSpp.get(s)! }))
     .filter(({ d }) => d.wall.length > 0)
-    .map(({ s, d }) => ({ spp: s, wallMs: median(d.wall), wallMin: Math.min(...d.wall), wallMax: Math.max(...d.wall), relMseMitsuba: median(d.mit), relMsePbrt: d.pbrt.length ? median(d.pbrt) : NaN }));
+    .map(({ s, d }) => ({ spp: s, wallMs: median(d.wall), wallMin: Math.min(...d.wall), wallMax: Math.max(...d.wall), relMseMitsuba: median(d.mit), relMsePbrt: d.pbrt.length ? median(d.pbrt) : NaN, relMseMitsubaCorr: refNoise ? Math.max(median(d.mit) - refNoise.mitsuba.noise, 0) : NaN, relMsePbrtCorr: refNoise && d.pbrt.length ? Math.max(median(d.pbrt) - refNoise.pbrt.noise, 0) : NaN }));
   const fitPoints = (key: 'relMseMitsuba' | 'relMsePbrt') => rows.filter((r) => r[key] >= 2 * floor).map((r) => ({ t: r.wallMs, e: r[key] }));
   const fitMitsuba = fitPowerLaw(fitPoints('relMseMitsuba'));
   const fitPbrt = fitPowerLaw(fitPoints('relMsePbrt'));
@@ -248,6 +257,11 @@ export function analyseCell(entry: RunLogEntry, targets: readonly number[], bloc
     return { ...mid, ...(each.length > 1 ? { msMin: Math.min(...each), msMax: Math.max(...each) } : {}) };
   });
   const targetsPbrt = targets.map((t) => timeToTarget(medianSeriesP, t, floor, fitPbrt));
+  // P0.29: the corrected series has no reference-noise floor, only the (small) statistical error of the noise estimate: a target within 2 se of zero is not resolved
+  const seCorr = refNoise?.mitsuba.se ?? 0;
+  const medianSeriesCorr = rows.map((r) => ({ spp: r.spp, wallMs: r.wallMs, error: r.relMseMitsubaCorr }));
+  const fitCorr = fitPowerLaw(rows.filter((r) => r.relMseMitsubaCorr >= 2 * seCorr).map((r) => ({ t: r.wallMs, e: r.relMseMitsubaCorr })));
+  const targetsMitsubaCorr = refNoise ? targets.map((t) => timeToTarget(medianSeriesCorr, t, seCorr, fitCorr)) : [];
   const verdict = run.timingVerdict ? `${run.timingVerdict.kind}: ${run.timingVerdict.reason}` : 'unknown';
   return {
     scene: entry.scene,
@@ -262,6 +276,8 @@ export function analyseCell(entry: RunLogEntry, targets: readonly number[], bloc
     fitPbrt,
     targetsMitsuba,
     targetsPbrt,
+    targetsMitsubaCorr,
+    refNoise,
     meanRatio,
     relBiasPct: relBias * 100,
     blockMean: block,
@@ -288,19 +304,20 @@ function fmtTarget(t: TargetResult & { msMin?: number; msMax?: number }): string
 
 export function toMarkdown(cells: readonly CellAnalysis[], targets: readonly number[]): string {
   const out: string[] = [];
-  const head = ['scene', 'renderer', 'ms/spp (min..max)', 'fit k', ...targets.map((t) => `time to relMSE ${sci(t)}`), 'relMSE@final (Mitsuba / pbrt)'];
+  const head = ['scene', 'renderer', 'ms/spp (min..max)', 'fit k', ...targets.map((t) => `time to relMSE ${sci(t)}`), ...targets.map((t) => `floor-corrected ${sci(t)}`), 'relMSE@final (Mitsuba / pbrt)', 'corrected@final (Mitsuba / pbrt)'];
   out.push(`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`);
   for (const c of cells) {
     const last = c.rows[c.rows.length - 1]!;
     out.push(
-      `| ${c.scene} | ${c.renderer}${c.emitters !== 'default' ? ` (${c.emitters})` : ''} | ${c.msPerSpp.median.toFixed(c.msPerSpp.median < 10 ? 2 : 1)} (${c.msPerSpp.min.toFixed(1)}..${c.msPerSpp.max.toFixed(1)}) | ${c.fitMitsuba ? c.fitMitsuba.k.toFixed(2) : '-'} | ${c.targetsMitsuba.map(fmtTarget).join(' | ')} | ${sci(last.relMseMitsuba)} / ${sci(last.relMsePbrt)} @${last.spp} spp |`,
+      `| ${c.scene} | ${c.renderer}${c.emitters !== 'default' ? ` (${c.emitters})` : ''} | ${c.msPerSpp.median.toFixed(c.msPerSpp.median < 10 ? 2 : 1)} (${c.msPerSpp.min.toFixed(1)}..${c.msPerSpp.max.toFixed(1)}) | ${c.fitMitsuba ? c.fitMitsuba.k.toFixed(2) : '-'} | ${c.targetsMitsuba.map(fmtTarget).join(' | ')} | ${(c.targetsMitsubaCorr.length ? c.targetsMitsubaCorr : targets.map(() => ({ target: 0, kind: 'not-reached' as const }))).map(fmtTarget).join(' | ')} | ${sci(last.relMseMitsuba)} / ${sci(last.relMsePbrt)} @${last.spp} spp | ${sci(last.relMseMitsubaCorr)} / ${sci(last.relMsePbrtCorr)} |`,
     );
   }
   out.push('');
   for (const c of cells) {
     out.push(`${c.scene} / ${c.renderer}${c.emitters !== 'default' ? ` (${c.emitters})` : ''}: floor ${sci(c.floor)}, mean ratio vs Mitsuba ${c.meanRatio.map((v) => v.toFixed(4)).join('/')}, relBias ${c.relBiasPct.toFixed(2)}%, block-mean max/rms ${(c.blockMean.maxRel * 100).toFixed(1)}%/${(c.blockMean.rmsRel * 100).toFixed(1)}%, fit r2 ${c.fitMitsuba ? c.fitMitsuba.r2.toFixed(3) : '-'} (${c.fitMitsuba?.points ?? 0} pts), repeats ${c.repeats}, valid ${c.valid}${c.plateau.mitsuba ? ', PLATEAU vs Mitsuba (bias floor, extrapolation unreliable)' : ''}${c.plateau.pbrt ? ', PLATEAU vs pbrt' : ''}`);
-    out.push('  spp | wall median (min..max) | relMSE Mitsuba | relMSE pbrt');
-    for (const r of c.rows) out.push(`  ${String(r.spp).padStart(5)} | ${fmtMs(r.wallMs)} (${fmtMs(r.wallMin)}..${fmtMs(r.wallMax)}) | ${sci(r.relMseMitsuba)} | ${sci(r.relMsePbrt)}`);
+    if (c.refNoise) out.push(`  reference noise (pbrt-vs-Mitsuba pair ${sci(c.refNoise.mitsuba.pairRelMse)}, upper bound if the renderers also differ in bias): Mitsuba ${sci(c.refNoise.mitsuba.noise)} +- ${sci(c.refNoise.mitsuba.se)}, pbrt ${sci(c.refNoise.pbrt.noise)} +- ${sci(c.refNoise.pbrt.se)}`);
+    out.push('  spp | wall median (min..max) | relMSE Mitsuba | relMSE pbrt | corrected Mitsuba | corrected pbrt');
+    for (const r of c.rows) out.push(`  ${String(r.spp).padStart(5)} | ${fmtMs(r.wallMs)} (${fmtMs(r.wallMin)}..${fmtMs(r.wallMax)}) | ${sci(r.relMseMitsuba)} | ${sci(r.relMsePbrt)} | ${sci(r.relMseMitsubaCorr)} | ${sci(r.relMsePbrtCorr)}`);
     out.push(`  targets vs pbrt: ${c.targetsPbrt.map(fmtTarget).join(' | ')}`);
   }
   return out.join('\n');
@@ -318,10 +335,15 @@ export function csvRows(cells: readonly CellAnalysis[], date: string): CsvRow[] 
     for (const r of c.rows) {
       add(`relmse_mitsuba_at_${r.spp}`, r.relMseMitsuba);
       add(`relmse_pbrt_at_${r.spp}`, r.relMsePbrt);
+      add(`relmse_mitsuba_corr_at_${r.spp}`, r.relMseMitsubaCorr);
       add(`wall_ms_median_at_${r.spp}`, r.wallMs);
     }
     add('ms_per_spp_median', c.msPerSpp.median);
+    if (c.refNoise) add('ref_noise_mitsuba', c.refNoise.mitsuba.noise);
     if (c.fitMitsuba) add('fit_k', c.fitMitsuba.k);
+    for (const t of c.targetsMitsubaCorr) {
+      if (t.ms !== undefined) rows.push({ ...base, metric: `ms_to_relmse_${t.target.toExponential(0).replace('e-', 'em')}_corr`, value: t.ms, note: `${note}; floor-corrected (P0.29), ${t.kind}` });
+    }
     for (const t of c.targetsMitsuba) {
       if (t.ms !== undefined) rows.push({ ...base, metric: `ms_to_relmse_${t.target.toExponential(0).replace('e-', 'em')}`, value: t.ms, note: `${note}; ${t.kind}` });
     }
