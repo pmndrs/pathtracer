@@ -110,6 +110,8 @@ export interface Derived {
   tex: { base?: NativeTexture; mr?: NativeTexture; emissive?: NativeTexture };
   /** `alpha_mode` mask: the shape is cut out where `opacity * alpha >= cutoff` fails; `alpha` = the base colour texture's alpha channel (absent: constant 1). */
   mask?: { opacity: number; cutoff: number; texture?: NativeTexture };
+  /** `alpha_mode` blend with a constant opacity below 1 (S12): pbrt `alpha` / Mitsuba `mask` opacity, both stochastic pass-through. */
+  blend?: number;
 }
 
 const TEXTURE_FIELDS = ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture'] as const;
@@ -155,11 +157,16 @@ export function deriveOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx)
     else tex.emissive = t;
   }
   let mask: Derived['mask'];
+  let blend: Derived['blend'];
   if (m.alphaMode === 'mask') {
     mask = { opacity: m.geometryOpacity, cutoff: m.alphaCutoff, ...(tex.base ? { texture: tex.base } : {}) };
     note(`alpha_mode mask: cut out where opacity ${m.geometryOpacity} x base colour alpha ${tex.base ? '(texture)' : '(1)'} < cutoff ${m.alphaCutoff}`);
   } else if (m.alphaMode === 'blend' && m.geometryOpacity < 1) {
-    cov('alpha blend is approximated as opaque');
+    if (tex.base) cov('alpha blend with a base colour alpha texture is approximated as opaque');
+    else {
+      blend = m.geometryOpacity;
+      note(`alpha_mode blend: stochastic pass-through with opacity ${m.geometryOpacity} (pbrt alpha, Mitsuba mask)`);
+    }
   }
   if (m.geometryOpacity < 1 && m.alphaMode === 'opaque') note('geometry_opacity < 1 ignored in opaque alpha mode (as in our renderer)');
   if (m.baseDiffuseRoughness > 0) note('base_diffuse_roughness > 0 (Oren-Nayar) is not expressible; the base is Lambertian');
@@ -201,5 +208,5 @@ export function deriveOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx)
   }
   const emission = m.emissionLuminance > 0 ? (m.emissionColor.map((c) => c * m.emissionLuminance) as unknown as Rgb) : undefined;
   if (tex.mr && anisotropic) throw new Error(`${tag}: a metallic-roughness texture with anisotropy is not exported (the roughness texture is isotropic)`);
-  return { m, base, metal, ior, alphaU, alphaV, anisotropic, coatAlpha: roughnessToAlpha(m.coatRoughness), thin: m.geometryThinWalled, transmissive, medium, emission, tex, ...(mask ? { mask } : {}) };
+  return { m, base, metal, ior, alphaU, alphaV, anisotropic, coatAlpha: roughnessToAlpha(m.coatRoughness), thin: m.geometryThinWalled, transmissive, medium, emission, tex, ...(mask ? { mask } : {}), ...(blend !== undefined ? { blend } : {}) };
 }

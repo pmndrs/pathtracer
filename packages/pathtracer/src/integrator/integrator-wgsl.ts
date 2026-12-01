@@ -1114,7 +1114,7 @@ ${counters ? `                termReason = 6u;
 ${blend ? `            skipDepth = depth;
             skipRun = alphaOrd + 1u;
 ` : ''}${tex ? `            cone = RtCone(coneW, cone.spread);
-` : ''}            ray =RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError), 0.0, ray.direction, PT_FAR);
+` : ''}            ray = RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError), 0.0, ray.direction, PT_FAR);
             continue;
         }
 ` : ''}

@@ -1,0 +1,49 @@
+{
+  "scene": "alpha-cards",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "version": "mitsuba 3.9.1",
+  "spp": 1024,
+  "seconds": 22.99,
+  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-YtDyYu/scene.xml bench/references/alpha-cards/mitsuba3-llvm_ad_rgb-1024spp.pfm llvm_ad_rgb 1024",
+  "settings": {
+    "maxDepth": 4,
+    "rrStartDepth": null,
+    "film": {
+      "width": 320,
+      "height": 240,
+      "filter": "box"
+    },
+    "integrator": "volpath",
+    "variant": "llvm_ad_rgb",
+    "rr": false,
+    "max_depth": 5,
+    "sampler": "multijitter",
+    "filter": "box 0.5",
+    "renderSeconds": 21.516846179962158,
+    "spectral": false
+  },
+  "approximations": [
+    "mitsuba: alpha-masked shapes use the `volpath` integrator (its emitter sampling passes shadow rays through a mask BSDF per point; `path` would treat the cut-out part as an occluder).",
+    "mitsuba: absorption-only interior media use the `volpath` integrator (same max_depth and rr_depth rules as `path`); homogeneous medium with sigma_t = -ln(T)/depth per RGB channel (written as scale = max sigma and rgb = sigma / max sigma, because an `rgb` medium value must lie in [0, 1]), albedo 0.",
+    "mitsuba: directional light angularRadius is ignored (delta direction).",
+    "mitsuba: material 'blend0.3': alpha_mode blend: stochastic pass-through with opacity 0.3 (pbrt alpha, Mitsuba mask)",
+    "coverage: mitsuba: material 'blend0.3': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "mitsuba: material 'blend0.5': alpha_mode blend: stochastic pass-through with opacity 0.5 (pbrt alpha, Mitsuba mask)",
+    "coverage: mitsuba: material 'blend0.5': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "mitsuba: material 'blend0.7': alpha_mode blend: stochastic pass-through with opacity 0.7 (pbrt alpha, Mitsuba mask)",
+    "coverage: mitsuba: material 'blend0.7': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "mitsuba: material 'mask0.3': alpha_mode mask: cut out where opacity 0.3 x base colour alpha (1) < cutoff 0.5",
+    "coverage: mitsuba: material 'mask0.3': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "mitsuba: material 'mask0.5': alpha_mode mask: cut out where opacity 0.5 x base colour alpha (1) < cutoff 0.5",
+    "coverage: mitsuba: material 'mask0.5': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "mitsuba: material 'mask0.7': alpha_mode mask: cut out where opacity 0.7 x base colour alpha (1) < cutoff 0.5",
+    "coverage: mitsuba: material 'mask0.7': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)"
+  ],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T17:15:23.145Z"
+}
