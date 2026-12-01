@@ -166,8 +166,12 @@ reads, but f32 error grows with distance, so the point can land slightly in fron
 the triangle: interpolate its three vertices with the barycentrics (exactly on the surface, but needs the vertex
 positions: +12 B per vertex in the surface data, plus three reads per lookup).
 
-**Suggestion: from the ray by default, triangle opt-in (`positions: true`).** Measured error so far is small (within
-2.3e-7 of scene size), and every new ray already starts with an offset.
+**Settled (P1.8, 2026-12-02): from the triangle by default (`positions: true`), from the ray opt-in (`positions: 'ray'`).** The
+original suggestion (ray by default) was reversed by V302: a point derived from the ray, or offset by the ulp step alone, can re-hit a
+large triangle from behind (ground under an opaque box 0.0129 against pbrt 1.0e-4), and decoded positions carry the per-hit
+`positionError` bound that fixes it (1.02e-4). On Tier 0 and Sponza the two modes render the same image (relMSE 8.11e-3 both).
+`'ray'` keeps a scene-wide bound (V341). Original text below: **Suggestion: from the ray by default.** Measured error was small
+(within 2.3e-7 of scene size), and every new ray already starts with an offset.
 
 | | From the ray | From the triangle |
 |---|---|---|
