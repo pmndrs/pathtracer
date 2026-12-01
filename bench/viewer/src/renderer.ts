@@ -4,6 +4,7 @@
  * panning, zooming and the EV slider cost one draw regardless of image size.
  */
 import { colormapLUT } from '../../metrics/colormap.ts';
+import { HEAT_LOG_K } from './heatmap.ts';
 import { AGX_INSET, AGX_MAX_EV, AGX_MIN_EV, AGX_OUTSET, REC2020_TO_SRGB_MATRIX, SRGB_TO_REC2020_MATRIX } from '../../metrics/tonemap.ts';
 import type { Image } from '../../src/adapter.ts';
 
@@ -19,6 +20,8 @@ export interface ViewState {
   img: [number, number];
   /** Pair index (0 = A vs B, 1 = A vs R, 2 = B vs R) for error contents; -1 = no slot. */
   pair: [number, number];
+  /** R4 heatmap mode (`counter_*` images, `heatmap.ts`): per texture (A, B, R) whether it is drawn through the turbo ramp, the shared value range and the log switch. */
+  heat?: { on: [boolean, boolean, boolean]; lo: number; hi: number; log: boolean };
 }
 
 // GLSL mat3 is column-major; the TS arrays are row-major.
@@ -35,6 +38,8 @@ uniform vec2 uRes, uSize, uCenter;
 uniform float uZoom, uSplit, uGain;
 uniform int uLayout, uContent, uToggle, uTonemap;
 uniform ivec2 uImg, uPair;
+uniform ivec3 uHeat;
+uniform vec3 uHeatRange;
 out vec4 outColor;
 
 const mat3 SRGB_TO_2020 = ${glslMat(SRGB_TO_REC2020_MATRIX)};
@@ -69,6 +74,11 @@ vec3 shade(int slot, vec2 uv){
     int i = slot == 0 ? uImg.x : uImg.y;
     vec3 c = img(i, uv);
     if (bad(c)) return vec3(1.0, 0.0, 1.0);
+    if ((i == 0 && uHeat.x != 0) || (i == 1 && uHeat.y != 0) || (i == 2 && uHeat.z != 0)) {
+      // heatNormalize() of heatmap.ts: t = u, or ln(1 + K u) / ln(1 + K) with u = (v - lo) / (hi - lo)
+      float u = uHeatRange.y > uHeatRange.x ? clamp((c.r - uHeatRange.x) / (uHeatRange.y - uHeatRange.x), 0.0, 1.0) : 0.0;
+      return lut(uLutTurbo, uHeatRange.z > 0.5 ? log(1.0 + ${HEAT_LOG_K.toFixed(1)} * u) / log(1.0 + ${HEAT_LOG_K.toFixed(1)}) : u);
+    }
     return oetf(tonemap(c * uGain));
   }
   int p = slot == 0 ? uPair.x : uPair.y;
@@ -147,7 +157,7 @@ export class GLView {
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(`link: ${gl.getProgramInfoLog(prog)}`);
     this.prog = prog;
-    for (const n of ['uT0', 'uT1', 'uT2', 'uF0', 'uF1', 'uF2', 'uLutMagma', 'uLutTurbo', 'uRes', 'uSize', 'uCenter', 'uZoom', 'uSplit', 'uGain', 'uLayout', 'uContent', 'uToggle', 'uTonemap', 'uImg', 'uPair']) {
+    for (const n of ['uT0', 'uT1', 'uT2', 'uF0', 'uF1', 'uF2', 'uLutMagma', 'uLutTurbo', 'uRes', 'uSize', 'uCenter', 'uZoom', 'uSplit', 'uGain', 'uLayout', 'uContent', 'uToggle', 'uTonemap', 'uImg', 'uPair', 'uHeat', 'uHeatRange']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     for (let i = 0; i < 3; i++) {
@@ -235,6 +245,8 @@ export class GLView {
     gl.uniform1i(this.u.uTonemap!, s.tonemap);
     gl.uniform2i(this.u.uImg!, s.img[0], s.img[1]);
     gl.uniform2i(this.u.uPair!, s.pair[0], s.pair[1]);
+    gl.uniform3i(this.u.uHeat!, s.heat?.on[0] ? 1 : 0, s.heat?.on[1] ? 1 : 0, s.heat?.on[2] ? 1 : 0);
+    gl.uniform3f(this.u.uHeatRange!, s.heat?.lo ?? 0, s.heat?.hi ?? 1, s.heat?.log ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

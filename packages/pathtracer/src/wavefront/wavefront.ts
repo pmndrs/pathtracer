@@ -149,10 +149,10 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtWavefrontOptions, '
   const why = ptwfUnsupported(integratorOptions);
   if (why) throw new Error(`PtWavefront: unsupported: ${why}`);
   const t = { prune: options.prune, shorten: options.shortenNames, minify: options.minify };
-  const walk = rtModuleWgsl(caps, { ...options.format, rayMasks: ptNeedsRayMasks(options), traceSlot: { group: 0, firstBinding: 0 } });
+  const walk = rtModuleWgsl(caps, { ...options.format, rayMasks: ptNeedsRayMasks(options), ...(requested.countWalk ? { walkCounts: true } : {}), traceSlot: { group: 0, firstBinding: 0 } });
   const full = rtModuleWgsl(caps, ptRaytracerModuleOptions(options));
   // Optional outputs (hooks, counters, AOVs; `integrator/outputs-wgsl.ts`) join the shade kernel only: it is the one that sees every vertex.
-  const outputs = ptOutputsWgsl(resolveIntegratorOptions(integratorOptions), PTWF_BINDING.counters, 'tail');
+  const outputs = ptOutputsWgsl({ ...resolveIntegratorOptions(integratorOptions), countWalk: false }, PTWF_BINDING.counters, 'tail'); // the shade kernel never walks: the walk counters are flushed by intersect and shadow
   const sampler = parts.slice(1, 2).concat(parts.slice(-1)).join('\n'); // Owen-Sobol + the sampler's ptSample2D
   // The appended integrator text is written against the split bindings; `full` (rtModuleWgsl) already has the packed ones.
   const px = (code: string): string => ((options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed' ? rtPackSceneAccess(code) : code);
@@ -162,7 +162,7 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtWavefrontOptions, '
   let shadeSecondary: RtWgslBuild | undefined;
   if (lodOn) {
     const second = ptShadingModulesWgsl({ ...options, integrator: { ...ptSecondaryIntegratorOptions(options.integrator), materialLod: 'secondary', materialLodDepth: lod.lodDepth } });
-    const secondOutputs = ptOutputsWgsl(resolveIntegratorOptions(second.integratorOptions), PTWF_BINDING.counters, 'tail');
+    const secondOutputs = ptOutputsWgsl({ ...resolveIntegratorOptions(second.integratorOptions), countWalk: false }, PTWF_BINDING.counters, 'tail');
     // R1b: with refill a queue mixes depths, so each shade kernel skips the entries of the other class (`lodGate`); the plain scheduler's depth is uniform per dispatch, no gate
     const secondWf = wf.refill ? { ...wf, lodGate: { role: 'second' as const, depth: lod.lodDepth } } : wf;
     shadeSecondary = rtTransformWgsl(px(`${stripWalkBindings(full)}\n${second.parts.join('\n')}\n${secondOutputs ? `${secondOutputs}\n` : ''}${ptwfShadeWgsl(second.integratorOptions, secondWf)}`), { ...t, keep: ['ptwfShade'] });
@@ -203,7 +203,7 @@ interface PtwfLayouts {
 function ioBindings(kernel: PtwfKernel, fuzz: boolean, counters: boolean, refill: boolean, vbuffer = false, corr = false, extra: PtwfExtraBindings = {}): number[] {
   // refill: the camera kernel (start pass) also appends to the queue, so it binds the counters (5)
   // P4.1b / P4.2a: the blue-noise texture (camera + shade: both draw sampler pairs), the previous camera (shade: motion of the primary hit) and the ReSTIR reservoirs (shade: the first vertex's light)
-  return [...(kernel === 'camera' && refill ? [0, 1, 3, 5, 6] : IO_BINDINGS[kernel]), ...(kernel === 'shade' && counters ? [PTWF_BINDING.counters] : []), ...(kernel === 'intersect' && vbuffer ? [PT_VBUFFER_BINDING] : []), ...(kernel === 'intersect' && extra.volumeOutputs ? [1] : []), ...(kernel === 'shade' && corr ? [PT_LAYER_CORR_BINDING] : []), ...(kernel === 'shade' && extra.restir ? [PT_RESTIR_SHADE_BINDING] : []), ...(kernel === 'shade' && extra.restirGi ? [PT_RESTIR_GI_SHADE_BINDING] : []), ...((kernel === 'camera' || kernel === 'shade') && extra.blueNoise ? [PT_BLUENOISE_BINDING] : []), ...(kernel === 'shade' && extra.frame ? [PT_FRAME_PARAMS_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && extra.volumeMajorant ? [PT_VOLUME_MAJORANT_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && (extra.volumeGrid || extra.volumeNanovdb) ? [PT_VOLUME_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && extra.volumeAtlas ? [PT_VOLUME_INDIRECTION_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && extra.volumeHw ? [PT_VOLUME_SAMPLER_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow' || kernel === 'shade') && extra.volumeMedia ? [PT_VOLUME_MEDIA_BINDING] : []), ...(kernel === 'shade' && extra.spectral ? [PT_SPEC_BINDING] : [])].filter((binding) => binding !== 2 || fuzz);
+  return [...(kernel === 'camera' && refill ? [0, 1, 3, 5, 6] : IO_BINDINGS[kernel]), ...((kernel === 'shade' || ((kernel === 'intersect' || kernel === 'shadow') && extra.kernelCounters)) && counters ? [PTWF_BINDING.counters] : []), ...(kernel === 'intersect' && vbuffer ? [PT_VBUFFER_BINDING] : []), ...(kernel === 'intersect' && extra.volumeOutputs ? [1] : []), ...(kernel === 'shade' && corr ? [PT_LAYER_CORR_BINDING] : []), ...(kernel === 'shade' && extra.restir ? [PT_RESTIR_SHADE_BINDING] : []), ...(kernel === 'shade' && extra.restirGi ? [PT_RESTIR_GI_SHADE_BINDING] : []), ...((kernel === 'camera' || kernel === 'shade') && extra.blueNoise ? [PT_BLUENOISE_BINDING] : []), ...(kernel === 'shade' && extra.frame ? [PT_FRAME_PARAMS_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && extra.volumeMajorant ? [PT_VOLUME_MAJORANT_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && (extra.volumeGrid || extra.volumeNanovdb) ? [PT_VOLUME_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && extra.volumeAtlas ? [PT_VOLUME_INDIRECTION_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow') && extra.volumeHw ? [PT_VOLUME_SAMPLER_BINDING] : []), ...((kernel === 'intersect' || kernel === 'shadow' || kernel === 'shade') && extra.volumeMedia ? [PT_VOLUME_MEDIA_BINDING] : []), ...(kernel === 'shade' && extra.spectral ? [PT_SPEC_BINDING] : [])].filter((binding) => binding !== 2 || fuzz);
 }
 
 /** Group 2 bindings the real-time options add (P4.1b / P4.2a): the blue-noise texture, the per-frame outputs' previous-camera uniform, the ReSTIR reservoirs. */
@@ -224,6 +224,8 @@ interface PtwfExtraBindings {
   volumeHw?: boolean;
   /** V5.2: `volumes.outputs` (the intersect kernel binds the accumulator for the primary transmittance). */
   volumeOutputs?: boolean;
+  /** R4: `counters` with alpha MASK or `countWalk`: the intersect kernel (camera / bounce cutout steps, walk counts) and the shadow kernel (shadow-ray cutout steps, walk counts) bind the counters too. */
+  kernelCounters?: boolean;
   /** V6.6: `volumes.runtimeParams` (the medium table uniform, bound in the intersect, shadow and shade kernels). */
   volumeMedia?: boolean;
   spectral?: boolean;
@@ -343,7 +345,7 @@ export class PtWavefront {
     const resolved = resolveIntegratorOptions({ ...options.integrator, ...(options.textures ? { textures: true } : {}) });
     const nano = ptVolumeNanovdb(resolved.volumes); // P1.7: the grid media read a @pmndrs/vdb pool, no texture
     const denseGrid = ptVolumeHasGrid(resolved.volumes) && !nano;
-    const extra: PtwfExtraBindings = { blueNoise: resolved.sampler === 'bluenoise', frame: resolved.frame, restir: resolved.restir, restirGi: resolved.restirGi, ...(denseGrid ? { volumeGrid: true } : {}), ...(nano ? { volumeNanovdb: true } : {}), ...(denseGrid && resolved.volumes?.densityFilter === 'hardware' ? { volumeHw: true } : {}), ...(denseGrid && resolved.volumes?.majorant === 'brick' ? { volumeMajorant: true } : {}), ...(denseGrid && resolved.volumes?.gridLayout === 'atlas' ? { volumeAtlas: true } : {}), ...(resolved.volumes?.outputs || (resolved.volumes && ptMediumsEmit(resolved.volumes.media)) ? { volumeOutputs: true } : {}), ...(resolved.volumes?.runtimeParams ? { volumeMedia: true } : {}), ...(resolved.spectral ? { spectral: true } : {}) };
+    const extra: PtwfExtraBindings = { ...(resolved.counters && (resolved.alphaMask || resolved.countWalk) ? { kernelCounters: true } : {}), blueNoise: resolved.sampler === 'bluenoise', frame: resolved.frame, restir: resolved.restir, restirGi: resolved.restirGi, ...(denseGrid ? { volumeGrid: true } : {}), ...(nano ? { volumeNanovdb: true } : {}), ...(denseGrid && resolved.volumes?.densityFilter === 'hardware' ? { volumeHw: true } : {}), ...(denseGrid && resolved.volumes?.majorant === 'brick' ? { volumeMajorant: true } : {}), ...(denseGrid && resolved.volumes?.gridLayout === 'atlas' ? { volumeAtlas: true } : {}), ...(resolved.volumes?.outputs || (resolved.volumes && ptMediumsEmit(resolved.volumes.media)) ? { volumeOutputs: true } : {}), ...(resolved.volumes?.runtimeParams ? { volumeMedia: true } : {}), ...(resolved.spectral ? { spectral: true } : {}) };
     ptWarnVolumeCapRisk('PtWavefront', resolved.volumes, undefined, resolved.volumes?.majorant === 'brick' ? options.volumeGrid?.majorant?.values : undefined);
     if (nano && !options.volumeNanovdb) throw new Error("PtWavefront: integrator.volumes.gridSource 'nanovdb' needs the `volumeNanovdb` option (a @pmndrs/vdb VDBGridPool)");
     if (extra.volumeGrid && !options.volumeGrid) throw new Error('PtWavefront: integrator.volumes has a grid medium: pass the `volumeGrid` option (resolution + density)');

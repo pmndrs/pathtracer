@@ -75,6 +75,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   const hookDemo = { wgsl: 'fn ptOnVertex(v: PtPathVertex) -> u32 { return select(PT_HOOK_CONTINUE, PT_HOOK_TERMINATE, v.depth >= 3u); }\nfn ptTerminate(v: PtPathVertex) -> vec3f { return vec3f(0.5); }' };
   for (const [name, integrator] of Object.entries(outputVariantOptions(hookDemo))) variants[`out-${name}`] = () => mk(caps, { format: {}, layout, integrator } as never);
   variants['out-pbr-albedo-all'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } }, hooks: hookDemo, counters: true, aovs: true } } as never);
+  // R4 (V590-V594): the alpha-step counters need alpha MASK; `countWalk` compiles bvh's counted walk in.
+  variants['out-counters-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, counters: true } } as never);
+  variants['out-counters-walk'] = () => mk(caps, { format: {}, layout, integrator: { counters: true, countWalk: true } } as never);
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
@@ -135,6 +138,9 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     // V-buffer primaries (P3.6): the camera kernel reads the jitter from the params, the intersect kernel resolves depth-0 paths from the V-buffer.
     vbuffer: { format: {}, layout, integrator: { primary: 'vbuffer' } },
     'tex-mask-vbuffer': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, primary: 'vbuffer' } },
+    // R4: counters with alpha MASK (intersect and shadow kernels bind the counters) and with the counted BVH walk.
+    'out-counters-mask': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, counters: true } },
+    'out-counters-walk': { format: {}, layout, integrator: { counters: true, countWalk: true } },
     'pbr-albedo': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } } } },
     'pbr-stochastic-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'stochastic', maxDepth: 64 } } } },
     // P2.32b: the fitted internal-base correction in the shade kernel.

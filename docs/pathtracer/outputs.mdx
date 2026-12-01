@@ -68,16 +68,17 @@ console.log(summary.depth, summary.shadowRays, summary.reasons.rr);
 
 | Field | What |
 | --- | --- |
-| `raw` | `PT_COUNTER_WORDS` (12) `u32` per pixel. |
+| `raw` | `PT_COUNTER_WORDS` (15) `u32` per pixel. |
 | `summary.depth` | Mean scattering events per path. |
 | `summary.extensionRays`, `summary.shadowRays` | Mean rays per path, cutout pass-throughs included. |
-| `summary.nodeVisits` | Reserved, always 0. |
+| `summary.alphaSteps`, `alphaCamera`, `alphaBounce`, `alphaShadow` | Mean alpha-cutout pass-through steps per path (camera rays, deeper rays, shadow rays); 0 without `alphaMask`. |
+| `summary.nodeVisits`, `summary.triangleTests` | Mean BVH walk steps and ray-triangle tests per path, with `countWalk: true` (bvh's counted walk, every ray is walked twice); else 0. |
 | `summary.reasons` | Fraction of paths per end reason: `escaped`, `absorbed`, `maxDepth`, `rr`, `hook`, `invalid`, `maskOverflow`. The fractions sum to 1. |
 
-`ptCounterImage(raw, width, height, samples, word)` turns one counter into a per-sample image for a heat map. The word indices are in `PT_COUNTER`, the reasons in `PT_TERM`.
+`ptCounterImage(raw, width, height, samples, word)` turns one counter into a per-sample image for a heat map (`ptCounterImageSum` adds several words, as the alpha-step image does). The word indices are in `PT_COUNTER`, the reasons in `PT_TERM`. The bench viewer opens `counter_*` PFMs as heat maps.
 
 > [!WARNING]
-> Counters cost time inside the kernel. `pt.instrumented` is `true` for such a kernel: never report its timings. The wavefront refuses counters with alpha cutouts.
+> Counters cost time inside the kernel. `pt.instrumented` is `true` for such a kernel: never report its timings; `countWalk` doubles the walks on top.
 
 ## Frame planes
 
