@@ -42,6 +42,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
     variants[`pbr-${name}`] = () => mk(caps, { format: {}, layout, ...mat(layered) } as never);
     variants[`pbr-${name}-coatedMetal`] = () => mk(caps, { format: {}, layout, ...mat(layered, { coatedMetal: true }) } as never);
   }
+  // V610: stochastic coat / transmission weight blend (new files only; the variants above are the byte-identity check).
+  variants['pbr-albedo-wblend'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' }, weightBlend: 'stochastic' } } } as never);
   // P2.32b: the fitted internal-base correction (lut: const array, texture: group 2 binding 10); the variants above stay byte-identical.
   for (const albedoCorrection of ['lut', 'texture'] as const) variants[`pbr-albedoInternal-corr-${albedoCorrection}`] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo', albedoBase: 'internal', albedoCorrection }) } as never);
   // Anisotropic metals (P2.26): the layout carries tangents and the material table has an anisotropic metal.
@@ -136,6 +138,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     vbuffer: { format: {}, layout, integrator: { primary: 'vbuffer' } },
     'tex-mask-vbuffer': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, primary: 'vbuffer' } },
     'pbr-albedo': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } } } },
+    'pbr-albedo-wblend': { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' }, weightBlend: 'stochastic' } } },
     'pbr-stochastic-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'stochastic', maxDepth: 64 } } } },
     // P2.32b: the fitted internal-base correction in the shade kernel.
     'pbr-albedoInternal-corr-lut': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'lut' } } } },

@@ -30,7 +30,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   const { integrator: extra = {}, layered, materialProbes = [], ...rest } = overrides;
   const inputs = scene.input.materials;
   const records = inputs.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m));
-  const features = ptMaterialFeatures([...records, ...materialProbes.map((m) => createMaterial(m))]);
+  const features = ptMaterialFeatures([...records, ...materialProbes.map((m) => createMaterial(m))], extra.materials?.weightBlend ? { weightBlend: extra.materials.weightBlend } : undefined);
   const alphaMask = !!scene.copy.textureLayout && records.some((m) => m.alphaMode === ALPHA_MODE.mask);
   const envMap = !!scene.input.environment?.map;
   const integrator: PtIntegratorOptions = {

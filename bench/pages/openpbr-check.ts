@@ -92,17 +92,27 @@ const TABLE: RtMaterialInput[] = [
   { conductorEtaK: true, conductorEta: [0.2, 0.9, 1.1], conductorK: [3.9, 2.4, 2.1], metalness: 1, specularRoughness: 0.35, specularAnisotropy: 0.6 },
   { metalness: 1, baseColor: [1, 1, 1], specularRoughness: 0.84, specularAnisotropy: 1 },
   { metalness: 0.5, baseColor: [0.8, 0.5, 0.2], specularRoughness: 0.2, specularAnisotropy: 0.3 },
+  // V610 fractional layer weights (the threshold adapter reads them at 0.5; the stochastic one picks with probability = weight)
+  { transmissionWeight: 0.5, ior: 1.5, specularRoughness: 0.2, baseColor: [0.4, 0.4, 0.4] },
+  { transmissionWeight: 0.3, ior: 1.5, specularRoughness: 0, thinWalled: true, transmissionColor: [0.3, 0.6, 0.9], baseColor: [0.4, 0.4, 0.4] },
+  { baseColor: [0.6, 0.3, 0.2], specularRoughness: 0.44, coatWeight: 0.5, coatRoughness: 0.05, coatIor: 1.6 },
+  { metalness: 1, baseColor: [0.9, 0.6, 0.25], specularRoughness: 0.35, coatWeight: 0.4, coatRoughness: 0.1, coatIor: 1.5 },
+  { metalness: 0.5, baseColor: [0.8, 0.8, 0.8], specularRoughness: 0.3, coatWeight: 0.6, coatRoughness: 0.1, coatIor: 1.5, transmissionWeight: 0.7 },
 ];
 
 const U_VALUES = [0, 0.29, 0.5, 0.71, 0.999];
+/** V610: the weight-blend pair (x: transmission pick, y: coat pick) used with the u value of the same index. */
+const WB_VALUES: readonly [number, number][] = [[0.05, 0.9], [0.33, 0.57], [0.52, 0.47], [0.69, 0.22], [0.99, 0.01]];
+const WB_OPTIONS: PtMaterialOptions = { ...OPTIONS, weightBlend: 'stochastic' };
 
-async function checkAdapter(device: GPUDevice, ptol: number): Promise<void> {
+async function checkAdapter(device: GPUDevice, ptol: number, options: PtMaterialOptions = OPTIONS, tag = 'adapter'): Promise<void> {
+  const wb = options.weightBlend === 'stochastic';
   const base = sceneDescToCopyInput(quadLight);
   const input = { meshes: base.meshes, instances: base.instances, materials: [...base.materials, ...TABLE], sun: null, environment: null };
   const copy = buildSceneCopy(input);
   const buffers = uploadSceneCopy(device, copy, { label: 'openpbr-check' });
   const count = copy.materials.length;
-  const code = `${rtSceneWgsl({ group: 0, firstBinding: 0, sampling: true })}${ptBsdfWgsl({ thin: true, aniso: true })}${ptLayeredWgsl({ ...OPTIONS.layered, conductorBase: true })}${ptLayeredDispatchWgsl(true)}${ptBsdfAdapterWgsl(OPTIONS)}
+  const code = `${rtSceneWgsl({ group: 0, firstBinding: 0, sampling: true })}${ptBsdfWgsl({ thin: true, aniso: true })}${ptLayeredWgsl({ ...options.layered, conductorBase: true })}${ptLayeredDispatchWgsl(true)}${ptBsdfAdapterWgsl(options)}
 @group(1) @binding(0) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(64)
 fn adapter(@builtin(global_invocation_id) id: vec3u) {
@@ -112,7 +122,8 @@ fn adapter(@builtin(global_invocation_id) id: vec3u) {
   let ui = i % ${U_VALUES.length}u;
   var us = array<f32, ${U_VALUES.length}>(${U_VALUES.map((u) => `${u}`.includes('.') ? `${u}` : `${u}.0`).join(', ')});
   let m = rtMaterial(mat);
-  let p = ptBsdfFromMaterial(m, us[ui]);
+  ${wb ? `var ws = array<vec2f, ${WB_VALUES.length}>(${WB_VALUES.map((w) => `vec2f(${w[0]}, ${w[1]})`).join(', ')});
+  let p = ptBsdfFromMaterial(m, us[ui], ws[ui]);` : 'let p = ptBsdfFromMaterial(m, us[ui]);'}
   let s = ptMediumSigma(m);
   let o = i * 20u;
   out[o] = f32(p.kind); out[o + 1u] = p.ior; out[o + 2u] = p.alpha.x; out[o + 3u] = p.alpha.y;
@@ -141,7 +152,7 @@ fn adapter(@builtin(global_invocation_id) id: vec3u) {
   for (let id = 0; id < count; id++) {
     const m = copy.materials[id]!;
     for (let ui = 0; ui < U_VALUES.length; ui++) {
-      const p = ptBsdfFromMaterial(m, OPTIONS, U_VALUES[ui] as number);
+      const p = ptBsdfFromMaterial(m, options, U_VALUES[ui] as number, wb ? WB_VALUES[ui] : undefined);
       kinds.add(p.kind);
       const g = got.subarray((id * U_VALUES.length + ui) * 20);
       const sigma = ptMediumSigma(m);
@@ -150,14 +161,14 @@ fn adapter(@builtin(global_invocation_id) id: vec3u) {
         const idx = k; // contiguous: kind, ior, alpha(2), reflectance(3), eta(3), k(3), sigma(3)
         if (rel(g[idx] as number, cv, 1e-4) > ptol) {
           bad++;
-          note(`adapter material ${id} u ${U_VALUES[ui]} field ${k}: gpu ${g[idx]} cpu ${cv}`);
+          note(`${tag} material ${id} u ${U_VALUES[ui]} field ${k}: gpu ${g[idx]} cpu ${cv}`);
         }
       });
     }
   }
-  metrics.adapter_mismatch = bad;
-  metrics.adapter_cases = total;
-  metrics.adapter_kinds = kinds.size;
+  metrics[`${tag}_mismatch`] = bad;
+  metrics[`${tag}_cases`] = total;
+  metrics[`${tag}_kinds`] = kinds.size;
 }
 
 /** P2.26: `ptFrameFromTangent` (WGSL) against the TS twin on random normals, tangents (incl. degenerate) and rotations. */
@@ -359,6 +370,7 @@ try {
   const device = await adapter.requestDevice();
   deviceErrors = watchDevice(device);
   await checkAdapter(device, ptol);
+  await checkAdapter(device, ptol, WB_OPTIONS, 'adapter_wblend'); // V610
   await checkFrame(device, count);
   await checkLobes(device, count, ptol, tol);
   await checkLobes(device, count, ptol, tol, { layering: 'stochastic', maxDepth: 64, nSamples: 1, exitMis: 'pbrt' }, 'stochastic_');

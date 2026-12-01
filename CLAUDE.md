@@ -234,6 +234,9 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   `shade: true` already appends `rtLightSampleWgsl`; appending it again declares it twice.
 - pt's material adapter thresholds metalness at 0.5 and makes non-metals pure Lambert (no dielectric lobe): compare
   `rtShade` FULL with pt only on diffuse or eta/k conductor materials.
+- OpenPBR mode cuts a fractional `coatWeight` / `transmissionWeight` at 0.5 unless the kernel has `materials.weightBlend: 'stochastic'` (V610; `pt_weight_blend=stochastic`; give `ptMaterialFeatures(table, { weightBlend })` the same
+  setting or the lobes a weight in (0, 0.5) needs are not compiled). A scene whose layers are fractional (a weight map, a 0.3 coat) reads 4-100% off pbrt / Mitsuba without it (`wblend-*` scenes, `--page weight-blend-check`).
+  A weight of exactly 0.5 is a knife edge in the default mode (f64 features vs the unorm16 record, V614). The pick has its own sampler pair (`ptWeightPair`); ReSTIR and `materialLod: 'secondary'` refuse it.
 - Mitsuba 3's `envmap` looks rows up at `v * (H - 1)` (not `v * H - 0.5`): a `0.5 - v` texel vertical shift, +0.4% on a
   sun-lit plane. The exporter pre-warps the rows (`equirectForMitsuba`, V50); any new `hdri` Mitsuba reference needs it.
   To separate lookup from shading bias, render a diffuse plane under the map (no occluders): radiance = rho/pi * the

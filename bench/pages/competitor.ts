@@ -101,6 +101,7 @@ try {
     ...(args['pt_layer_depth'] ? { layerDepth: numberArg(args, 'pt_layer_depth', 64) } : {}),
     ...(args['pt_layer_thickness'] ? { layerThickness: numberArg(args, 'pt_layer_thickness', 1e-6) } : {}),
     ...(args['pt_tint'] ? { transmissionTint: args['pt_tint'] !== '0' } : {}),
+    ...(args['pt_weight_blend'] ? { weightBlend: args['pt_weight_blend'] === 'stochastic' ? ('stochastic' as const) : ('threshold' as const) } : {}),
     ...(args['pt_lod'] ? { materialLod: args['pt_lod'] === 'secondary' ? ('secondary' as const) : ('full' as const) } : {}),
     ...(args['pt_lod_depth'] ? { materialLodDepth: numberArg(args, 'pt_lod_depth', 1) } : {}),
     ...(args['pt_spectral'] && args['pt_spectral'] !== '0' ? { spectral: { ...(args['pt_spectral_res'] ? { res: numberArg(args, 'pt_spectral_res', 64) } : {}), ...(args['pt_spectral'] === 'nodisp' ? { dispersion: false } : {}) } } : {}),
