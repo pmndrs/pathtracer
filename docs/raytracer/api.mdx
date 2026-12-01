@@ -40,6 +40,7 @@ The input types are described in [Scenes](/concepts/scenes), [Materials](/concep
 | `lightSelectionWeights`, `parseLightSelection` | function | Light-selection strategies (`'pbrt'`, `'power'`, `'kind'`, capped). |
 | `buildAliasTable`, `sampleAlias` | function | Vose alias table and its sampler (CPU). |
 | `buildEnvMapTable`, `envMapMean` | function | Sampling tables and mean radiance of an equirect environment map. |
+| `buildTexturedEmitterTable`, `sampleTexturedEmitter`, `texturedEmitterDensity` | function | Luminance table of a textured emissive triangle (`SceneCopyOptions.texturedEmitters: 'luminance'`), its sampler and its density at a point (CPU twins). |
 | `SceneCopyInput`, `SceneCopyMesh`, `SceneCopyInstance`, `SceneCopyOptions`, `RtMaterialInput`, `SunInput`, `EnvironmentInput`, `TextureInput`, `TextureOptions` | type | Inputs. |
 | `SceneCopy`, `SceneCopyBuffers`, `RtMaterial`, `RtLight` | type | Outputs. |
 

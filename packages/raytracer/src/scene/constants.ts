@@ -121,7 +121,12 @@ export const LIGHT_MAP_MODE = {
 } as const;
 
 export const LIGHT_KIND = { triangle: 0, sun: 1, environment: 2 } as const;
-export const LIGHT_FLAG = { twoSided: 1 } as const;
+/**
+ * `textured` (P1.4c6): a triangle whose material has an emission texture (`texturedEmitters` scene copy option). Its record words 16 and 17
+ * (the radiance slot) hold, as raw u32, the word index in `data` of its sampling table and the table's grid size N (0 = uniform area sampling,
+ * no table); the radiance is read from the texture at the sampled point (textured-emitter.ts).
+ */
+export const LIGHT_FLAG = { twoSided: 1, textured: 2 } as const;
 
 export const LIGHT_RECORD_VEC4S = 6;
 export const LIGHT_RECORD_BYTES = 96;
