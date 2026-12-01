@@ -26,7 +26,7 @@
  * Not yet (P3.3+): compaction, octant binning, material sorting, subgroup-aggregated appends. Refill and layers (P3.2) are the `PtwfConfig` variants of the
  * kernels: inline refill restarts a finished slot in the shade kernel, batch refill dispatches the camera kernel over the film from the args kernel's decision.
  */
-import { PT_ESCAPED_WGSL, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, PT_VISIBLE_MASKED_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
+import { PT_ESCAPED_WGSL, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
 import { ptFrameAddWgsl, ptHookVertexExpr, ptHooksWgsl, ptHookWantsRadiance } from '../integrator/outputs-wgsl.ts';
 import { PT_RESTIR_OCT_WGSL, PT_RESTIR_SHADE_BINDING, PT_RESTIR_UNPACK_WGSL } from '../restir/restir-wgsl.ts';
 import { PT_RESTIR_GI_SHADE_BINDING, ptRestirGiShadeWgsl } from '../restir/restir-gi-wgsl.ts';
@@ -512,6 +512,10 @@ ${frEmit ? `    let fb = ptFrameBase(n);
 function ptwfIntersectMaskWgsl(o: ResolvedIntegratorOptions, wf: PtwfConfig): string {
   const medium = !!o.materials?.features.medium;
   const indirect = ptMaskIndirect(o);
+  const tex = o.textures;
+  const blend = o.alphaBlend;
+  // BLEND random: pixel + sample + seed + (depth, ordinal of the skip on this ray) as in the megakernel. Refill modes do not know the sample here: the ray's own bits stand in.
+  const blendRand = `ptBlendRand(vec2u(path % ptParams.dims.x, path / ptParams.dims.x), ${wf.refill ? 'bitcast<u32>(st.origin.x) ^ (bitcast<u32>(st.dir.y) * 0x85ebca6bu) ^ (bitcast<u32>(st.origin.z) * 0xc2b2ae35u)' : 'ptParams.dims.z'}, ptParams.dims.w, st.depth * 65u + skips)`;
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
 ${bindings(['params', 'state', 'hit', 'count', 'queue'])}
@@ -544,14 +548,16 @@ ${o.primary === 'vbuffer' ? `    var hit: RtHit;
             break;
         }
         let m = rtMaterial(hit.material);
-        if (m.alphaMode != RT_ALPHA_MASK) {
+        if (m.alphaMode != RT_ALPHA_MASK${blend ? ' && m.alphaMode != RT_ALPHA_BLEND' : ''}) {
             break;
         }
-        let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_UV | RT_SURF_TEXFRAME);
+${tex ? `        let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_UV | RT_SURF_TEXFRAME);
         let coneW = rtConeAt(RtCone(st.coneWidth, st.coneSpread), hit.t);
         let fp = select(0.0, coneW * surf.uvDensity / max(abs(dot(hit.normal, ray.direction)), 0.001)${wf.lodTexDepth !== undefined ? ` * select(1.0, ${PT_LOD_TEX_BIAS}, st.depth >= ${wf.lodTexDepth}u)` : ''}, PT_TEX_CONE);
         let a = rtApplyMaterialTextures(m, surf.uv, fp);
-        if (!(a.opacity < a.alphaCutoff)) {
+` : `        let surf = rtSurface(hit, ray, RT_SURF_POSITION);
+        let a = m;
+`}        if (!(${blend ? `(m.alphaMode == RT_ALPHA_MASK && a.opacity < a.alphaCutoff) || (m.alphaMode == RT_ALPHA_BLEND && ${blendRand} >= a.opacity)` : 'a.opacity < a.alphaCutoff'})) {
             break;
         }
 ${medium ? `        st.beta = st.beta * exp(-st.sigma * hit.t);
@@ -560,8 +566,8 @@ ${medium ? `        st.beta = st.beta * exp(-st.sigma * hit.t);
             over = 1u;
             break;
         }
-        st.coneWidth = coneW;
-        st.origin = ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError);
+${tex ? `        st.coneWidth = coneW;
+` : ''}        st.origin = ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError);
         moved = true;
         ray = RtRay(st.origin, 0.0, ray.direction, PT_FAR);
         hit = rtClosest(ray, RT_MASK_ALL);
@@ -588,7 +594,7 @@ export function ptwfShadowWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig
 ${PT_PARAMS_WGSL}
 ${bindings(['params', 'accum', 'count', 'queue', 'shadow'])}
 ${masked || weighted ? `${ptCommonHeadWgsl(o)}
-${masked || ptShadowNeedsScene(o) ? PT_VISIBLE_MASKED_WGSL : ''}${ptShadowWeightWgsl(o)}` : ''}${onRadiance ? `${ptHooksWgsl(options.hooks ?? null)}\n` : ''}${o.frame ? `${ptFrameAddWgsl()}\n` : ''}${commonWgsl(wf)}
+${masked || ptShadowNeedsScene(o) ? ptVisibleMaskedWgsl(o) : ''}${ptShadowWeightWgsl(o)}` : ''}${onRadiance ? `${ptHooksWgsl(options.hooks ?? null)}\n` : ''}${o.frame ? `${ptFrameAddWgsl()}\n` : ''}${commonWgsl(wf)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfShadow(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
