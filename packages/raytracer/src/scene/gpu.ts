@@ -3,8 +3,8 @@
  * Nothing here runs in the frame loop: a scene change is a rebuild + upload, never a readback.
  */
 import { Downsampler } from '@pmndrs/downsampler/webgpu';
-import { DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
-import { packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
+import { DEFAULT_SCENE_PACKING, SCENE_CHUNK_LOG2_MAX, SCENE_CHUNK_LOG2_MIN, parseScenePacking, sceneCopyChunkedPacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyPacking } from './constants.ts';
+import { chunkSceneData, packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
 import { textureTableSize, type SceneTextures, type TextureLayout, type TextureWrap } from './texture.ts';
 
 // GPUBufferUsage bits, spelled out so this module loads in Node (tests) where the WebGPU globals do not exist.
@@ -49,11 +49,13 @@ export interface SceneTextureBuffers {
 
 export interface SceneCopyBuffers {
   readonly packing: SceneCopyPacking;
-  /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`). */
+  /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`; absent with chunked data, see `dataChunks`). */
   readonly table?: GPUBuffer;
   readonly data?: GPUBuffer;
-  /** `packed` only: header + table + data in one buffer (`rtScene`). */
+  /** `packed` only: header + table + data in one buffer (`rtScene`); with chunked data header + table only. */
   readonly packed?: GPUBuffer;
+  /** Chunked data (P1.4e, `packing: 'split:KxN' | 'packed:KxN'`): the K data buffers `rtSceneData0..K-1`, each `2^N` words except the last (which holds the rest, at least 16 bytes). */
+  readonly dataChunks?: readonly GPUBuffer[];
   /** Bytes of the scene copy's storage buffer(s) (the packed one includes its header and the data's padding). */
   readonly storageBytes: number;
   readonly layout: SceneCopy['layout'];
@@ -67,7 +69,10 @@ export interface UploadSceneCopyOptions {
   label?: string;
   /** Add COPY_SRC (tests that read the buffers back). Default false. */
   copySrc?: boolean;
-  /** `split` (two buffers) or `packed` (one: frees a storage binding in every kernel, needs the whole scene copy under one binding limit). Default `DEFAULT_SCENE_PACKING`. The kernels must be built with the same packing. */
+  /**
+   * `split` (two buffers) or `packed` (one: frees a storage binding in every kernel, needs the whole scene copy under one binding limit). Default `DEFAULT_SCENE_PACKING`. The kernels must be built with the same packing.
+   * A chunked packing (`'split:KxN'` / `'packed:KxN'`, P1.4e) splits the data over K bindings for a scene copy past the binding limit: pick it with `chooseSceneCopyPacking`, build the kernels with the same string.
+   */
   packing?: SceneCopyPacking;
   /**
    * Fills mip levels 1+ of the texture arrays on the GPU. Default (a scene copy built with `textures: { mips: 'gpu' }`, the default):
@@ -106,17 +111,69 @@ export function sceneCopyBindingLimit(device: GPUDevice): number {
   return Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
 }
 
-/** Writes the scene copy to two new storage buffers (or one, packed). Fails clearly when a buffer would exceed the device's binding size. */
+/** Device facts `chooseSceneCopyPacking` reads (a `GPUDevice` has them). */
+export interface SceneCopyDeviceLimits {
+  limits: Pick<GPUSupportedLimits, 'maxStorageBufferBindingSize' | 'maxBufferSize'> & Partial<Pick<GPUSupportedLimits, 'maxStorageBuffersPerShaderStage'>>;
+}
+
+export interface ChooseScenePackingOptions {
+  /** Where the table lives: `split` or `packed` (default: `DEFAULT_SCENE_PACKING`). */
+  base?: 'split' | 'packed';
+  /** Force chunking with chunks of `2^N` words (tests; also a way to spread a big scene over smaller buffers). Default: chunk only when the unchunked packing does not fit. */
+  chunkWordsLog2?: number;
+  /** Binding size cap in bytes (default: the device's, `sceneCopyBindingLimit`). */
+  bindingLimit?: number;
+  /**
+   * Storage buffers the rest of the kernel binds in the same stage (the bvh walk 3-4, the integrator's io, hooks...). With `stageLimit` they make the budget: scene buffers + this must
+   * not exceed it, else a RangeError names the numbers (chunks cost a binding each; Chrome on Apple allows 10 per stage whatever the device reports, pass `stageLimit: 10` there).
+   */
+  otherStorageBuffers?: number;
+  /** Storage buffers per shader stage the target allows (default: the device's `maxStorageBuffersPerShaderStage`). */
+  stageLimit?: number;
+}
+
+const mib = (n: number) => `${(n / 2 ** 20).toFixed(1)} MiB`;
+
+/**
+ * The packing to build kernels and `uploadSceneCopy` with (P1.4e): the plain `base` while the scene copy fits one binding, else a chunked packing whose chunks are as large as the
+ * binding limit allows (a power of two words, `2^N`), as many as the data needs. K is chosen here, from the size and the limit; every kernel for this scene must then be built with
+ * the returned string. Throws a RangeError when the table alone is over the limit (the table is not chunked), when a chunk would not fit the binding limit, or when the table +
+ * K chunks would not fit the stage's storage buffer budget.
+ */
+export function chooseSceneCopyPacking(device: SceneCopyDeviceLimits, copy: Pick<SceneCopy, 'table' | 'data'>, options: ChooseScenePackingOptions = {}): SceneCopyPacking {
+  const base = options.base ?? (scenePackingIsPacked(DEFAULT_SCENE_PACKING) ? 'packed' : 'split');
+  const limit = options.bindingLimit ?? Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+  const stageLimit = options.stageLimit ?? device.limits.maxStorageBuffersPerShaderStage;
+  const other = options.otherStorageBuffers ?? 0;
+  if (options.chunkWordsLog2 === undefined) {
+    const bytes = base === 'packed' ? packedSceneCopyBytes(copy) : Math.max(copy.table.byteLength, Math.ceil(copy.data.byteLength / 16) * 16);
+    if (bytes <= limit) return base;
+  }
+  const tableBytes = base === 'packed' ? packedSceneCopyBytes(copy, { dataInline: false }) : Math.max(16, copy.table.byteLength);
+  if (tableBytes > limit) throw new RangeError(`the scene copy's table is ${mib(tableBytes)}, over the storage binding limit of ${mib(limit)}; only the data region is chunked`);
+  const log2 = options.chunkWordsLog2 ?? Math.min(SCENE_CHUNK_LOG2_MAX, Math.floor(Math.log2(limit / 4)));
+  if (!Number.isInteger(log2) || log2 < SCENE_CHUNK_LOG2_MIN || log2 > SCENE_CHUNK_LOG2_MAX) throw new RangeError(`chunk size 2^${log2} words is outside 2^${SCENE_CHUNK_LOG2_MIN}..2^${SCENE_CHUNK_LOG2_MAX}`);
+  if (4 * 2 ** log2 > limit) throw new RangeError(`chunks of 2^${log2} words (${mib(4 * 2 ** log2)}) are over the storage binding limit of ${mib(limit)}`);
+  const chunks = Math.max(1, Math.ceil(copy.data.length / 2 ** log2));
+  const buffers = 1 + chunks;
+  if (stageLimit !== undefined && buffers + other > stageLimit) {
+    throw new RangeError(`the data (${mib(copy.data.byteLength)}) needs ${chunks} chunks of ${mib(4 * 2 ** log2)}: ${buffers} scene copy storage buffers + ${other} other = ${buffers + other}, over the ${stageLimit} storage buffers per shader stage`);
+  }
+  return sceneCopyChunkedPacking(base, chunks, log2);
+}
+
+/** Writes the scene copy to two new storage buffers (or one, packed; or the table and K data chunks, see `chooseSceneCopyPacking`). Fails clearly when a buffer would exceed the device's binding size. */
 export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: UploadSceneCopyOptions = {}): SceneCopyBuffers {
   const label = options.label ?? 'rt scene';
   const limit = sceneCopyBindingLimit(device);
   const packing = options.packing ?? DEFAULT_SCENE_PACKING;
   const byteLength = copy.byteLength + (copy.textures?.byteLength ?? 0);
+  if (parseScenePacking(packing).chunks > 0) return uploadChunked(device, copy, { ...options, label, packing, limit, byteLength });
   if (packing === 'packed') {
     const bytes = packedSceneCopyBytes(copy);
     if (bytes > limit) {
       const mib = (n: number) => `${(n / 2 ** 20).toFixed(1)} MiB`;
-      throw new RangeError(`${label}: the packed scene copy is ${mib(bytes)} (table ${mib(copy.table.byteLength)} + data ${mib(copy.data.byteLength)}), over the device's storage binding limit of ${mib(limit)}; packing: 'split' binds them separately (each under the limit: table ${copy.table.byteLength <= limit ? 'fits' : 'does not fit'}, data ${copy.data.byteLength <= limit ? 'fits' : 'does not fit'}; chunking is a later task)`);
+      throw new RangeError(`${label}: the packed scene copy is ${mib(bytes)} (table ${mib(copy.table.byteLength)} + data ${mib(copy.data.byteLength)}), over the device's storage binding limit of ${mib(limit)}; packing: 'split' binds them separately (each under the limit: table ${copy.table.byteLength <= limit ? 'fits' : 'does not fit'}, data ${copy.data.byteLength <= limit ? 'fits' : 'does not fit'}; a chunked packing (chooseSceneCopyPacking, 'packed:KxN') splits the data over several bindings)`);
     }
     const packedCopy = packSceneCopy(copy);
     const packed = device.createBuffer({ label: `${label} packed`, size: Math.max(16, packedCopy.byteLength), usage: STORAGE | COPY_DST | (options.copySrc ? COPY_SRC : 0) });
@@ -137,7 +194,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   }
   const make = (name: string, data: Uint32Array) => {
     const size = Math.max(16, Math.ceil(data.byteLength / 16) * 16);
-    if (size > limit) throw new RangeError(`${label} ${name}: ${size} bytes exceeds the device's storage binding limit of ${limit} (chunking is a later task)`);
+    if (size > limit) throw new RangeError(`${label} ${name}: ${size} bytes exceeds the device's storage binding limit of ${limit} (a chunked packing, see chooseSceneCopyPacking, splits the data over several bindings)`);
     const buffer = device.createBuffer({ label: `${label} ${name}`, size, usage: STORAGE | COPY_DST | (options.copySrc ? COPY_SRC : 0) });
     device.queue.writeBuffer(buffer, 0, data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
     return buffer;
@@ -161,6 +218,51 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   };
 }
 
+/** `uploadSceneCopy` with chunked data: the table (or header + table) in one buffer, the data in K buffers of `2^N` words (the last holds the rest). */
+function uploadChunked(device: GPUDevice, copy: SceneCopy, o: { label: string; packing: SceneCopyPacking; limit: number; byteLength: number; copySrc?: boolean; mipGenerator?: RtMipGenerator }): SceneCopyBuffers {
+  const { label, packing, limit } = o;
+  const { base, chunks, chunkWordsLog2 } = parseScenePacking(packing);
+  const usage = STORAGE | COPY_DST | (o.copySrc ? COPY_SRC : 0);
+  const stage = device.limits.maxStorageBuffersPerShaderStage;
+  if (stage !== undefined && 1 + chunks > stage) throw new RangeError(`${label}: ${packing} binds ${1 + chunks} storage buffers (table + ${chunks} data chunks), over the device's ${stage} per shader stage`);
+  if (4 * 2 ** chunkWordsLog2 > limit) throw new RangeError(`${label}: ${packing} chunks of ${mib(4 * 2 ** chunkWordsLog2)} are over the device's storage binding limit of ${mib(limit)}`);
+  const pieces = chunkSceneData(copy.data, chunks, chunkWordsLog2);
+  const tableBytes = base === 'packed' ? packedSceneCopyBytes(copy, { dataInline: false }) : Math.max(16, copy.table.byteLength);
+  if (tableBytes > limit) throw new RangeError(`${label}: the table is ${mib(tableBytes)}, over the device's storage binding limit of ${mib(limit)} (only the data is chunked)`);
+  let table: GPUBuffer | undefined;
+  let packed: GPUBuffer | undefined;
+  let head: GPUBuffer;
+  if (base === 'packed') {
+    const words = packSceneCopy(copy, { dataInline: false }).words;
+    head = packed = device.createBuffer({ label: `${label} packed table`, size: Math.max(16, words.byteLength), usage });
+    device.queue.writeBuffer(packed, 0, words.buffer as ArrayBuffer, words.byteOffset, words.byteLength);
+  } else {
+    head = table = device.createBuffer({ label: `${label} table`, size: Math.max(16, Math.ceil(copy.table.byteLength / 16) * 16), usage });
+    device.queue.writeBuffer(table, 0, copy.table.buffer as ArrayBuffer, copy.table.byteOffset, copy.table.byteLength);
+  }
+  const dataChunks = pieces.map((piece, c) => {
+    const buffer = device.createBuffer({ label: `${label} data ${c}/${chunks}`, size: Math.max(16, Math.ceil(piece.byteLength / 16) * 16), usage });
+    if (piece.byteLength) device.queue.writeBuffer(buffer, 0, piece.buffer as ArrayBuffer, piece.byteOffset, piece.byteLength);
+    return buffer;
+  });
+  const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, o.mipGenerator, o.copySrc) : undefined;
+  return {
+    packing,
+    ...(table ? { table } : {}),
+    ...(packed ? { packed } : {}),
+    dataChunks,
+    storageBytes: head.size + dataChunks.reduce((sum, b) => sum + b.size, 0),
+    layout: copy.layout,
+    byteLength: o.byteLength,
+    ...(textures ? { textures } : {}),
+    destroy() {
+      head.destroy();
+      dataChunks.forEach((b) => b.destroy());
+      destroySceneTextures(textures);
+    },
+  };
+}
+
 /**
  * Rewrites a scene copy into the buffers of an earlier upload when it fits (a rebuilt copy after instances moved or the lights changed: P1.4b has no
  * incremental update yet). Returns false, writing nothing, when the new copy needs bigger buffers or the texture layout changed: upload again then.
@@ -168,6 +270,28 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
  * header's `dataBase` says where it is). The texture arrays are not touched. Needs `COPY_DST` (always set by `uploadSceneCopy`).
  */
 export function writeSceneCopy(device: GPUDevice, buffers: SceneCopyBuffers, copy: SceneCopy): boolean {
+  if (buffers.dataChunks) {
+    // Chunked data: the table region is rewritten in place, every chunk too; a copy whose data needs more chunks than uploaded (or more bytes in one) needs a new upload (and a new kernel: K is in the packing).
+    const { base, chunks, chunkWordsLog2 } = parseScenePacking(buffers.packing);
+    if (copy.data.length > chunks * 2 ** chunkWordsLog2) return false;
+    const pieces = chunkSceneData(copy.data, chunks, chunkWordsLog2);
+    const uploaded = buffers.dataChunks;
+    if (pieces.some((piece, c) => (uploaded[c] as GPUBuffer).size < Math.max(16, Math.ceil(piece.byteLength / 16) * 16))) return false;
+    if (base === 'packed') {
+      const head = buffers.packed as GPUBuffer;
+      if (head.size < Math.max(16, packedSceneCopyBytes(copy, { dataInline: false }))) return false;
+      const words = packSceneCopy(copy, { dataInline: false }).words;
+      device.queue.writeBuffer(head, 0, words.buffer as ArrayBuffer, words.byteOffset, words.byteLength);
+    } else {
+      const head = buffers.table as GPUBuffer;
+      if (head.size < Math.max(16, copy.table.byteLength)) return false;
+      device.queue.writeBuffer(head, 0, copy.table.buffer as ArrayBuffer, copy.table.byteOffset, copy.table.byteLength);
+    }
+    pieces.forEach((piece, c) => {
+      if (piece.byteLength) device.queue.writeBuffer(uploaded[c] as GPUBuffer, 0, piece.buffer as ArrayBuffer, piece.byteOffset, piece.byteLength);
+    });
+    return true;
+  }
   if (buffers.packing === 'packed') {
     const packed = buffers.packed as GPUBuffer;
     if (packed.size < Math.max(16, packedSceneCopyBytes(copy))) return false;
@@ -247,7 +371,8 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
 }
 
 export function rtSceneCopyBindGroupEntries(buffers: SceneCopyBuffers, firstBinding = 0): GPUBindGroupEntry[] {
-  const list = buffers.packing === 'packed' ? [buffers.packed as GPUBuffer] : [buffers.table as GPUBuffer, buffers.data as GPUBuffer];
+  const head = scenePackingIsPacked(buffers.packing) ? (buffers.packed as GPUBuffer) : (buffers.table as GPUBuffer);
+  const list = buffers.dataChunks ? [head, ...buffers.dataChunks] : buffers.packing === 'packed' ? [head] : [head, buffers.data as GPUBuffer];
   const entries: GPUBindGroupEntry[] = list.map((buffer, i) => ({ binding: firstBinding + i, resource: { buffer } }));
   const t = buffers.textures;
   if (t && !t.table) {
@@ -261,7 +386,7 @@ export function rtSceneCopyBindGroupEntries(buffers: SceneCopyBuffers, firstBind
 
 /** Layout entries of the scene copy's bindings: table, data (one binding when `packing` is 'packed'), then (when `textures` is given, `arrays` binding) the texture arrays and their samplers. A `table` layout adds none: the pipeline layout needs `usesResourceTable` instead (`rtUsesResourceTable`). */
 export function rtSceneCopyLayoutEntries(firstBinding = 0, textures?: TextureLayout | null, packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): GPUBindGroupLayoutEntry[] {
-  const count = packing === 'packed' ? 1 : 2;
+  const count = sceneCopyStorageBuffers(packing);
   const entries: GPUBindGroupLayoutEntry[] = Array.from({ length: count }, (_, i) => ({ binding: firstBinding + i, visibility: COMPUTE, buffer: { type: 'read-only-storage' as const } }));
   if (textures && textures.binding !== 'table') {
     const n = textures.buckets.length;

@@ -8,7 +8,7 @@ import type { SceneDesc } from '../scenes/schema.ts';
 export const ADAPTER_IDS = ['tgpt-wavefront', 'tgpt-megakernel', 'mutracer'] as const;
 export type AdapterId = (typeof ADAPTER_IDS)[number];
 /** Our own renderers: valid for `--renderers`, but not in the default competitor set. */
-export const OWN_ADAPTER_IDS = ['pt-megakernel', 'pt-wavefront', 'pt-wf-refill', 'pt-wf-batch', 'pt-wf-refill-l2', 'pt-wf-refill-l4', 'pt-wf-batch-l2', 'pt-mk-shadow', 'pt-mk-indirect', 'pt-mk-secondary', 'pt-wf-shadow', 'pt-wf-indirect', 'pt-wf-secondary', 'pt-mk-vbuffer', 'pt-wf-vbuffer', 'pt-mk-packed', 'pt-wf-packed', 'pt-mk-lay-stoch', 'pt-mk-lay-int', 'pt-mk-lay-lut', 'pt-mk-lay-tex', 'pt-wf-lay-int', 'pt-wf-lay-lut', 'pt-wf-lay-tex', 'pt-mk-lod', 'pt-wf-lod', 'pt-mk-transmit', 'pt-mk-transmit0', 'pt-mk-transmit1', 'pt-wf-transmit', 'pt-wf-transmit0', 'pt-wf-transmit1', 'pt-mk-roulette', 'pt-mk-roulette10', 'pt-mk-roulette50', 'pt-mk-coverage', 'pt-mk-stochastic', 'pt-mk-firstk', 'pt-mk-firstk2', 'pt-mk-classified', 'pt-wf-roulette', 'pt-wf-roulette10', 'pt-wf-roulette50', 'pt-wf-coverage', 'pt-wf-stochastic', 'pt-wf-firstk', 'pt-wf-firstk2', 'pt-wf-classified', 'pt-wf-sg', 'pt-wf-sort-mat', 'pt-wf-sort-oct', 'pt-wf-sort-both', 'pt-wf-refill-sg', 'pt-wf-ordered', 'pt-wf-ordered-sg', 'pt-wf-ordered-l2', 'pt-wf-ordered-l4', 'pt-wf-refill-lod', 'pt-wf-ordered-lod', 'pt-auto'] as const;
+export const OWN_ADAPTER_IDS = ['pt-megakernel', 'pt-wavefront', 'pt-wf-refill', 'pt-wf-batch', 'pt-wf-refill-l2', 'pt-wf-refill-l4', 'pt-wf-batch-l2', 'pt-mk-shadow', 'pt-mk-indirect', 'pt-mk-secondary', 'pt-wf-shadow', 'pt-wf-indirect', 'pt-wf-secondary', 'pt-mk-vbuffer', 'pt-wf-vbuffer', 'pt-mk-packed', 'pt-wf-packed', 'pt-mk-chunk', 'pt-wf-chunk', 'pt-mk-lay-stoch', 'pt-mk-lay-int', 'pt-mk-lay-lut', 'pt-mk-lay-tex', 'pt-wf-lay-int', 'pt-wf-lay-lut', 'pt-wf-lay-tex', 'pt-mk-lod', 'pt-wf-lod', 'pt-mk-transmit', 'pt-mk-transmit0', 'pt-mk-transmit1', 'pt-wf-transmit', 'pt-wf-transmit0', 'pt-wf-transmit1', 'pt-mk-roulette', 'pt-mk-roulette10', 'pt-mk-roulette50', 'pt-mk-coverage', 'pt-mk-stochastic', 'pt-mk-firstk', 'pt-mk-firstk2', 'pt-mk-classified', 'pt-wf-roulette', 'pt-wf-roulette10', 'pt-wf-roulette50', 'pt-wf-coverage', 'pt-wf-stochastic', 'pt-wf-firstk', 'pt-wf-firstk2', 'pt-wf-classified', 'pt-wf-sg', 'pt-wf-sort-mat', 'pt-wf-sort-oct', 'pt-wf-sort-both', 'pt-wf-refill-sg', 'pt-wf-ordered', 'pt-wf-ordered-sg', 'pt-wf-ordered-l2', 'pt-wf-ordered-l4', 'pt-wf-refill-lod', 'pt-wf-ordered-lod', 'pt-auto'] as const;
 /** Wavefront scheduling presets (P3.2): the same adapter with `refill` / `layers` set, so `matrix.ts --interleave` can A/B them in one run. `--extra pt_refill=...` still overrides. */
 const WAVEFRONT_PRESETS = {
   'pt-wf-refill': { refill: 'inline' },
@@ -77,6 +77,12 @@ const VBUFFER_PRESETS = {
 const PACKED_PRESETS = {
   'pt-mk-packed': { scenePacking: 'packed' },
   'pt-wf-packed': { scenePacking: 'packed', scheduler: 'wavefront' },
+} as const;
+
+/** Chunked scene copy data (P1.4e): the packed scene copy with the data in chunks of 2^21 words (8 MiB; Sponza K = 3, Cornell K = 1), to A/B against `pt-megakernel` / `pt-wavefront` (V515's per-word chunk pick costs a switch per data word). */
+const CHUNK_PRESETS = {
+  'pt-mk-chunk': { sceneChunkLog2: 21 },
+  'pt-wf-chunk': { sceneChunkLog2: 21, scheduler: 'wavefront' },
 } as const;
 
 /** Layered-BSDF presets (P2.32b): the stochastic walk and the albedo layering (internal base) without (`none`) / with the fitted correction (the library default since D32 is `texture`), so `matrix.ts --interleave` can A/B them in one run. */
@@ -165,6 +171,9 @@ export async function createAdapter(id: string, options: AdapterOptions = {}): P
     case 'pt-mk-packed':
     case 'pt-wf-packed':
       return (await import('./pt-megakernel/index.ts')).createPtMegakernel({ ...PACKED_PRESETS[id], ...options.pt }, id);
+    case 'pt-mk-chunk':
+    case 'pt-wf-chunk':
+      return (await import('./pt-megakernel/index.ts')).createPtMegakernel({ ...CHUNK_PRESETS[id], ...options.pt }, id);
     case 'pt-mk-lay-stoch':
     case 'pt-mk-lay-int':
     case 'pt-mk-lay-lut':

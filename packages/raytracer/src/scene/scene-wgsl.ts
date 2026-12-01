@@ -28,7 +28,7 @@
  *       fn rtApplyMaterialTextures(m, uv, uvFootprint) -> RtMaterial   glTF semantics: baseColor * rgb, opacity * a, roughness * g, metalness * b, emission * rgb
  *       fn rtApplyNormalMap(n, tangent, texel) -> vec3f         tangent-space normal map (glTF: +Y up) around the shading normal
  */
-import { INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
+import { INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, parseScenePacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyPacking } from './constants.ts';
 import { MATERIAL_FLAG, MATERIAL_RECORD_VEC4S } from './material.ts';
 import { rtLightSampleWgsl } from './light-sample.ts';
 import { SURFACE_TABLE } from '../trace/constants.ts';
@@ -49,9 +49,9 @@ export interface SceneWgslOptions {
   packing?: SceneCopyPacking;
 }
 
-/** Bindings the scene copy's buffers take (2 split, 1 packed): textures start after them. */
+/** Bindings the scene copy's buffers take (2 split, 1 packed, `1 + chunks` with chunked data): textures start after them. */
 export function rtSceneBufferBindings(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): number {
-  return packing === 'packed' ? 1 : 2;
+  return sceneCopyStorageBuffers(packing);
 }
 
 /**
@@ -60,6 +60,27 @@ export function rtSceneBufferBindings(packing: SceneCopyPacking = DEFAULT_SCENE_
  * parenthesised. Idempotent (the output has neither name). Does not touch the binding declarations: `rtSceneBindingsWgsl` emits those per packing.
  */
 export function rtPackSceneAccess(source: string): string {
+  return rewriteSceneAccess(source, true);
+}
+
+/**
+ * Chunked data with the table still in `rtSceneTable` (`split:KxN`): only `rtSceneData[e]` -> `rtSceneWord(e)` (the chunk pick, declared by `rtSceneBindingsWgsl`).
+ * Idempotent; the table accesses stay.
+ */
+export function rtChunkSceneData(source: string): string {
+  return rewriteSceneAccess(source, false);
+}
+
+/**
+ * Points a source written against the split bindings at `packing`: unchanged for `split`, `rtPackSceneAccess` for a packed table (chunked or not),
+ * `rtChunkSceneData` for `split:KxN`. Every place that appends generated text to a finished scene module goes through this.
+ */
+export function rtApplyScenePacking(source: string, packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): string {
+  if (scenePackingIsPacked(packing)) return rtPackSceneAccess(source);
+  return packing === 'split' ? source : rtChunkSceneData(source);
+}
+
+function rewriteSceneAccess(source: string, tables: boolean): string {
   const re = /rtScene(Table|Data)\[/g;
   const convert = (text: string): string => {
     let out = '';
@@ -78,6 +99,7 @@ export function rtPackSceneAccess(source: string): string {
       const inner = convert(text.slice(open, close - 1));
       out += text.slice(last, m.index);
       if (m[1] === 'Data') out += `rtSceneWord(${inner})`;
+      else if (!tables) out += `rtSceneTable[${inner}]`;
       else if (/^\d+u?$/.test(inner.trim())) out += `rtScene[${parseInt(inner, 10) + PACKED_TABLE_BASE_VEC4S}u]`;
       else out += `rtScene[${weakerThanAdd(inner) ? `(${inner})` : inner} + ${PACKED_TABLE_BASE_VEC4S}u]`;
       last = close;
@@ -104,14 +126,29 @@ const hex = (value: number): string => `0x${value.toString(16)}u`;
 
 /** The bindings and the generic accessors (always emitted). */
 export function rtSceneBindingsWgsl(o: SceneWgslOptions): string {
-  const packed = (o.packing ?? DEFAULT_SCENE_PACKING) === 'packed';
-  const declarations = packed
-    ? `@group(${o.group}) @binding(${o.firstBinding}) var<storage, read> rtScene: array<vec4u>;
+  const packing = o.packing ?? DEFAULT_SCENE_PACKING;
+  const packed = scenePackingIsPacked(packing);
+  const { chunks, chunkWordsLog2 } = parseScenePacking(packing);
+  let declarations: string;
+  if (chunks > 0) {
+    // Chunked data (P1.4e): word `i` lives in chunk `i >> log2` at `i & mask`, one binding per chunk (WGSL has no binding arrays). The packed table buffer holds header + table only.
+    const decls = Array.from({ length: chunks }, (_, c) => `@group(${o.group}) @binding(${o.firstBinding + 1 + c}) var<storage, read> rtSceneData${c}: array<u32>;`).join('\n');
+    const cases = Array.from({ length: chunks - 1 }, (_, c) => `        case ${c}u: {\n            return rtSceneData${c}[o];\n        }`).join('\n');
+    const word = chunks === 1
+      ? `fn rtSceneWord(i: u32) -> u32 {\n    return rtSceneData0[i];\n}`
+      : `fn rtSceneWord(i: u32) -> u32 {\n    let o = i & ${hex(2 ** chunkWordsLog2 - 1)};\n    switch (i >> ${chunkWordsLog2}u) {\n${cases}\n        default: {\n            return rtSceneData${chunks - 1}[o];\n        }\n    }\n}`;
+    declarations = `${packed ? `@group(${o.group}) @binding(${o.firstBinding}) var<storage, read> rtScene: array<vec4u>;` : `@group(${o.group}) @binding(${o.firstBinding}) var<storage, read> rtSceneTable: array<vec4u>;`}
+${decls}
+${word}`;
+  } else {
+    declarations = packed
+      ? `@group(${o.group}) @binding(${o.firstBinding}) var<storage, read> rtScene: array<vec4u>;
 fn rtSceneWord(i: u32) -> u32 {
     return rtScene[rtScene[0][${PACKED_HEADER.dataBase}] + (i >> 2u)][i & 3u];
 }`
-    : `@group(${o.group}) @binding(${o.firstBinding}) var<storage, read> rtSceneTable: array<vec4u>;
+      : `@group(${o.group}) @binding(${o.firstBinding}) var<storage, read> rtSceneTable: array<vec4u>;
 @group(${o.group}) @binding(${o.firstBinding + 1}) var<storage, read> rtSceneData: array<u32>;`;
+  }
   return /* wgsl */ `
 const RT_NONE: u32 = ${hex(SCENE_NONE)};
 ${declarations}
@@ -532,5 +569,5 @@ export function rtSceneWgsl(o: SceneWgslOptions): string {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
     source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });
   }
-  return (o.packing ?? DEFAULT_SCENE_PACKING) === 'packed' ? rtPackSceneAccess(source) : source;
+  return rtApplyScenePacking(source, o.packing ?? DEFAULT_SCENE_PACKING);
 }

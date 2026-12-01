@@ -26,7 +26,7 @@ import type { Caps } from '../caps/detect.ts';
 import { buildWgsl } from '../caps/wgsl.ts';
 import { DEFAULT_SCENE_PACKING, type SceneCopyPacking } from '../scene/constants.ts';
 import { rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, type SceneCopyBuffers } from '../scene/gpu.ts';
-import { rtPackSceneAccess } from '../scene/scene-wgsl.ts';
+import { rtApplyScenePacking } from '../scene/scene-wgsl.ts';
 import type { SurfaceLayout } from './surface-table.ts';
 import type { TextureLayout } from '../scene/texture.ts';
 import type { RtShadeMode, RtShadeOptions } from '../shade/shade.ts';
@@ -311,8 +311,7 @@ export function rtIntervalKernelWgsl(caps: Caps, options: IntervalKernelOptions)
   const resolved = resolveIntervalOptions(options);
   const module = rtModuleWgsl(caps, moduleOptionsOf(options, resolved));
   let hooks = options.hooksWgsl ?? '';
-  const packed = options.scene && (options.scene.packing ?? DEFAULT_SCENE_PACKING) === 'packed';
-  if (hooks && packed) hooks = rtPackSceneAccess(hooks);
+  if (hooks && options.scene) hooks = rtApplyScenePacking(hooks, options.scene.packing ?? DEFAULT_SCENE_PACKING);
   const entry = rtIntervalEntryWgsl(resolved);
   return `${module}\n${hooks}${entry}`;
 }

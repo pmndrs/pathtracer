@@ -19,9 +19,23 @@ const group = device.createBindGroup({ layout, entries: rtSceneCopyBindGroupEntr
 
 ## Bindings and packing
 
-The copy is one storage buffer (`packing: 'packed'`, the default) or two (`'split'`: a table and a data buffer). Packed saves a storage binding in every kernel, which matters on Chrome on Apple GPUs (10 per stage). It must fit one storage binding, about 1.5 million triangles with normals and positions; above that, upload with `packing: 'split'`.
+The copy is one storage buffer (`packing: 'packed'`, the default) or two (`'split'`: a table and a data buffer). Packed saves a storage binding in every kernel, which matters on Chrome on Apple GPUs (10 per stage). It must fit one storage binding, about 1.5 million triangles with normals and positions; above that, upload with `packing: 'split'` (table and data each under the limit) or chunk the data (below).
 
 The kernel, its layout and the upload must agree on the packing. `buildGpuScene` reports it as `scene.packing`. In WGSL the copy is `rtScene` (packed) or `rtSceneTable` and `rtSceneData` (split). The generated functions are written against the split names; `rtPackSceneAccess(source)` rewrites any WGSL that reads them directly so it works packed. `rtModuleWgsl` does that for its own text. You need it only for WGSL of your own that reads the buffers by name.
+
+### Data past one binding
+
+A scene whose data alone is over `maxStorageBufferBindingSize` (128 MiB on the baseline) can split the data over K bindings. It is opt-in: `buildGpuScene(device, input, { chunkData: true })`, or by hand:
+
+```ts
+const packing = chooseSceneCopyPacking(device, copy, { otherStorageBuffers: 6, stageLimit: 10 }); // 'packed', or e.g. 'packed:3x25'
+const buffers = uploadSceneCopy(device, copy, { packing });
+// build every kernel for this scene with the same string: PtMegakernel.create(..., { scenePacking: packing })
+```
+
+`'packed:3x25'` is the table (with its header) in `rtScene` plus three data chunks `rtSceneData0..2` of 2^25 words (128 MiB) each; `'split:KxN'` keeps `rtSceneTable`. Word `i` of the data is in chunk `i >> N`, so a mesh, a vertex or an env-map texel may straddle two chunks and every read is still one lookup (a switch over the chunks). Every chunk takes a storage binding, so K is small in practice: `chooseSceneCopyPacking` refuses, naming the numbers, when the scene buffers plus `otherStorageBuffers` exceed `stageLimit` (Chrome on Apple allows 10 per stage; the plain packed megakernel took 5 chunks, the packed wavefront shade kernel 3). The table (instances, materials, lights) is not chunked and must fit one binding. Unchunked scenes keep byte-identical kernels and buffers.
+
+`rtApplyScenePacking(source, packing)` is the packing-aware form of `rtPackSceneAccess` for your own WGSL.
 
 `writeSceneCopy(device, buffers, copy)` rewrites a rebuilt copy into existing buffers when it fits (for example after lights changed), and returns `false` when you need to upload again.
 

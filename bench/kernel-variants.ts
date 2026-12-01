@@ -25,6 +25,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   const textures = { buckets: [bucket(false), bucket(true), bucket(true, 'clamp')] };
   const variants: Record<string, () => string> = {
     plain: () => mk(caps, { format: {}, layout }),
+    // P1.4e chunked scene copy data (3 chunks of 2^25 words = 128 MiB; the table in rtScene or rtSceneTable): new files, every other variant stays byte-identical. Not affected by the packing argument.
+    'chunked-packed': () => ptMegakernelWgsl(caps, { format: {}, layout, scenePacking: 'packed:3x25' }),
+    'chunked-split': () => ptMegakernelWgsl(caps, { format: {}, layout, scenePacking: 'split:3x25' }),
     env: () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } }),
     pcg: () => mk(caps, { format: {}, layout, integrator: { sampler: 'pcg', nee: false } }),
     readable: () => mk(caps, { format: {}, layout, minify: false, shortenNames: false }),

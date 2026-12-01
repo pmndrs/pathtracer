@@ -10,7 +10,7 @@
  * ray), the blue-noise texture (`sampler: 'bluenoise'`: the G-buffer pass draws the same jitter pair as the shade pass) and the layered-albedo correction texture.
  * `setInputs` hands the views over; the megakernel does it before every encode.
  */
-import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtPackSceneAccess, rtTransformWgsl, type Caps, type RtWgslBuild } from '@pmndrs/raytracer';
+import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, rtTransformWgsl, type Caps, type RtWgslBuild } from '@pmndrs/raytracer';
 import { ptCameraBasis, type PtCameraBasis, type PtLookAtCamera } from '../integrator/camera.ts';
 import { PT_BLUENOISE_BINDING } from '../integrator/dimensions.ts';
 import { PT_WORKGROUP, resolveIntegratorOptions } from '../integrator/integrator-wgsl.ts';
@@ -68,8 +68,7 @@ export function ptRestirBuild(caps: Caps, options: BuildOptions, part: 'di' | 'g
   const resolved = resolveIntegratorOptions(integratorOptions);
   const raytracer = rtModuleWgsl(caps, ptRaytracerModuleOptions(options));
   const ours = [...parts, ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : []), ptRestirWgsl(integratorOptions, part)].join('\n');
-  const packed = (options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed';
-  const { code, map } = rtTransformWgsl(`${raytracer}\n${packed ? rtPackSceneAccess(ours) : ours}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: part === 'gi' ? [...PT_RESTIR_GI_ENTRIES] : [...PT_RESTIR_ENTRIES] });
+  const { code, map } = rtTransformWgsl(`${raytracer}\n${rtApplyScenePacking(ours, options.scenePacking ?? DEFAULT_SCENE_PACKING)}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: part === 'gi' ? [...PT_RESTIR_GI_ENTRIES] : [...PT_RESTIR_ENTRIES] });
   return { code, map };
 }
 
