@@ -8,7 +8,7 @@ import type { SceneDesc } from '../scenes/schema.ts';
 export const ADAPTER_IDS = ['tgpt-wavefront', 'tgpt-megakernel', 'mutracer'] as const;
 export type AdapterId = (typeof ADAPTER_IDS)[number];
 /** Our own renderers: valid for `--renderers`, but not in the default competitor set. */
-export const OWN_ADAPTER_IDS = ['pt-megakernel', 'pt-wavefront', 'pt-wf-refill', 'pt-wf-batch', 'pt-wf-refill-l2', 'pt-wf-refill-l4', 'pt-wf-batch-l2', 'pt-mk-shadow', 'pt-mk-indirect', 'pt-mk-secondary', 'pt-wf-shadow', 'pt-wf-indirect', 'pt-wf-secondary', 'pt-mk-vbuffer', 'pt-wf-vbuffer', 'pt-mk-packed', 'pt-wf-packed', 'pt-mk-lay-stoch', 'pt-mk-lay-int', 'pt-mk-lay-lut', 'pt-mk-lay-tex', 'pt-wf-lay-int', 'pt-wf-lay-lut', 'pt-wf-lay-tex', 'pt-mk-lod', 'pt-wf-lod', 'pt-mk-transmit', 'pt-mk-transmit0', 'pt-mk-transmit1', 'pt-wf-transmit', 'pt-wf-transmit0', 'pt-wf-transmit1', 'pt-mk-roulette', 'pt-mk-roulette10', 'pt-mk-roulette50', 'pt-mk-coverage', 'pt-mk-stochastic', 'pt-mk-firstk', 'pt-mk-firstk2', 'pt-mk-classified', 'pt-wf-roulette', 'pt-wf-roulette10', 'pt-wf-roulette50', 'pt-wf-coverage', 'pt-wf-stochastic', 'pt-wf-firstk', 'pt-wf-firstk2', 'pt-wf-classified', 'pt-wf-sg', 'pt-wf-sort-mat', 'pt-wf-sort-oct', 'pt-wf-sort-both', 'pt-wf-refill-sg', 'pt-wf-ordered', 'pt-wf-ordered-sg', 'pt-wf-ordered-l2', 'pt-wf-ordered-l4', 'pt-wf-refill-lod', 'pt-wf-ordered-lod', 'pt-auto'] as const;
+export const OWN_ADAPTER_IDS = ['pt-megakernel', 'pt-wavefront', 'pt-wf-refill', 'pt-wf-batch', 'pt-wf-refill-l2', 'pt-wf-refill-l4', 'pt-wf-batch-l2', 'pt-mk-shadow', 'pt-mk-indirect', 'pt-mk-secondary', 'pt-wf-shadow', 'pt-wf-indirect', 'pt-wf-secondary', 'pt-mk-vbuffer', 'pt-wf-vbuffer', 'pt-mk-packed', 'pt-wf-packed', 'pt-mk-lay-stoch', 'pt-mk-lay-int', 'pt-mk-lay-lut', 'pt-mk-lay-tex', 'pt-wf-lay-int', 'pt-wf-lay-lut', 'pt-wf-lay-tex', 'pt-mk-lod', 'pt-wf-lod', 'pt-mk-transmit', 'pt-mk-transmit0', 'pt-mk-transmit1', 'pt-wf-transmit', 'pt-wf-transmit0', 'pt-wf-transmit1', 'pt-mk-roulette', 'pt-mk-roulette10', 'pt-mk-roulette50', 'pt-mk-coverage', 'pt-mk-stochastic', 'pt-mk-firstk', 'pt-mk-firstk2', 'pt-mk-classified', 'pt-wf-roulette', 'pt-wf-roulette10', 'pt-wf-roulette50', 'pt-wf-coverage', 'pt-wf-stochastic', 'pt-wf-firstk', 'pt-wf-firstk2', 'pt-wf-classified', 'pt-wf-sg', 'pt-wf-sort-mat', 'pt-wf-sort-oct', 'pt-wf-sort-both', 'pt-wf-refill-sg', 'pt-wf-ordered', 'pt-wf-ordered-sg', 'pt-wf-ordered-l2', 'pt-wf-ordered-l4', 'pt-wf-refill-lod', 'pt-wf-ordered-lod', 'pt-auto', 'pt-mk-env-alias2d', 'pt-mk-env-aliashier', 'pt-wf-env-alias2d', 'pt-wf-env-aliashier'] as const;
 /** Wavefront scheduling presets (P3.2): the same adapter with `refill` / `layers` set, so `matrix.ts --interleave` can A/B them in one run. `--extra pt_refill=...` still overrides. */
 const WAVEFRONT_PRESETS = {
   'pt-wf-refill': { refill: 'inline' },
@@ -33,6 +33,14 @@ const WAVEFRONT_PRESETS = {
 } as const;
 /** R1 presets (`integrator.materialLod: 'secondary'`, depth 1): the megakernel / wavefront with the reduced secondary material, so `--renderers pt-megakernel,pt-mk-lod --interleave` pairs them. */
 const LOD_PRESETS = { 'pt-mk-lod': { materialLod: 'secondary' }, 'pt-wf-lod': { materialLod: 'secondary', scheduler: 'wavefront' } } as const;
+
+/** P2.8a presets (`envSampler`): the environment map sampled through an alias table (flat, or rows then columns), so `--renderers pt-megakernel,pt-mk-env-alias2d,pt-mk-env-aliashier --interleave` pairs them with the CDF default on a scene with a map. Same pdf, noise and speed differ. */
+const ENV_SAMPLER_PRESETS = {
+  'pt-mk-env-alias2d': { envSampler: 'alias2d' },
+  'pt-mk-env-aliashier': { envSampler: 'aliasHier' },
+  'pt-wf-env-alias2d': { envSampler: 'alias2d', scheduler: 'wavefront' },
+  'pt-wf-env-aliashier': { envSampler: 'aliasHier', scheduler: 'wavefront' },
+} as const;
 
 /** Alpha-policy presets (R2): the same adapter with `alphaPolicy` set, so `matrix.ts --interleave` can A/B the policies in one run. BIASED: never a reference. */
 const ALPHA_PRESETS = {
@@ -179,6 +187,11 @@ export async function createAdapter(id: string, options: AdapterOptions = {}): P
     case 'pt-mk-lod':
     case 'pt-wf-lod':
       return (await import('./pt-megakernel/index.ts')).createPtMegakernel({ ...LOD_PRESETS[id], ...options.pt }, id);
+    case 'pt-mk-env-alias2d':
+    case 'pt-mk-env-aliashier':
+    case 'pt-wf-env-alias2d':
+    case 'pt-wf-env-aliashier':
+      return (await import('./pt-megakernel/index.ts')).createPtMegakernel({ ...ENV_SAMPLER_PRESETS[id], ...options.pt }, id);
     default:
       throw new Error(`unknown renderer "${id}" (have: ${[...ADAPTER_IDS, ...OWN_ADAPTER_IDS].join(', ')})`);
   }

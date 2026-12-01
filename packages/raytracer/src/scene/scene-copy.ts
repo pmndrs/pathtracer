@@ -54,7 +54,7 @@ import {
   type SunInput,
   type UnpackedLight,
 } from './lights.ts';
-import { buildEnvMapTable, envMapMean } from './env-map.ts';
+import { buildEnvMapTable, envMapMean, type EnvSampler } from './env-map.ts';
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialTable, unpackMaterial, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { TEXTURE_RECORD_VEC4S, buildSceneTextures, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 
@@ -80,6 +80,11 @@ export interface SceneCopyOptions {
   sunPowerScale?: number;
   /** Multiplies the environment's power in the light-selection weights. Default 1. */
   envPowerScale?: number;
+  /**
+   * How the environment map is sampled (P2.8a): `cdf` (default, the layout every kernel reads), `alias2d` or `aliasHier` append alias tables
+   * to the map's data. The kernel must be compiled with the same `envSampler` (`rtLightSampleWgsl`). Changes noise and speed, never the pdf.
+   */
+  envSampler?: EnvSampler;
   /** Which weights the light alias table is built from (P1.4f): `pbrt` (default, D22), `power`, `kind`, `{ capped: share }`. Changes noise only. */
   lightSelection?: LightSelection;
   /** Texture storage options (size cap, rounding, arrays, mips; texture.ts). */
@@ -140,6 +145,8 @@ export interface SceneCopy {
   textures: SceneTextures | null;
   /** Shader-side description of `textures` (module and bind group layout options), null without textures. */
   textureLayout: TextureLayout | null;
+  /** `SceneCopyOptions.envSampler` (`cdf` when unset): which sampling tables the environment map's data carries. */
+  envSampler: EnvSampler;
 }
 
 /** Adapted from webgpu-ddgi `scene-fingerprint.ts` (MIT, same author): two 32-bit multiply-xorshift lanes over u32 words. */
@@ -273,7 +280,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     lights.push(makeSun(input.sun, bounds.radius, options.sunPowerScale ?? 1));
   }
   // Environment map: its words go after the light maps in `data`; the base is known once the light maps are laid out.
-  const envMapTable = input.environment?.map ? buildEnvMapTable(input.environment.map) : null;
+  const envMapTable = input.environment?.map ? buildEnvMapTable(input.environment.map, options.envSampler ?? 'cdf') : null;
   const envMapMeanRadiance = input.environment?.map ? envMapMean(input.environment.map) : null;
   const envLightAt = lights.length;
   if (input.environment) {
@@ -390,6 +397,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     fingerprint,
     textures,
     textureLayout: textures ? textureLayoutOf(textures) : null,
+    envSampler: envMapTable ? (options.envSampler ?? 'cdf') : 'cdf',
   };
 }
 
