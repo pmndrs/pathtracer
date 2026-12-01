@@ -90,7 +90,7 @@ if (pick.index != RT_NONE) {
 `pdf` is a solid-angle density and does not include `pick.pmf`; multiply them yourself. Emissive triangles are sampled uniformly by area (one-sided ones give nothing from behind), the sun uniformly inside its cone (a sun of radius 0 is a delta direction, `delta = true`, `pdf = 1`), and the environment uniformly over the sphere.
 
 > [!NOTE]
-> `scene.sampling` compiles the environment as a constant radiance (for a map, its mean). To sample an environment map by its luminance, leave `sampling` off and append `rtLightSampleWgsl({ envMap: true })` to the module, through `rtPackSceneAccess` when the copy is packed. That is what the path tracer does.
+> `scene.sampling: true` compiles the environment as a constant radiance (for a map, its mean). To sample an environment map by its luminance, pass the options instead: `scene.sampling: { envMap: true }` (and `envImportance: false` for uniform sampling of the map). They are the options of `rtLightSampleWgsl`, and the module places the text itself, packed access included, so do not append `rtLightSampleWgsl()` too. That is what the path tracer does.
 
 ## Textures
 

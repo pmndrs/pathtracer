@@ -220,6 +220,6 @@ references' sun is a delta light and invisible; reflections of a visible disc ne
 ## Follow-ups
 
 - P1.5: reflections' `TraceProvider` shades hits with `rtShade` (hit record → `RtHit`; needs the full 40 B record).
-- Export `ptShadeBsdfHook()` from `@pmndrs/pathtracer`; migrate pt's `ptOffsetOrigin` to `rtOffsetOrigin` (one copy).
-- Migrate pt's `rtLightSampleWgsl()` append to `scene.sampling` / `shade` (it is pulled in by `shade: true`; appending it as well declares it twice).
+- Done: `ptShadeBsdfHook()` is exported from `@pmndrs/pathtracer`. Open: migrate pt's `ptOffsetOrigin` to `rtOffsetOrigin` (one copy; TASKS P1.3a).
+- Done: pt gets its light sampling from `rtModuleWgsl` (`scene.sampling` takes the `rtLightSampleWgsl` options; `shade: true` still implies the default).
 - Textures (P1.4c) and environment maps (P1.4d) change `RtShadePoint` inputs and the sky sampler; the hooks are unaffected.

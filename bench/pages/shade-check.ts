@@ -48,7 +48,7 @@ import {
   type ShadeHooks,
   type ShadePoint,
 } from '@pmndrs/raytracer';
-import { PtMegakernel, ptBsdfAdapterWgsl, ptBsdfEval, ptBsdfFromMaterial, ptBsdfWgsl, ptCameraBasis, ptFrameFromNormal, type PtLookAtCamera } from '@pmndrs/pathtracer';
+import { PtMegakernel, ptShadeBsdfHook, ptBsdfAdapterWgsl, ptBsdfEval, ptBsdfFromMaterial, ptBsdfWgsl, ptCameraBasis, ptFrameFromNormal, type PtLookAtCamera } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import { sceneDescToCopyInput } from '../scenes/to-scene-copy.ts';
@@ -162,13 +162,8 @@ fn shadeAccum(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-/** The path tracer's BSDF as the `bsdf: 'external'` hook: `ptBsdfEval(ptBsdfFromMaterial(m), wo, wi).f` in the shading frame. */
-const PT_BSDF_HOOK = /* wgsl */ `
-fn rtShadeBsdf(p: RtShadePoint, wi: vec3f) -> vec3f {
-    let frame = ptFrameFromNormal(p.normal);
-    return ptBsdfEval(ptBsdfFromMaterial(p.material), ptToLocal(frame, p.wo), ptToLocal(frame, wi)).f;
-}
-`;
+/** The path tracer's BSDF as the `bsdf: 'external'` hook (the package's `ptShadeBsdfHook`). */
+const PT_BSDF_HOOK = ptShadeBsdfHook();
 
 /** An irradiance cache stand-in: E = (1, 2, 3) * (0.5 + 0.5 * n.y), turned into radiance by the helper. */
 const CACHE_HOOK = /* wgsl */ `

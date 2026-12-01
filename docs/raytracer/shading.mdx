@@ -29,7 +29,7 @@ let s = rtShade(hit, ray, RT_SHADE_LAMBERT, vec3f(u0, u1, u2), RT_MASK_ALL);
 let radiance = rtShadeTotal(s);   // emission + direct + indirect
 ```
 
-`shade` adds light point sampling by itself. Do not also set `scene.sampling` or append `rtLightSampleWgsl()`, or the functions are declared twice.
+`shade` adds light point sampling by itself, with the constant-radiance environment. Do not also append `rtLightSampleWgsl()`, or the functions are declared twice. To sample an environment map with `shade`, set `scene.sampling: { envMap: true }` as well: the options object is used instead of the default.
 
 ## Functions
 

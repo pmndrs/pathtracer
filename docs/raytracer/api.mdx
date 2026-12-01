@@ -52,7 +52,7 @@ See [Scene copy](/raytracer/scene-copy).
 | `rtSceneCopyLayoutEntries` | function | Bind group layout entries of the scene copy (buffers, then texture arrays and samplers). |
 | `rtSceneCopyBindGroupEntries` | function | The matching bind group entries for uploaded buffers. |
 | `rtPackSceneAccess` | function | Rewrites WGSL written against the split buffers to read the packed one. |
-| `rtLightSampleWgsl` | function | WGSL of light point sampling (`rtSampleLightLi`); `envMap: true` adds map importance sampling. |
+| `rtLightSampleWgsl` | function | WGSL of light point sampling (`rtSampleLightLi`); `envMap: true` adds map importance sampling. `rtModuleWgsl` adds it for you: `scene.sampling` takes `true` or these options. |
 | `rtSceneWgsl` | function | The scene-copy WGSL on its own (what `rtModuleWgsl` adds with `scene`). |
 | `rtMipGenerator` | function | The default per-device `@pmndrs/downsampler` mip generator. |
 | `sceneCopyBindingLimit` | function | The device's storage binding size cap. |
