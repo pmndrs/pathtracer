@@ -123,6 +123,7 @@ interface Tally {
   escapes: number;
   variantMismatch: number;
   inlineMismatch: number;
+  inlineRepeatMismatch: number;
   surfaceMismatch: number;
   coneMismatch: number;
   hits: number;
@@ -135,7 +136,7 @@ interface Tally {
   /** Ray-set breakdown of the counted (not failed) categories. */
   bySet: Record<string, { rays: number; ties: number; primaryTie: number; grazing: number; tPosition: number }>;
 }
-const newTally = (): Tally => ({ rays: 0, closestMismatch: 0, visibleMismatch: 0, ties: 0, primaryTie: 0, grazing: 0, tPosition: 0, slipsOnBoxEdge: 0, slipsElsewhere: 0, escapes: 0, variantMismatch: 0, inlineMismatch: 0, surfaceMismatch: 0, coneMismatch: 0, hits: 0, blocked: 0, maxTRelative: 0, maxSurfacePositionError: 0, examples: [], primaryDetails: [], bySet: {} });
+const newTally = (): Tally => ({ rays: 0, closestMismatch: 0, visibleMismatch: 0, ties: 0, primaryTie: 0, grazing: 0, tPosition: 0, slipsOnBoxEdge: 0, slipsElsewhere: 0, escapes: 0, variantMismatch: 0, inlineMismatch: 0, inlineRepeatMismatch: 0, surfaceMismatch: 0, coneMismatch: 0, hits: 0, blocked: 0, maxTRelative: 0, maxSurfacePositionError: 0, examples: [], primaryDetails: [], bySet: {} });
 
 const noted = new WeakMap<Tally, Map<string, number>>();
 /** Keeps up to three examples per category. */
@@ -181,7 +182,33 @@ async function readBack(device: GPUDevice, buffers: GPUBuffer[]): Promise<ArrayB
 /** Scene copy binding (P3.11, page arg `packing=split|packed`, default: the library default, packed since D32). */
 let PACKING: SceneCopyPacking = DEFAULT_SCENE_PACKING;
 
-const INLINE_KERNEL = /* wgsl */ `
+/** Which parts of the page's inline kernel run (page arg `inline=full|late|nosurface|closest|visible|nov|cc|vv`, default full; a diagnostic for issue #29). */
+interface InlineParts { closest: boolean; visible: boolean; surface: boolean; closest2?: boolean; visible2?: boolean; lateSurface?: boolean }
+let INLINE_PARTS: InlineParts = { closest: true, visible: true, surface: true };
+/** Extra dispatches of the inline kernel per ray set (page arg `inlineRepeat=N`), each checked on its own like the first. */
+let INLINE_REPEAT = 0;
+
+/** WGSL text experiments on the page's own module (page arg `tweak=loops,stackinit`, issue #29 bisection). Not for production use. */
+let TWEAKS: string[] = [];
+function applyTweaks(code: string): string {
+  let out = code;
+  const check = (before: string, name: string) => {
+    if (out === before) throw new Error(`tweak '${name}' changed nothing`);
+  };
+  for (const name of TWEAKS) {
+    const before = out;
+    if (name === 'loops') out = out.replace(/for \(var (bvhStep|bvhPop) = 0u; \1 < 0xffffffffu; \1\+\+\) \{/g, 'loop {');
+    else if (name.startsWith('loops:')) out = out.replace(new RegExp(`for \\(var ${name.slice(6)} = 0u; ${name.slice(6)} < 0xffffffffu; ${name.slice(6)}\\+\\+\\) \\{`, 'g'), 'loop {');
+    else if (name === 'stackinit') out = out.replace(/(var stack: array<u32, BVH_SINGLE_STACK_SIZE>;)/g, '$1\n    for (var q = 0u; q < BVH_SINGLE_STACK_SIZE; q++) { stack[q] = 0u; }');
+    else if (name.startsWith('bound:')) out = out.replace(/(for \(var (?:bvhStep|bvhPop) = 0u; (?:bvhStep|bvhPop) < )0xffffffffu/g, `$1${name.slice(6)}`);
+    else throw new Error(`unknown tweak '${name}'`);
+    check(before, name);
+  }
+  return out;
+}
+
+function inlineKernel(parts: InlineParts): string {
+  return /* wgsl */ `
 struct PageParams { count: u32, mask: u32, pad0: u32, pad1: u32, cone: vec4f }
 @group(1) @binding(0) var<storage, read> pageRays: array<RtRay>;
 @group(1) @binding(1) var<storage, read_write> pageOut: array<vec4u>;
@@ -192,18 +219,22 @@ fn pageMain(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) g
     let i = id.y * groups.x * 64u + id.x;
     if (i >= pageParams.count) { return; }
     let ray = pageRays[i];
-    let hit = rtClosestCone(ray, pageParams.mask, RtCone(pageParams.cone.x, pageParams.cone.y));
-    let visible = rtVisible(ray, pageParams.mask);
-    let s = rtSurface(hit, ray, RT_SURF_ALL);
-    let o = i * 6u;
-    pageOut[o] = vec4u(bitcast<u32>(hit.t), hit.instance, hit.triangle, select(0u, 1u, hit.frontFace) | select(0u, 2u, visible));
+    ${parts.closest ? 'let hit = rtClosestCone(ray, pageParams.mask, RtCone(pageParams.cone.x, pageParams.cone.y));' : 'var hit: RtHit; hit.t = -1.0;'}
+    ${parts.visible ? 'let visible = rtVisible(ray, pageParams.mask);' : 'let visible = false;'}
+${parts.surface && !parts.lateSurface ? '    let s = rtSurface(hit, ray, RT_SURF_ALL);\n' : ''}    let o = i * 6u;
+${parts.closest2 ? `    let hit2 = rtClosest(RtRay(ray.origin, ray.tMin, ray.direction, ray.tMax * 0.999), pageParams.mask);
+    pageOut[o + 5u] = vec4u(0u, 0u, 0u, bitcast<u32>(hit2.t));
+` : ''}${parts.visible2 ? `    let visible2 = rtVisible(RtRay(ray.origin, ray.tMin, ray.direction, ray.tMax * 0.999), pageParams.mask);
+    pageOut[o + 4u] = vec4u(0u, 0u, 0u, select(0u, 1u, visible2));
+` : ''}    pageOut[o] = vec4u(bitcast<u32>(hit.t), hit.instance, hit.triangle, select(0u, 1u, hit.frontFace) | select(0u, 2u, visible));
     pageOut[o + 1u] = vec4u(bitcast<vec2u>(hit.bary), hit.material, bitcast<u32>(hit.coneWidth));
-    pageOut[o + 2u] = vec4u(bitcast<vec3u>(s.geometricNormal), select(0u, 1u, s.frontFace));
+${parts.surface ? `${parts.lateSurface ? '    let s = rtSurface(hit, ray, RT_SURF_ALL);\n' : ''}    pageOut[o + 2u] = vec4u(bitcast<vec3u>(s.geometricNormal), select(0u, 1u, s.frontFace));
     pageOut[o + 3u] = vec4u(bitcast<vec3u>(s.position), s.material);
     pageOut[o + 4u] = vec4u(bitcast<vec3u>(s.shadingNormal), 0u);
     pageOut[o + 5u] = vec4u(bitcast<vec2u>(s.uv), 0u, 0u);
-}
+` : ''}}
 `;
+}
 
 interface Kernels {
   closest: RtBatchTracer;
@@ -228,7 +259,8 @@ async function makeKernels(device: GPUDevice, caps: Caps, format: Format): Promi
   };
 
   const surfaceLayout = { normals: true, uvs: true, positions: true };
-  const code = rtModuleWgsl(caps, { ...base, scene: { slot: { group: 2, firstBinding: 0 }, layout: surfaceLayout, materials: false, lights: false, packing: PACKING } }) + INLINE_KERNEL;
+  const module = rtModuleWgsl(caps, { ...base, scene: { slot: { group: 2, firstBinding: 0 }, layout: surfaceLayout, materials: false, lights: false, packing: PACKING } }) + inlineKernel(INLINE_PARTS);
+  const code = applyTweaks(module);
   const layouts = [
     device.createBindGroupLayout({ entries: withBindings(rtWalkEntries(base)) }),
     device.createBindGroupLayout({
@@ -261,6 +293,8 @@ interface GpuAnswers {
   closestVariants: { name: string; words: Uint32Array; widths?: Float32Array }[];
   visibleVariants: { name: string; words: Uint32Array }[];
   inline: Uint32Array | null;
+  /** `inlineRepeat` extra dispatches of the inline kernel. */
+  inlineRepeats: Uint32Array[];
 }
 
 /** Runs every kernel on one ray set: one encoder, one submit, then the readbacks. */
@@ -301,6 +335,7 @@ async function traceOnGpu(device: GPUDevice, kernels: Kernels | null, base: { cl
   const visibleRuns = (kernels?.visibleVariants ?? []).map((variant) => ({ name: variant.name, ...runVariant(variant.tracer) }));
 
   let inlineOut: GPUBuffer | null = null;
+  const inlineRepeatOut: GPUBuffer[] = [];
   if (kernels && surface) {
     inlineOut = results(6 * 16);
     const params = upload(device, new Float32Array([0, 0, 0, 0, CONE.width, CONE.spread, 0, 0]), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
@@ -318,17 +353,37 @@ async function traceOnGpu(device: GPUDevice, kernels: Kernels | null, base: { cl
       }),
       device.createBindGroup({ layout: kernels.inline.layouts[2] as GPUBindGroupLayout, entries: rtSceneCopyBindGroupEntries(surface) }),
     ];
-    const pass = encoder.beginComputePass({ label: 'trace-core inline' });
-    pass.setPipeline(kernels.inline.pipeline);
-    groups.forEach((group, i) => pass.setBindGroup(i, group));
-    const workgroups = Math.ceil(n / 64);
-    const x = Math.min(workgroups, 65535);
-    pass.dispatchWorkgroups(x, Math.ceil(workgroups / x));
-    pass.end();
+    const dispatchInline = (group1: GPUBindGroup) => {
+      const pass = encoder.beginComputePass({ label: 'trace-core inline' });
+      pass.setPipeline(kernels.inline.pipeline);
+      pass.setBindGroup(0, groups[0] as GPUBindGroup);
+      pass.setBindGroup(1, group1);
+      pass.setBindGroup(2, groups[2] as GPUBindGroup);
+      const workgroups = Math.ceil(n / 64);
+      const x = Math.min(workgroups, 65535);
+      pass.dispatchWorkgroups(x, Math.ceil(workgroups / x));
+      pass.end();
+    };
+    dispatchInline(groups[1] as GPUBindGroup);
+    for (let r = 0; r < INLINE_REPEAT; r++) {
+      const out = results(6 * 16);
+      own.push(out);
+      inlineRepeatOut.push(out);
+      dispatchInline(
+        device.createBindGroup({
+          layout: kernels.inline.layouts[1] as GPUBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: rays } },
+            { binding: 1, resource: { buffer: out } },
+            { binding: 2, resource: { buffer: params } },
+          ],
+        }),
+      );
+    }
   }
   device.queue.submit([encoder.finish()]);
 
-  const toRead = [hitBuffer, visibleBuffer, ...closestRuns.flatMap((run) => (run.widths ? [run.out, run.widths] : [run.out])), ...visibleRuns.map((run) => run.out), ...(inlineOut ? [inlineOut] : [])];
+  const toRead = [hitBuffer, visibleBuffer, ...closestRuns.flatMap((run) => (run.widths ? [run.out, run.widths] : [run.out])), ...visibleRuns.map((run) => run.out), ...(inlineOut ? [inlineOut] : []), ...inlineRepeatOut];
   const data = await readBack(device, toRead);
   let cursor = 0;
   const next = () => data[cursor++] as ArrayBuffer;
@@ -340,7 +395,9 @@ async function traceOnGpu(device: GPUDevice, kernels: Kernels | null, base: { cl
     closestVariants: closestRuns.map((run) => ({ name: run.name, words: new Uint32Array(next()), widths: run.widths ? new Float32Array(next(), 0, n) : undefined })),
     visibleVariants: visibleRuns.map((run) => ({ name: run.name, words: new Uint32Array(next(), 0, n) })),
     inline: inlineOut ? new Uint32Array(next(), 0, n * 24) : null,
+    inlineRepeats: [],
   };
+  for (let r = 0; r < inlineRepeatOut.length; r++) answers.inlineRepeats.push(new Uint32Array(next(), 0, n * 24));
   for (const buffer of own) buffer.destroy();
   return answers;
 }
@@ -371,6 +428,20 @@ function visibilityVerdict(ray: Ray, mask: number, gpuVisible: boolean, gpuHit: 
   // GPU blocked where the CPU sees through: the GPU's closest hit is the evidence.
   if (gpuHit.t >= 0 && (atEnd(gpuHit.t) || oracle.edges.kind(gpuHit.instance, gpuHit.triangle, gpuHit.barycentrics[0], gpuHit.barycentrics[1], ray.direction) === 'tangent')) return { verdict: 'grazing' };
   return { verdict: 'mismatch', why: `gpu blocked (closest ${gpuHit.t >= 0 ? `${gpuHit.instance}/${gpuHit.triangle}@${gpuHit.t}` : 'miss'}), cpu visible` };
+}
+
+/** The inline kernel's first record words against the batch answers (only the parts the kernel runs). */
+function inlineSameAsBatch(w: Uint32Array, o: number, gpu: GpuAnswers, i: number, recordWords: number, gpuHit: Hit): boolean {
+  const closest =
+    w[o] === gpu.hitWords[i * recordWords] &&
+    w[o + 1] === gpuHit.instance &&
+    w[o + 2] === gpuHit.triangle &&
+    ((w[o + 3] as number) & 1) === (gpuHit.frontFace ? 1 : 0) &&
+    w[o + 4] === gpu.hitWords[i * recordWords + 4] &&
+    w[o + 5] === gpu.hitWords[i * recordWords + 5] &&
+    w[o + 6] === gpuHit.material;
+  const visible = (((w[o + 3] as number) >> 1) & 1) === gpu.visible[i];
+  return (!INLINE_PARTS.closest || closest) && (!INLINE_PARTS.visible || visible);
 }
 
 function compareSet(tally: Tally, label: string, scene: TraceTestScene, set: RaySet, oracle: Oracle, gpu: GpuAnswers, surfaceCheck: boolean): void {
@@ -453,15 +524,16 @@ function compareSet(tally: Tally, label: string, scene: TraceTestScene, set: Ray
     if (gpu.inline) {
       const o = i * 24;
       const w = gpu.inline;
-      const same =
-        w[o] === gpu.hitWords[i * recordWords] &&
-        w[o + 1] === gpuHit.instance &&
-        w[o + 2] === gpuHit.triangle &&
-        ((w[o + 3] as number) & 1) === (gpuHit.frontFace ? 1 : 0) &&
-        (((w[o + 3] as number) >> 1) & 1) === gpu.visible[i] &&
-        w[o + 4] === gpu.hitWords[i * recordWords + 4] &&
-        w[o + 5] === gpu.hitWords[i * recordWords + 5] &&
-        w[o + 6] === gpuHit.material;
+      const same = inlineSameAsBatch(w, o, gpu, i, recordWords, gpuHit);
+      // Diagnostic repeats of the same dispatch (page arg `inlineRepeat`): each is judged like the first, and against it word for word.
+      gpu.inlineRepeats.forEach((again, r) => {
+        let differs = !inlineSameAsBatch(again, o, gpu, i, recordWords, gpuHit);
+        if (!differs) for (let k = 0; k < 24; k++) if (again[o + k] !== w[o + k]) differs = true;
+        if (differs) {
+          tally.inlineRepeatMismatch++;
+          note(tally, 'repeat', `${where} inline repeat ${r + 1} differs (ray ${i}, lane group ${i >> 5}, record ${Array.from(again.subarray(o, o + 4)).map((x) => x.toString(16)).join(',')})`);
+        }
+      });
       if (!same) {
         tally.inlineMismatch++;
         note(tally, 'inline', `${where} inline differs from batch`);
@@ -469,11 +541,11 @@ function compareSet(tally: Tally, label: string, scene: TraceTestScene, set: Ray
       const f = new Float32Array(w.buffer, w.byteOffset + o * 4, 24);
       const coneWidth = f[7] as number;
       const expectedCone = gpuHit.t >= 0 ? CONE.width + CONE.spread * gpuHit.t : 0;
-      if (Math.abs(coneWidth - expectedCone) > 1e-6 * Math.max(1, Math.abs(expectedCone))) {
+      if (INLINE_PARTS.closest && Math.abs(coneWidth - expectedCone) > 1e-6 * Math.max(1, Math.abs(expectedCone))) {
         tally.coneMismatch++;
         note(tally, 'cone', `${where} inline cone ${coneWidth} expected ${expectedCone}`);
       }
-      if (surfaceCheck && gpuHit.t >= 0) {
+      if (surfaceCheck && INLINE_PARTS.surface && INLINE_PARTS.closest && gpuHit.t >= 0) {
         const reference = referenceSurface(scene.meshes, scene.instances as SurfaceInstanceInput[], gpuHit, ray, { positionFromVertices: true });
         const position = [f[12], f[13], f[14]] as number[];
         const shading = [f[16], f[17], f[18]] as number[];
@@ -553,6 +625,21 @@ try {
   const sceneNames = (args.scenes ?? 'cornell,quad-light,edges,sponza-white').split(',').filter(Boolean);
   const perSet = numberArg(args, 'rays', 8192);
   const withSceneTrees = (args.sceneTrees ?? '1') !== '0';
+  const inlineChoice = args.inline ?? 'full';
+  const inlineChoices: Record<string, InlineParts> = {
+    full: { closest: true, visible: true, surface: true },
+    nosurface: { closest: true, visible: true, surface: false },
+    closest: { closest: true, visible: false, surface: false },
+    visible: { closest: false, visible: true, surface: false },
+    nov: { closest: true, visible: false, surface: true },
+    /** The surface decode after the first two record writes: a different statement order that fails every run (issue #29). */
+    late: { closest: true, visible: true, surface: true, lateSurface: true },
+    cc: { closest: true, visible: false, surface: false, closest2: true },
+    vv: { closest: false, visible: true, surface: false, visible2: true },
+  };
+  INLINE_PARTS = inlineChoices[inlineChoice] ?? (() => { throw new Error(`inline must be ${Object.keys(inlineChoices).join('|')}, got '${inlineChoice}'`); })();
+  INLINE_REPEAT = numberArg(args, 'inlineRepeat', 0);
+  TWEAKS = (args.tweak ?? '').split(',').filter(Boolean);
   if (args.formats && args.formats !== 'all') {
     const names = args.formats.split(',').filter(Boolean);
     FORMATS = names.map((n) => ALL_FORMATS.find((f) => f.name === n) ?? (() => { throw new Error(`unknown format '${n}' (have ${ALL_FORMATS.map((f) => f.name).join(', ')})`); })());
@@ -696,17 +783,19 @@ try {
     await drainDevice(device);
   }
 
-  for (const key of ['rays', 'hits', 'blocked', 'closestMismatch', 'visibleMismatch', 'ties', 'primaryTie', 'grazing', 'tPosition', 'slipsOnBoxEdge', 'slipsElsewhere', 'escapes', 'variantMismatch', 'inlineMismatch', 'surfaceMismatch', 'coneMismatch'] as const) metrics[`${key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`] = total[key];
+  for (const key of ['rays', 'hits', 'blocked', 'closestMismatch', 'visibleMismatch', 'ties', 'primaryTie', 'grazing', 'tPosition', 'slipsOnBoxEdge', 'slipsElsewhere', 'escapes', 'variantMismatch', 'inlineMismatch', 'inlineRepeatMismatch', 'surfaceMismatch', 'coneMismatch'] as const) metrics[`${key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`] = total[key];
   metrics.max_t_relative = total.maxTRelative;
   metrics.max_surface_position_error_rel = total.maxSurfacePositionError;
   const kernelBytes = Math.max(...[...kernelsByFormat.values()].flatMap((k) => [k.inline.bytes]), argsKernelBytes);
   metrics.max_kernel_bytes = kernelBytes;
 
-  const failing = ['closestMismatch', 'visibleMismatch', 'escapes', 'variantMismatch', 'inlineMismatch', 'surfaceMismatch', 'coneMismatch'] as const;
+  const failing = ['closestMismatch', 'visibleMismatch', 'escapes', 'variantMismatch', 'inlineMismatch', 'inlineRepeatMismatch', 'surfaceMismatch', 'coneMismatch'] as const;
   for (const key of failing) if (total[key] > 0) failures.push(`${key}: ${total[key]}`);
   await drainDevice(device);
   if (deviceErrors.length) failures.push(`device errors: ${deviceErrors.join('; ')}`);
-  if (failures.length) throw new Error(`trace-core failed: ${failures.join(', ')}\n${total.examples.join('\n')}`);
+  const inlineFailed = total.inlineMismatch + total.inlineRepeatMismatch + total.coneMismatch + total.surfaceMismatch > 0;
+  const knownMetal = inlineFailed && total.examples.some((e) => e.includes('-single-')) ? '\nKnown (issue #29): the bvh4 single walk twice in one kernel miscompiles on Metal; rerun with tweak=loops to confirm (docs/internal/issue-29-single-walk-metal.md).' : '';
+  if (failures.length) throw new Error(`trace-core failed: ${failures.join(', ')}\n${total.examples.join('\n')}${knownMetal}`);
 
   reportResult(
     {
