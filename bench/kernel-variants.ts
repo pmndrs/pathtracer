@@ -122,6 +122,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['spectral-pbr-albedo-thinFilm'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'albedo' }, { thinFilm: true }).integrator } } as never); // P5.s6: the exact Airy film per wavelength
   variants['spectral-pbr-stochastic'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'stochastic', maxDepth: 64 }).integrator } } as never);
   variants['spectral-tex'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { spectral: true } } as never);
+  // R5: the light grid selection (`lightSelection: 'grid'` scene copy): `rtSampleLightAt` / `rtLightPmfAt` in the NEE and the MIS term.
+  variants['light-grid'] = () => mk(caps, { format: {}, layout, integrator: { lightGrid: true } });
+  variants['light-grid-env'] = () => mk(caps, { format: {}, layout, integrator: { lightGrid: true, envMap: true, envSampling: 'importance' } });
   return variants;
 }
 
@@ -182,6 +185,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     // P4.1b / P4.2a: the real-time options on the plain scheduler (frame planes in the accumulator tail, blue noise, ReSTIR DI at the first vertex).
     // P4.1c: R1 (`materialLod: 'secondary'`) x cone texture LOD x alpha MASK: the intersect kernel's cutout test takes the widened footprint of depth >= N (`PtwfConfig.lodTexDepth`); the other kernels are the plain `tex-mask` text.
     'tex-mask-cone-lod': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', materialLod: 'secondary' } },
+    'rt-light-grid': { format: {}, layout, integrator: { lightGrid: true } },
     'rt-frame': { format: {}, layout, integrator: { frame: true } },
     'rt-frame-bluenoise': { format: {}, layout, integrator: { frame: true, sampler: 'bluenoise' } },
     'rt-restir': { format: {}, layout, integrator: { restir: { bias: 'unbiased' } } },
