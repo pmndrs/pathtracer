@@ -957,8 +957,7 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   `layerCorrectionGroup(device, pipeline, code)` from `bench/pages/layer-corr-bind.ts` (resolve it before encoding, it waits on an error scope).
 - A same-t hit on ANOTHER INSTANCE with both hits interior is a legitimate tie when the two faces coincide (Cornell: box bottom on the floor); a walk's child order
   (range, platform) decides which is named. Interval / walk checks classify it with `EdgeIndex.coplanarWorld` (`bench/pages/trace-compare.ts`).
-- Windows: `vol-vdb-smoke` no longer needs files from the Mac once `@pmndrs/vdb` comes from npm (VDB-P1.11's last step; until then `bench/node_modules/@pmndrs/vdb` is a `link:` to a WebVDB checkout that the laptop
-  does not have, so copy `bench/assets/generated/volumes/vdb-smoke.{f32,json}` as before): `node bench/assets/fetch.ts --only vdb-smoke-sample`, `node bench/scenes/volumes/vdb-grid.ts`, `node bench/scenes/volumes/vdb-nanovdb-bake.ts`. `node bench/spectral-table.ts` (rgb2spec-64.f32) takes ~60 s here.
+- Windows: `vol-vdb-smoke` needs no files from the Mac: `pnpm install`, `node bench/assets/fetch.ts --only vdb-smoke-sample`, `node bench/scenes/volumes/vdb-grid.ts`, `node bench/scenes/volumes/vdb-nanovdb-bake.ts`. `node bench/spectral-table.ts` (rgb2spec-64.f32) takes ~60 s here.
 - WebNN next to WebGPU (N12.14, Chrome 158 / M5 Pro, `bench/results/NRC-WEBNN-SYNC.md`): `exportToGPU` is the SLOW hand-off on macOS. One at a time, 6 chunks cost 47 ms; batched (`tensors=chunk`) the time sits in two stalls of ~20 ms
   (the queue wait before `dispatch`) and ~16 ms (the last wait) that are the same for 3 chunks as for 6 but drop to ~2 + 3 ms (6.1-6.9 ms per frame) with ONE tensor pair. An exportable tensor is capped at 8,192 rows (IOSurface height; 16,384 loses the device), so one dispatch needs the frame folded into a wider tensor and reshaped in the graph (`fold=8`: [4096, 512] -> [32768, 64]); copying through script (`mapAsync` read-back, `writeTensor`, `readTensor`, `queue.writeBuffer`) runs the same replay in 3 ms. Never assume the interop path is the fast
   one: A/B it with `route=export,cpu`. Skipping the `onSubmittedWorkDone` before `dispatch` (`sync=none`) is faster but returns garbage (relative RMS ~1, not even the previous frame's answers): keep the wait and keep a parity
@@ -1005,10 +1004,9 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - A matrix / runner page is served live by Vite: do not edit `packages/*/src`, `bench/pages`, `bench/adapters` or `bench/scenes` while a GPU run is in progress (a reload restarts or
   mixes it). Node-only scripts (`nanovdb-counters.ts`) and `.md` files are safe. In zsh a command kept in a variable is not split into words (`$M --name x` runs nothing): put a run
   list in a bash script.
-- `bench/node_modules/@pmndrs/vdb` is a `link:` to `../../WebVDB/packages/vdb` until `@pmndrs/vdb` 0.2.0 is on npm (TASKS VDB-P1.11): it needs that checkout's `pnpm build` (its exports are
-  `dist/` only, and a stale `dist` without `tools/` fails at import; since 2026-11-30 it must be vdb main 32a62a2 or later: `cache`, `keep`, `layout: 'x-fastest'`).
-  When that checkout must not be built (another session's), `git archive` its main into a scratch folder, `pnpm install --frozen-lockfile --ignore-scripts && pnpm build` there. To run against another build without touching the lockfile, re-point the symlink (`ln -sfn <vdb>/packages/vdb
-  bench/node_modules/@pmndrs/vdb`); `pnpm install` puts the lockfile's target back.
+- `@pmndrs/vdb` (`^0.2.0`) is a bench dependency from npm (VDB-P1.11); `pnpm install` is all it needs. To try another build, re-point the symlink without touching the lockfile
+  (`ln -sfn <vdb checkout>/packages/vdb bench/node_modules/@pmndrs/vdb`, that checkout built with `pnpm build`: its exports are `dist/` only); `pnpm install` puts the npm copy back.
+  `linkedVdbRoot()` in `bench/runner/server.ts` then adds the linked folder to Vite's `fs.allow`.
 - The 4096 spp reference PFMs are git-ignored and can be missing while their sidecars are there (`vol-vdb-smoke` 2026-11-30): `pt-agreement.ts` then says "no Mitsuba reference". Re-render with
   `node bench/references/render.ts --scenes <scene> --renderers pbrt,mitsuba --spp 4096` (pbrt 30 s, Mitsuba 220 s for the smoke at load 60) and `git checkout` the sidecars it rewrites (dates only).
   A worktree has no `.cache/native`: make the directory and symlink `pbrt-v4` and `mitsuba-venv` from the main checkout (the work directories are then created in the worktree).
