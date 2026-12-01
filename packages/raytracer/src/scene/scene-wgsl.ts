@@ -43,6 +43,8 @@ export interface SceneWgslOptions {
   lights?: boolean;
   /** Also emit the light point sampling (`light-sample.ts`: `rtSampleLightLi` and friends). Needs `lights`. Default false (kernel size). */
   sampling?: boolean;
+  /** With `sampling`: compile point and spot lights (a scene copy with `SCENE_FLAG.punctual`, `SceneCopy.punctual`). Default false: the kernel text is unchanged. */
+  punctual?: boolean;
   /** Emit the texture arrays and lookups (needs `materials`). Bindings follow the buffers (two, or one packed): textures, then samplers (`rtSceneCopyLayoutEntries`). */
   textures?: TextureLayout | null;
   /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding. */
@@ -527,7 +529,7 @@ export function rtSceneWgsl(o: SceneWgslOptions): string {
   let source = rtSceneBindingsWgsl(o);
   if (o.materials ?? true) source += rtMaterialWgsl();
   if (o.lights ?? true) source += rtLightsWgsl();
-  if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl();
+  if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl(o.punctual ? { punctual: true } : {});
   if (o.textures) {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
     source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });

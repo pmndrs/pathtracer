@@ -35,6 +35,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   const envMap = !!scene.input.environment?.map;
   const integrator: PtIntegratorOptions = {
     envMap,
+    ...(scene.copy.punctual ? { punctual: true } : {}),
     envSampling: envMap ? 'importance' : 'uniform',
     ...(alphaMask ? { alphaMask } : {}),
     ...extra,
