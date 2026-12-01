@@ -524,7 +524,8 @@ async function renderCheck(args: Record<string, string>, metrics: Record<string,
     const images: Record<string, Float32Array> = {};
     const bindings = (args['bindings'] ?? 'arrays,table').split(',') as Array<'arrays' | 'table'>;
     for (const binding of bindings) {
-      const adapter = new PtMegakernelAdapter({ textureBinding: binding, seed: 1 });
+      // `mips=cpu`: every level built on the CPU (the lookup check's setting); default GPU mips (D34) write levels 1+ in their own pass first.
+      const adapter = new PtMegakernelAdapter({ textureBinding: binding, seed: 1, ...(args['mips'] === 'cpu' ? { mips: 'cpu' as const } : {}) });
       await adapter.load(scene);
       const result = await adapter.render({ spp });
       images[binding] = result.image.data;

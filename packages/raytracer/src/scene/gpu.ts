@@ -239,7 +239,11 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
   if (!useTable) return { textures: gpuTextures, views, samplers, layout, byteLength: textures.byteLength };
   const table = (device as unknown as { createResourceTable(d: { label?: string; size: number }): RtResourceTable }).createResourceTable({ label: `${label} textures`, size: textureTableSize(layout) });
   // Order is the WGSL's contract: view i at index i, sampler i at index count + i. A fresh table hands out 0, 1, 2, ...; check rather than assume.
-  [...views, ...samplers].forEach((resource, i) => {
+  // Dawn (Chrome 157, D3D12 and Vulkan) refuses a view whose usages are not EXACTLY TEXTURE_BINDING, and the refusal is an uncaptured validation
+  // error: insert() still returns the index, the slot stays empty and getResource() reads the default (black) texture. GPU mips (D34) add
+  // RENDER_ATTACHMENT / STORAGE_BINDING and `copySrc` adds COPY_SRC, so the table gets views restricted to sampling (V-row in DIVERGES).
+  const tableViews = gpuTextures.map((texture) => texture.createView({ dimension: '2d-array', usage: TEXTURE_BINDING }));
+  [...tableViews, ...samplers].forEach((resource, i) => {
     const index = table.insert(resource);
     if (index !== i) throw new Error(`${label}: resource table put entry ${i} at index ${index}`);
   });
