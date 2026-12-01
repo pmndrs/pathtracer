@@ -34,6 +34,8 @@ The input types are described in [Scenes](/concepts/scenes), [Materials](/concep
 | `buildSceneCopy` | function | The CPU half: material, light and surface tables, textures. |
 | `uploadSceneCopy` | function | Uploads a `SceneCopy` to storage buffers and texture arrays. |
 | `writeSceneCopy` | function | Rewrites a rebuilt copy into existing buffers when it fits. |
+| `updateSceneCopyInstances` | function | Moves instances in a built copy in place (transforms, bounds, emitter records, light selection); returns the table words that changed. |
+| `writeSceneCopyUpdate` | function | Uploads those words into the buffers of an earlier upload, split or packed. |
 | `createMaterial`, `defaultMaterial` | function | A full `RtMaterial` from a partial one; the OpenPBR defaults. |
 | `makeSun`, `makeEnvironment` | function | Light records from `SunInput` and `EnvironmentInput`. |
 | `buildTriangleLights` | function | The emissive-triangle lights of meshes and instances. |
