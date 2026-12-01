@@ -21,6 +21,7 @@
  *     fn rtLightIndexOfHit(instance, triangle) -> u32 light index of an emissive triangle hit, RT_NONE otherwise
  *     fn rtLightPmfOfHit(instance, triangle) -> f32   the pmf of that light (0 for a plain triangle): the MIS term for a BSDF-sampled hit
  *     fn rtSceneInfo() -> RtSceneInfo                 counts, total power, scene radius
+ *     (with `lightGrid: true`, light-grid.ts) rtSampleLightAt(u, p) and rtLightPmfAt(index, p): the point-dependent twins of rtSampleLight / rtLightPmf
  *     (with `sampling: true`) rtSampleLightLi(index, p, u) and the sun / environment helpers: see light-sample.ts
  *     (with `textures`, texture.ts)
  *       fn rtTexSample(slot, uv, lod) -> vec4f                  trilinear lookup, linear-light rgb (sRGB decoded before filtering) + alpha
@@ -31,6 +32,7 @@
 import { INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
 import { MATERIAL_FLAG, MATERIAL_RECORD_VEC4S } from './material.ts';
 import { rtLightSampleWgsl } from './light-sample.ts';
+import { rtLightGridWgsl } from './light-grid.ts';
 import { SURFACE_TABLE } from '../trace/constants.ts';
 import type { TextureLayout } from './texture.ts';
 
@@ -43,6 +45,8 @@ export interface SceneWgslOptions {
   lights?: boolean;
   /** Also emit the light point sampling (`light-sample.ts`: `rtSampleLightLi` and friends). Needs `lights`. Default false (kernel size). */
   sampling?: boolean;
+  /** Emit the light grid functions (R5, light-grid.ts: `rtSampleLightAt`, `rtLightPmfAt`). Needs `lights` and a scene copy built with `lightSelection: 'grid'`. Default false: every other kernel keeps its text. */
+  lightGrid?: boolean;
   /** Emit the texture arrays and lookups (needs `materials`). Bindings follow the buffers (two, or one packed): textures, then samplers (`rtSceneCopyLayoutEntries`). */
   textures?: TextureLayout | null;
   /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding. */
@@ -528,6 +532,10 @@ export function rtSceneWgsl(o: SceneWgslOptions): string {
   if (o.materials ?? true) source += rtMaterialWgsl();
   if (o.lights ?? true) source += rtLightsWgsl();
   if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl();
+  if (o.lightGrid) {
+    if (!(o.lights ?? true)) throw new Error('rtSceneWgsl: lightGrid needs lights');
+    source += rtLightGridWgsl();
+  }
   if (o.textures) {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
     source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });
