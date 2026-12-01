@@ -850,7 +850,7 @@ fn ptSampleLdMedium(p: vec3f, wo: vec3f, id: u32, pixelSeed: u32, sampleIndex: u
     }
     var ray: RtRay;
     if (li.distance < 1.0e30) {
-        let end = ptOffsetOrigin(li.point, ptSideNormal(li.normal, -li.wi));
+        let end = ptOffsetOriginScene(li.point, ptSideNormal(li.normal, -li.wi));
         ray = rtSegment(p, end, 0.0, 0.0);
     } else {
         ray = RtRay(p, 0.0, li.wi, PT_FAR);
