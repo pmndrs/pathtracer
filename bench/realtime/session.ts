@@ -55,15 +55,32 @@ export interface BatchTime {
   rounds: number;
 }
 
+export interface ArmStageTime {
+  /** Wall ms per iteration over the rounds. */
+  median: number;
+  min: number;
+  max: number;
+  /** CPU ms per iteration before the final wait (recording / submitting; see `timeArms`). */
+  cpuMedian: number;
+  /** This arm's per-round time over the reference arm's (the first name), min / median / max over the rounds. */
+  ratioMin: number;
+  ratioMedian: number;
+  ratioMax: number;
+}
+export type ArmTimes = Record<string, { iterations: number; rounds: number; reference: string; arms: Record<string, ArmStageTime> }>;
+
 export class RealtimePipelineSession {
   readonly adapter!: PtMegakernelAdapter;
   readonly device!: GPUDevice;
-  readonly kernel!: PtMegakernel;
+  /** The ACTIVE scheduler arm: the adapter's own kernel unless `useKernel` switched (issue #20, `addKernel`). */
+  kernel!: PtMegakernel;
   readonly arm!: PipelineArm;
   readonly options!: RealtimeSessionOptions;
   readonly limits!: { maxDepth: number; rrStartDepth: number };
   private camera: PtLookAtCamera | null = null;
   private cut = true;
+  /** Scheduler arms (issue #20): the adapter's kernel as `main`, others added with `addKernel`; they share the device, scene copy and chain. */
+  private readonly arms = new Map<string, PtMegakernel>();
   /** Frames since the last cut. */
   frames = 0;
 
@@ -101,6 +118,38 @@ export class RealtimePipelineSession {
     };
     const arm = await PipelineArm.create(device, ps, o.preview ? 'preview' : 'realtime');
     return new RealtimePipelineSession({ adapter, device, kernel, arm, options: o, limits });
+  }
+
+  private armMap(): Map<string, PtMegakernel> {
+    if (!this.arms.has('main')) this.arms.set('main', this.kernel);
+    return this.arms;
+  }
+
+  /** Names of the scheduler arms (`main` first). */
+  get kernelNames(): string[] {
+    return [...this.armMap().keys()];
+  }
+
+  /**
+   * Issue #20: another kernel (a wavefront, a megakernel with other ReSTIR settings) on this session's device and scene copy, built by the caller from the adapter
+   * (`createKernel` / `createWavefrontKernel`). It gets the session's film and limits; `useKernel` makes it the one `frame` / `encodeTrace` drive. The session owns it from here (`destroy`).
+   */
+  addKernel(name: string, kernel: PtMegakernel): void {
+    if (this.armMap().has(name)) throw new Error(`RealtimePipelineSession.addKernel: '${name}' exists`);
+    kernel.setFilm(this.options.width, this.options.height);
+    kernel.setLimits(this.limits);
+    this.arms.set(name, kernel);
+  }
+
+  /** Makes arm `name` the active kernel. Its camera and previous camera become the session's last one (a static camera: zero motion), its frame index and ReSTIR history are left alone; `cutNext()` + `setFrameIndex(0)` restart it. */
+  useKernel(name: string): void {
+    const k = this.armMap().get(name);
+    if (!k) throw new Error(`RealtimePipelineSession.useKernel: unknown arm '${name}' (have ${this.kernelNames.join(', ')})`);
+    this.kernel = k;
+    if (this.camera) {
+      k.setCamera(this.camera);
+      k.setPrevCamera(this.camera);
+    }
   }
 
   /** A camera cut on the next frame: zero motion, the denoiser and upscaler histories (and ReSTIR's) restart. */
@@ -220,7 +269,83 @@ export class RealtimePipelineSession {
     return r;
   }
 
+  /**
+   * Issue #20: per-stage wall time of several scheduler arms measured INTERLEAVED in this one page (same device, scene copy, chain, clocks): for each stage, `rounds` rounds of one
+   * batch per arm (>= `minMs`, the same iteration count for every arm, one batch in flight), the arm order alternating forward / reversed per round (ABBA for two arms). Stages:
+   * `trace` (the kernel's encode, N recorded into ONE command buffer: `timeEncoded`), `pack` (begin + accumulate + pack of that arm's planes), `post` (denoise + composite + upscale: does not
+   * depend on the arm, a control for the page), `frame` (N whole frames queued back to back: `timeCalls`, tonemap included). Per arm and stage: wall ms per iteration (median / min / max over the rounds),
+   * the CPU ms per iteration spent recording / submitting before the wait (`cpu`: for `trace` and `pack` the time to record the N encodes, for `frame` the time the N calls took before the
+   * final wait, which is the whole frame when the loop is CPU-bound), and the paired ratio against the first arm per round. Best effort: the load is the caller's to record.
+   */
+  async timeArms(names: string[], o: { stages?: string[]; minMs?: number; rounds?: number; maxIterations?: number } = {}): Promise<ArmTimes> {
+    const stages = o.stages ?? ['trace', 'pack', 'post', 'frame'];
+    const minMs = o.minMs ?? 250;
+    const rounds = o.rounds ?? 5;
+    const maxIt = o.maxIterations ?? 64;
+    const camera = this.camera ?? (this.options.scene.camera as PtLookAtCamera);
+    const out: ArmTimes = {};
+    const one = async (stage: string, name: string, n: number): Promise<{ ms: number; cpu: number }> => {
+      this.useKernel(name);
+      await this.device.queue.onSubmittedWorkDone();
+      if (stage === 'trace' || stage === 'pack') {
+        const c0 = performance.now();
+        const e = this.device.createCommandEncoder({ label: `arm timing ${stage}` });
+        for (let i = 0; i < n; i++) {
+          if (stage === 'trace') this.encodeKernel(e);
+          else {
+            this.arm.beginFrame(e);
+            this.arm.accumulate(e, this.kernel.frameBuffers);
+            this.arm.pack(e, 1);
+          }
+        }
+        const cmd = e.finish();
+        const cpu = performance.now() - c0;
+        const t0 = performance.now();
+        this.device.queue.submit([cmd]);
+        await this.device.queue.onSubmittedWorkDone();
+        return { ms: (performance.now() - t0) / n, cpu: cpu / n };
+      }
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) {
+        if (stage === 'post') await this.arm.post(camera);
+        else await this.frame(camera, { tonemap: true });
+      }
+      const cpu = performance.now() - t0;
+      await this.device.queue.onSubmittedWorkDone();
+      return { ms: (performance.now() - t0) / n, cpu: cpu / n };
+    };
+    const med = (v: number[]): number => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)] as number;
+    for (const stage of stages) {
+      // the same iteration count for every arm: from the slowest arm's probe
+      let probe = 0;
+      for (const name of names) {
+        await one(stage, name, 2);
+        probe = Math.max(probe, (await one(stage, name, 4)).ms);
+      }
+      const n = Math.max(2, Math.min(maxIt, Math.ceil(minMs / Math.max(probe, 0.05))));
+      const ms: Record<string, number[]> = Object.fromEntries(names.map((k) => [k, [] as number[]]));
+      const cpu: Record<string, number[]> = Object.fromEntries(names.map((k) => [k, [] as number[]]));
+      for (let r = 0; r < rounds; r++) {
+        for (const name of r % 2 === 0 ? names : [...names].reverse()) {
+          const t = await one(stage, name, n);
+          (ms[name] as number[]).push(t.ms);
+          (cpu[name] as number[]).push(t.cpu);
+        }
+      }
+      const ref = names[0] as string;
+      const arms: Record<string, ArmStageTime> = {};
+      for (const name of names) {
+        const v = ms[name] as number[];
+        const ratios = v.map((x, i) => x / ((ms[ref] as number[])[i] as number));
+        arms[name] = { median: med(v), min: Math.min(...v), max: Math.max(...v), cpuMedian: med(cpu[name] as number[]), ratioMin: Math.min(...ratios), ratioMedian: med(ratios), ratioMax: Math.max(...ratios) };
+      }
+      out[stage] = { iterations: n, rounds, reference: ref, arms };
+    }
+    return out;
+  }
+
   destroy(): void {
+    for (const [name, k] of this.arms) if (name !== 'main' && k !== this.adapter.renderer) (k as unknown as { destroy?: () => void }).destroy?.();
     this.arm.destroy();
     this.adapter.dispose();
   }
