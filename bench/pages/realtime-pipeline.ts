@@ -18,6 +18,8 @@
  * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,oidn-fast,none
  *       res=960x540 (display 2x; a scene whose film is not 16:9 uses its film as the render size)  frames=64  checkpoints=1,2,4,8,16,32,64  stableFrom=32
  *       pathFrames=64  pathRefs=3  pathRefSpp=512  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
+ *       jitter=sampler,upscaler,centre (N11.2: who owns the camera jitter, one chain per value, tags get `_j<owner>`; `upscaler` = the upscaler core's per-frame offset through
+ *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
  *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
 import type { PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
@@ -182,6 +184,8 @@ try {
   const args = getArgs();
   const sceneNames = (args.scenes ?? 'sponza-white').split(',');
   const restirModes = (args.restir ?? 'off').split(',');
+  // N11.2: who owns the camera jitter, one chain per value (sampler = today; upscaler = its per-frame sequence through `integrator.cameraJitter: 'engine'`; centre = no jitter)
+  const jitters = (args.jitter ?? 'sampler').split(',') as Array<'sampler' | 'upscaler' | 'centre'>;
   const scenarios = (args.scenarios ?? 'static,path,timing').split(',');
   const staticVariants = (args.variants ?? 'svgf,none').split(',');
   const pathVariants = (args.pathVariants ?? 'svgf,svgf-reactive,oidn-fast,none').split(',');
@@ -261,13 +265,14 @@ try {
       }
     }
 
-    for (const restirMode of restirModes) {
-      const tag = `${sceneName}_${restirMode === 'off' ? 'nee' : restirMode === 'on' ? 'restir' : restirMode}`;
-      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, adapter: { ...adapterExtra, ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}) });
+    for (const [restirMode, jitter] of restirModes.flatMap((m) => jitters.map((j): [string, 'sampler' | 'upscaler' | 'centre'] => [m, j]))) {
+      const tag = `${sceneName}_${restirMode === 'off' ? 'nee' : restirMode === 'on' ? 'restir' : restirMode}${args.jitter === undefined ? '' : `_j${jitter}`}`;
+      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, adapter: { ...adapterExtra, ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}) });
       const device = session.device;
       deviceErrors = watchDevice(device);
       adapterSummary = session.adapter.gpuContext!.summary;
       notes[`${tag}_sampler`] = 'bluenoise (realtime preset; ReSTIR binds the texture too since P4.2e)';
+      notes[`${tag}_jitter`] = jitter;
       notes[`${tag}_scheduler`] = args.scheduler === 'wavefront' ? 'wavefront (plain, P4.1b / P4.2a)' : 'megakernel';
       notes[`${tag}_adapter`] = JSON.stringify(session.adapter.info.config);
       const setVariant = (name: string) => {
@@ -375,7 +380,7 @@ try {
       }
 
       // ---- control (N11.5): the upscaler alone on a noise-free input
-      if (scenarios.includes('control') && restirMode === 'off') {
+      if (scenarios.includes('control') && restirMode === 'off' && jitter === 'sampler') {
         setVariant('none');
         session.cutNext();
         await session.frame(baseCam); // depth / motion guides of the reference view
@@ -476,7 +481,7 @@ try {
   if (pathRows.length) console.log(notes.pathTable);
 
   reportResult(
-    { scene: sceneNames.join('+'), renderer: 'realtime-pipeline', config: { scenes: sceneNames, restir: restirModes, scenarios, staticVariants, pathVariants, frames, checkpoints, stableFrom, pathFrames, pathRefs, pathRefSpp, refSpp, maxDepth }, valid: deviceErrors.length === 0, metrics, notes },
+    { scene: sceneNames.join('+'), renderer: 'realtime-pipeline', config: { scenes: sceneNames, restir: restirModes, jitter: jitters, scenarios, staticVariants, pathVariants, frames, checkpoints, stableFrom, pathFrames, pathRefs, pathRefSpp, refSpp, maxDepth }, valid: deviceErrors.length === 0, metrics, notes },
     { adapter: adapterSummary, deviceErrors },
   );
 } catch (error) {
