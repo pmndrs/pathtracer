@@ -4,7 +4,8 @@
  * private `ptFilm` = (weight, thickness in micrometres, ior) once per vertex from the material record (`ptMaterialFilm`).
  * Needs `ptBsdfWgsl` before it (`ptFrComplex`, `ptFrDielectric`).
  */
-export function ptThinFilmWgsl(): string {
+export function ptThinFilmWgsl(spectral = false): string {
+  if (spectral) return ptThinFilmSpectralWgsl();
   return /* wgsl */ `
 var<private> ptFilm: vec3f;
 const PT_FILM_WHITE: vec3f = vec3f(1.2047843, 0.9483008, 0.9088427);
@@ -85,6 +86,66 @@ fn ptFilmF(c: f32, ior: f32) -> vec3f {
   if (!ptFilmActive()) { return vec3f(F); }
   let t = (ior - 1.0) / (ior + 1.0);
   return ptFilmMix(vec3f(F), c, vec3f(t * t));
+}
+`;
+}
+
+/**
+ * P5.s6 (DIVERGES V570): in the spectral mode the vec3 lanes are the path's wavelengths (`ptLam`), so the film is the exact Airy sum per lane
+ * (the formula of `bench/metrics/thinfilm-airy.ts`: complex Fresnel amplitudes at both interfaces for s and p, unpolarised mean, the base's complex
+ * IOR at that lane) instead of the Fourier-space RGB fit, whose CIE curves mean nothing for a single wavelength. No thickness fade: the exact sum
+ * is right down to zero thickness.
+ */
+function ptThinFilmSpectralWgsl(): string {
+  return /* wgsl */ `
+var<private> ptFilm: vec3f;
+
+fn ptMaterialFilm(id: u32) -> vec3f {
+  let h1 = rtSceneTable[1];
+  let slot = select(h1.x, id, id < h1.x);
+  return bitcast<vec3f>(rtSceneTable[h1.y + slot * 8u + 7u].yzw);
+}
+fn ptFilmActive() -> bool { return ptFilm.x > 0.0 && ptFilm.y > 0.0; }
+fn ptFilmPol(r12: vec2f, r23: vec2f, ph: vec2f) -> f32 {
+  let r = ptCDiv(r12 + ptCMul(r23, ph), vec2f(1.0, 0.0) + ptCMul(ptCMul(r12, r23), ph));
+  return dot(r, r);
+}
+// Unpolarised reflectance of the film (index ptFilm.z, thickness ptFilm.y micrometres, outside IOR 1) on the base n3 = n + i k at wavelength lam (nm).
+fn ptFilmAiry1(c0: f32, n3: vec2f, lam: f32) -> f32 {
+  let c1 = clamp(c0, 0.0, 1.0);
+  let sin1 = sqrt(max(0.0, 1.0 - c1 * c1));
+  let n2 = ptFilm.z;
+  let q2 = sin1 / n2;
+  let c2 = ptCSqrt(vec2f(1.0 - q2 * q2, 0.0));
+  let q3 = ptCDiv(vec2f(sin1, 0.0), n3);
+  let c3 = ptCSqrt(vec2f(1.0, 0.0) - ptCMul(q3, q3));
+  let del = (4.0 * PT_PI * n2 * ptFilm.y * 1000.0 / lam) * c2;
+  let ph = exp(-del.y) * vec2f(cos(del.x), sin(del.x));
+  let a = vec2f(c1, 0.0);
+  let b = n2 * c2;
+  let d = ptCMul(n3, c3);
+  let rs12 = ptCDiv(a - b, a + b);
+  let rs23 = ptCDiv(b - d, b + d);
+  let e = vec2f(n2 * c1, 0.0);
+  let g = ptCMul(n3, c2);
+  let h = n2 * c3;
+  let rp12 = ptCDiv(e - c2, e + c2);
+  let rp23 = ptCDiv(g - h, g + h);
+  return clamp(0.5 * (ptFilmPol(rs12, rs23, ph) + ptFilmPol(rp12, rp23, ph)), 0.0, 1.0);
+}
+fn ptFilmAiryLam(c: f32, eta: vec3f, k: vec3f) -> vec3f {
+  return vec3f(ptFilmAiry1(c, vec2f(eta.x, k.x), ptLam.x), ptFilmAiry1(c, vec2f(eta.y, k.y), ptLam.y), ptFilmAiry1(c, vec2f(eta.z, k.z), ptLam.z));
+}
+fn ptFrConductor(c: f32, eta: vec3f, k: vec3f) -> vec3f {
+  let F = ptFrComplex(c, eta, k);
+  if (!ptFilmActive()) { return F; }
+  return F + ptFilm.x * (ptFilmAiryLam(c, eta, k) - F);
+}
+// The dielectric interface's Fresnel per lane (layered top): plain or with the film (a real base IOR).
+fn ptFilmF(c: f32, ior: f32) -> vec3f {
+  let F = vec3f(ptFrDielectric(c, ior));
+  if (!ptFilmActive()) { return F; }
+  return F + ptFilm.x * (ptFilmAiryLam(c, vec3f(ior), vec3f(0.0)) - F);
 }
 `;
 }

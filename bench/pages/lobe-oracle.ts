@@ -7,6 +7,7 @@
  * Thin film (P2.27): the smooth cases are the Fresnel itself (a black base, one delta reflection), against the exact spectral Airy sum of
  * `bench/metrics/thinfilm-airy.ts` under D65; the rough case integrates GGX x the exact film Fresnel at the half-vector angle.
  *
+ * P5.s6: `spectral=1` runs the film cases in the spectral mode (exact Airy sum per wavelength in the kernel; the metal gate is then the plain `filmtol`).
  * Args: spp=256 (per case)  bins=24  tol=0.02 (fuzz relative deviation per bin, mu_o > 0.2)  filmtol=0.012 (film absolute error; metal 5x)  fuzz=1  film=1
  */
 import { createMaterial, type RtMaterialInput } from '@pmndrs/raytracer';
@@ -233,13 +234,13 @@ function fresnelPlain(c: number, n: number): number {
   return 0.5 * (rp * rp + rs * rs);
 }
 
-async function checkFilm(spp: number, tol: number): Promise<void> {
+async function checkFilm(spp: number, tol: number, spectral: boolean): Promise<void> {
   const size = 96;
   const bins = 48;
   for (const c of FILM_CASES) {
-    const adapter = new PtMegakernelAdapter({ layering: 'albedo' });
+    const adapter = new PtMegakernelAdapter({ layering: 'albedo', ...(spectral ? { spectral: true } : {}) });
     await adapter.load(sphereScene(`film-${c.name}`, c.material, size));
-    const result = await adapter.render({ spp: c.alpha > 0 ? spp : Math.max(16, spp / 8) });
+    const result = await adapter.render({ spp: c.alpha > 0 || spectral ? spp : Math.max(16, spp / 8) });
     const g = binImage(result.image.data, size, bins);
     let table: [number, number, number][] = [];
     if (c.alpha > 0) table = Array.from({ length: 201 }, (_, i) => airyRgb({ filmIor: c.filmIor, thicknessUm: c.thickness, baseN: c.baseN, baseK: c.baseK }, i / 200));
@@ -274,7 +275,7 @@ async function checkFilm(spp: number, tol: number): Promise<void> {
     metrics[`film_${c.name}_max_rel`] = worstRel;
     // Gates: mean error over mu_o > 0.2 and the worst error where mu_o > 0.55. The Fourier model uses the unpolarised Fresnel inside the Airy sum
     // and, for a metal, a real effective IOR, so its error grows toward grazing (reported as max_abs, not gated) and is larger on metals.
-    const limit = c.baseK > 0 ? tol * 5 : tol;
+    const limit = c.baseK > 0 && !spectral ? tol * 5 : tol;
     const meanAbs = sumAbs / Math.max(1, n);
     if (meanAbs > limit || worstNear > limit) {
       metrics[`film_${c.name}_mismatch`] = 1;
@@ -294,9 +295,9 @@ try {
   const { summarizeAdapter } = await import('../runner/page-client.ts');
   adapterSummary = summarizeAdapter(gpu);
   if (numberArg(args, 'fuzz', 1)) await checkFuzz(spp, bins, numberArg(args, 'tol', 0.02));
-  if (numberArg(args, 'film', 1)) await checkFilm(spp, numberArg(args, 'filmtol', 0.012));
+  if (numberArg(args, 'film', 1)) await checkFilm(spp, numberArg(args, 'filmtol', 0.012), !!numberArg(args, 'spectral', 0));
   const total = Object.entries(metrics).filter(([k]) => k.endsWith('_mismatch')).reduce((sum, [, v]) => sum + v, 0);
-  reportResult({ scene: 'lobe-oracle', renderer: 'ours', config: { spp, bins }, valid: total === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } }, { adapter: adapterSummary, deviceErrors: [] });
+  reportResult({ scene: 'lobe-oracle', renderer: 'ours', config: { spp, bins, spectral: numberArg(args, 'spectral', 0) }, valid: total === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } }, { adapter: adapterSummary, deviceErrors: [] });
   if (total > 0) throw new Error(`lobe-oracle: ${total} mismatches. First:\n${problems.join('\n')}`);
 } catch (error) {
   reportError(error, { adapter: adapterSummary, deviceErrors: [] });
