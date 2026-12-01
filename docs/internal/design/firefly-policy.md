@@ -37,6 +37,10 @@ With `integrator.counters`, word `PT_COUNTER.policy` (11, the last of the 12 wor
 dropped non-finite contributions, high half clamped contributions (each wraps at 65535; fine below ~4000 spp of a firefly-heavy pixel).
 `PtCounterSummary.nonFinite` / `.clamped` are per-path means. A packed word keeps `PT_COUNTER_WORDS` and every existing counters kernel unchanged.
 
+## Use in the real-time chain (issue #40)
+
+`bench/nrc/pipeline-session.ts` can build a second, `sampleClamp: 'indirect'` kernel per arm and switch to it while the camera moves (`movingClamp`, page arg `?clampMoving=<limit>`, default off; DIVERGES V505-V507). Result on the Classroom pan (TASKS N11.13): limit 10 touches about 6 values per 480 x 270 frame and changes no denoised / final number; limit 3 cuts the raw relMSE 22-48% but the denoised one 0.7-4% for -1.1..-1.7% raw bias; limit 1 worsens the denoised FLIP. Recommendation: leave it off; the chain's SVGF + upscaler already absorb the rare fireflies the clamp removes.
+
 ## Refused combinations
 
 `volumes` (the medium radiance sites are not wrapped), `spectral` with a clamp (the lanes are wavelengths; `nonFinite` alone is allowed), `frame` with
