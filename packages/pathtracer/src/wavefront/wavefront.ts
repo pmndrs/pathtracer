@@ -150,10 +150,13 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtWavefrontOptions, '
   if (why) throw new Error(`PtWavefront: unsupported: ${why}`);
   const t = { prune: options.prune, shorten: options.shortenNames, minify: options.minify };
   const walk = rtModuleWgsl(caps, { ...options.format, rayMasks: ptNeedsRayMasks(options), traceSlot: { group: 0, firstBinding: 0 } });
-  const full = rtModuleWgsl(caps, ptRaytracerModuleOptions(options));
+  const fullOptions = ptRaytracerModuleOptions(options);
+  const full = rtModuleWgsl(caps, fullOptions);
+  // The intersect and shadow kernels never sample lights: their scene module comes without the light sampling (shade has it, from `full`).
+  const fullTrace = fullOptions.scene ? rtModuleWgsl(caps, { ...fullOptions, scene: { ...fullOptions.scene, sampling: false } }) : full;
   // Optional outputs (hooks, counters, AOVs; `integrator/outputs-wgsl.ts`) join the shade kernel only: it is the one that sees every vertex.
   const outputs = ptOutputsWgsl(resolveIntegratorOptions(integratorOptions), PTWF_BINDING.counters, 'tail');
-  const sampler = parts.slice(1, 2).concat(parts.slice(-1)).join('\n'); // Owen-Sobol + the sampler's ptSample2D
+  const sampler = parts.slice(0, 1).concat(parts.slice(-1)).join('\n'); // Owen-Sobol + the sampler's ptSample2D
   // The appended integrator text is written against the split bindings; `full` (rtModuleWgsl) already has the packed ones.
   const px = (code: string): string => ((options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed' ? rtPackSceneAccess(code) : code);
   // R1 x alpha MASK x cone LOD: the cutout test of the intersect kernel uses the widened footprint of depth >= N like the megakernel's (see `PtwfConfig.lodTexDepth`)
@@ -170,9 +173,9 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtWavefrontOptions, '
   return {
     ...(shadeSecondary ? { shadeSecondary } : {}),
     camera: rtTransformWgsl(px(`${sampler}\n${ptwfCameraWgsl(integratorOptions, wf)}`), { ...t, keep: ['ptwfCamera'] }),
-    intersect: rtTransformWgsl(px(`${usesScene('intersect', integratorOptions, null) ? full : walk}\n${resolveIntegratorOptions(integratorOptions).primary === 'vbuffer' ? `${ptVbufferWgsl()}\n` : ''}${ptwfIntersectWgsl(integratorOptions, intersectWf)}`), { ...t, keep: ['ptwfIntersect'] }),
+    intersect: rtTransformWgsl(px(`${usesScene('intersect', integratorOptions, null) ? fullTrace : walk}\n${resolveIntegratorOptions(integratorOptions).primary === 'vbuffer' ? `${ptVbufferWgsl()}\n` : ''}${ptwfIntersectWgsl(integratorOptions, intersectWf)}`), { ...t, keep: ['ptwfIntersect'] }),
     shade: rtTransformWgsl(px(`${stripWalkBindings(full)}\n${parts.join('\n')}\n${outputs ? `${outputs}\n` : ''}${ptwfShadeWgsl(integratorOptions, lodOn && wf.refill ? { ...wf, lodGate: { role: 'first' as const, depth: lod.lodDepth } } : wf)}`), { ...t, keep: ['ptwfShade'] }),
-    shadow: rtTransformWgsl(px(`${usesScene('shadow', integratorOptions, null) ? full : walk}\n${ptwfShadowWgsl(integratorOptions, wf)}`), { ...t, keep: ['ptwfShadow'] }),
+    shadow: rtTransformWgsl(px(`${usesScene('shadow', integratorOptions, null) ? fullTrace : walk}\n${ptwfShadowWgsl(integratorOptions, wf)}`), { ...t, keep: ['ptwfShadow'] }),
     args: rtTransformWgsl(ptwfArgsWgsl(wf), { ...t, keep: ['ptwfArgsMain'] }),
     ...(wf.sortHit ? { sortHit: rtTransformWgsl(ptwfSortWgsl('hit', wf), { ...t, keep: ['ptwfSort'] }) } : {}),
     ...(wf.sortRay ? { sortRay: rtTransformWgsl(ptwfSortWgsl('ray', wf), { ...t, keep: ['ptwfSort'] }) } : {}),
