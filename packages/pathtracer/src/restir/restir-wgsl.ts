@@ -26,7 +26,7 @@
  * one vec4u per pixel, four regions (A init, B temporal, F0 / F1 final, ping-pong by frame parity). Reservoir words: light index, u (2 x unorm16),
  * bits(W), M. Needs `integrator.nee`, no textures, legacy materials (`materials: null`), no alpha mask.
  */
-import { PT_ESCAPED_WGSL, PT_MIS_WGSL, PT_VISIBLE_MASKED_WGSL, ptCommonHeadWgsl, resolveIntegratorOptions, type PtIntegratorOptions } from '../integrator/integrator-wgsl.ts';
+import { PT_ESCAPED_WGSL, PT_MIS_WGSL, PT_VISIBLE_MASKED_WGSL, ptCommonHeadWgsl, ptMaskIndirect, resolveIntegratorOptions, type PtIntegratorOptions } from '../integrator/integrator-wgsl.ts';
 import { ptRestirGiWgsl, resolveRestirGiOptions, type PtRestirGiOptions, type ResolvedRestirGiOptions } from './restir-gi-wgsl.ts';
 
 export interface PtRestirOptions {
@@ -655,5 +655,5 @@ fn ptRestirSpatial(@builtin(global_invocation_id) id: vec3u) {
     }
     ptRsStoreRes(P.reg.w, pix, ptRsMerge(n, &gs, &bps, &rs, (P.cfg.z & PT_RS_FLAG_UNBIASED) != 0u, seed, P.dims.z, cap, PT_RS_KEY_SPATIAL));
 }`}
-${o.restirGi && part !== 'di' ? ptRestirGiWgsl({ prelude: `${PT_MIS_WGSL}\n\n${PT_ESCAPED_WGSL}`, evalFn, sampleFn: layered ? 'ptSample' : 'ptBsdfSample', mixArg: mats ? (gl.mix !== null ? ', ptRsRand2(seed, P.dims.z, PT_GI_KEY_MIX).x' : ', 0.0') : '' }) : ''}`;
+${o.restirGi && part !== 'di' ? ptRestirGiWgsl({ prelude: `${PT_MIS_WGSL}\n\n${PT_ESCAPED_WGSL}`, evalFn, sampleFn: layered ? 'ptSample' : 'ptBsdfSample', tex, mask: maskShadow, maskIndirect: mask && ptMaskIndirect(o), mixArg: mats ? (gl.mix !== null ? ', ptRsRand2(seed, P.dims.z, PT_GI_KEY_MIX).x' : ', 0.0') : '' }) : ''}`;
 }

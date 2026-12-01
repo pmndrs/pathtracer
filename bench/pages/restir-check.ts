@@ -63,7 +63,9 @@ async function load(name: string, film?: { w: number; h: number }): Promise<Ctx>
 /** A kernel with the adapter's own options for this scene (textures, OpenPBR, alpha mask, environment) and `integrator` merged over them. */
 async function makeKernel(ctx: Ctx, integrator: PtIntegratorOptions): Promise<PtMegakernel> {
   // `scheduler=wavefront` (P4.2a): every kernel of the check is the plain wavefront (same surface for the calls below: setFilm / reset / setSeed / encode / readImage / restir)
-  const k = wavefront ? ((await ctx.adapter.createWavefrontKernel({ integrator })) as unknown as PtMegakernel) : await ctx.adapter.createKernel({ integrator });
+  // `lod=cone` (P5.4): every kernel of the check, the references included, uses ray cones for texture lookups (default: level 0, no footprint)
+  const merged: PtIntegratorOptions = args0.lod === 'cone' ? { ...integrator, textureLod: 'cone' } : integrator;
+  const k = wavefront ? ((await ctx.adapter.createWavefrontKernel({ integrator: merged })) as unknown as PtMegakernel) : await ctx.adapter.createKernel({ integrator: merged });
   ctx.kernels.push(k);
   return k;
 }
@@ -659,6 +661,14 @@ function giModes(k: number, radius: number): Mode[] {
   ];
 }
 
+/** lowbias32 (`rtHash32`): consecutive small seeds give correlated per-pixel streams (CLAUDE.md Traps, X-seed); `hashseeds=1` spreads them over 32 bits. */
+const hashSeed = (v: number): number => {
+  let x = v >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+};
+
 let args0: Record<string, string> = {};
 async function checkGi(name: string, frameCount: number, refFrames: number, seeds: number, k: number, radius: number, only: string[] | null): Promise<void> {
   const ctx = await load(name);
@@ -679,7 +689,7 @@ async function checkGi(name: string, frameCount: number, refFrames: number, seed
     let mse = 0;
     let nf = 0;
     for (let s = 0; s < (perSeed ? seeds : 1); s++) {
-      const c = cmp(await accumulate(ctx, kernel, frameCount, 2000 + s), ref);
+      const c = cmp(await accumulate(ctx, kernel, frameCount, args0.hashseeds === '1' ? hashSeed(2000 + s) : 2000 + s), ref);
       v.push(c.relBias);
       mse += c.relMse / (perSeed ? seeds : 1);
       nf += c.nonFinite;
