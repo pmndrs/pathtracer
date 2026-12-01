@@ -1,6 +1,7 @@
 export * from './constants.ts';
 export * from './material.ts';
 export * from './lights.ts';
+export * from './light-guide.ts';
 export * from './scene-copy.ts';
 export * from './scene-wgsl.ts';
 export * from './gpu.ts';

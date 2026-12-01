@@ -39,7 +39,8 @@ The input types are described in [Scenes](/concepts/scenes), [Materials](/concep
 | `buildTriangleLights` | function | The emissive-triangle lights of meshes and instances. |
 | `lightSelectionWeights`, `parseLightSelection` | function | Light-selection strategies (`'pbrt'`, `'power'`, `'kind'`, capped). |
 | `buildAliasTable`, `sampleAlias` | function | Vose alias table and its sampler (CPU). |
-| `buildEnvMapTable`, `envMapMean` | function | Sampling tables and mean radiance of an equirect environment map. |
+| `buildGuideTable`, `sampleGuide` | function | The guide-table CDF of `lightSampler: 'guide'` and its sampler (CPU twin of the WGSL pick). |
+| `buildEnvMapTable`, `envMapMean` | function | Sampling tables (`{ compensated: true }`: pbrt's compensated distribution) and mean radiance of an equirect environment map. |
 | `SceneCopyInput`, `SceneCopyMesh`, `SceneCopyInstance`, `SceneCopyOptions`, `RtMaterialInput`, `SunInput`, `EnvironmentInput`, `TextureInput`, `TextureOptions` | type | Inputs. |
 | `SceneCopy`, `SceneCopyBuffers`, `RtMaterial`, `RtLight` | type | Outputs. |
 

@@ -35,8 +35,9 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   const envMap = !!scene.input.environment?.map;
   const integrator: PtIntegratorOptions = {
     envMap,
-    envSampling: envMap ? 'importance' : 'uniform',
+    envSampling: envMap ? (scene.copy.envCompensated ? 'compensated' : 'importance') : 'uniform',
     ...(alphaMask ? { alphaMask } : {}),
+    ...(scene.copy.lightGuide ? { lightGuide: true } : {}),
     ...extra,
     materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
   };

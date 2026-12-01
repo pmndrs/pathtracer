@@ -98,6 +98,10 @@ export const SCENE_HEADER = {
 export const SCENE_FLAG = {
   /** Vertex positions are in the vertex attributes (barycentric `rtSurface` positions). */
   positions: 1,
+  /** The scene copy carries a guide-table light CDF (P2.35, `lightSampler: 'guide'`, light-guide.ts) right after the light records. */
+  lightGuide: 4,
+  /** The environment map's sampling table is pbrt's compensated distribution (P2.8a item 2, `envCompensated`): a kernel must be built with `integrator.envSampling: 'compensated'`. */
+  envCompensated: 8,
 } as const;
 
 /** Extra words the scene copy writes into the 8-vec4u surface instance record (vec4u units, see trace/constants.ts SURFACE_TABLE). */
@@ -153,6 +157,8 @@ export const LIGHT_WORD = {
   sunSolidAngle: 6,
   envScale: 4,
   envRotation: 5,
+  /** Compensated environment sampling (env-map.ts): the f32 luminance subtracted from every texel before it becomes a sampling weight; 0 = plain importance sampling. */
+  envCompensation: 6,
   edge2: 8,
   pmf: 11,
   normal: 12,

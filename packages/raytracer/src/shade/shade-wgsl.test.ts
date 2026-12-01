@@ -99,3 +99,40 @@ describe('rtShade WGSL', () => {
     expect(small.replace(/\s+/g, '')).toBe(plain.replace(/\s+/g, ''));
   });
 });
+
+describe('rtShade WGSL with the environment map (P2.8a item 5, opt-in)', () => {
+  const withMap = (shade: RtShadeOptions | boolean, extra: Partial<RtModuleOptions> = {}): string => rtModuleWgsl(noFeatures, { scene: { slot, layout, envMap: true }, shade, ...extra });
+
+  it('the map is read only behind the flag: default text keeps the constant mean, the flag swaps exactly the two radiance reads', () => {
+    const off = module(true);
+    expect(off).not.toContain('fn rtEnvMapLookup(');
+    expect(off).toContain('le += rtEnvironmentRadiance(rtEnvironment());');
+    const on = withMap(true);
+    expect(on).toContain('fn rtEnvMapLookup(');
+    expect(on).toContain('le += rtEnvironmentLe(rtEnvironment(), direction);');
+    expect(on).not.toContain('le += rtEnvironmentRadiance(rtEnvironment());');
+    expect(withMap({ envSampling: 'cosine' })).toContain('rtEnvironmentLe(e, wi)');
+    // shade options alone (no scene.envMap) leave the module as it was.
+    expect(rtShadeWgsl({})).toContain('rtEnvironmentRadiance(rtEnvironment())');
+  });
+
+  it("'importance' compiles the importance sampler, 'uniform' and 'cosine' do not sample the map by luminance", () => {
+    expect(withMap({ envSampling: 'importance' })).toContain('const RT_ENV_IMPORTANCE: bool = true;');
+    expect(withMap({ envSampling: 'uniform' })).toContain('const RT_ENV_IMPORTANCE: bool = false;');
+    expect(() => module({ envSampling: 'importance' })).toThrow(RangeError);
+  });
+
+  it('every map variant is balanced, declares nothing twice or reserved, and the module stays under the 50 KB cap minified (no room left for a 4 KB kernel with indexed leaves: the map costs about 4 KB)', () => {
+    for (const envSampling of ['uniform', 'cosine', 'importance'] as const) {
+      const code = withMap({ envSampling });
+      expect(balanced(code), envSampling).toBe(true);
+      const seen = new Set<string>();
+      for (const name of declared(code)) {
+        expect(seen.has(name), `${envSampling} duplicate ${name}`).toBe(false);
+        seen.add(name);
+      }
+      expect([...declaredIdentifiers(code)].filter((n) => RESERVED.has(n)), envSampling).toEqual([]);
+      expect(withMap({ envSampling }, { minify: true, triangleLeaves: 'indexed' }).length, envSampling).toBeLessThan(KERNEL_BYTE_LIMIT);
+    }
+  });
+});

@@ -202,10 +202,12 @@ export interface LightSampleWgslOptions {
   envMap?: boolean;
   /** With `envMap`: sample the map by its luminance (`true`) or uniformly over the sphere (`false`, the A/B baseline). Default true. */
   envImportance?: boolean;
+  /** With `envMap`: the map's sampling table is the compensated distribution (scene copy `envCompensated`): the pdf subtracts the light record's `compensation` luminance. Default false. */
+  envCompensated?: boolean;
 }
 
 /** WGSL of the environment map (needs `envMap`): bilinear lookup, solid-angle pdf and importance sampling; twins in env-map.ts. */
-export function rtEnvMapWgsl(importance: boolean): string {
+export function rtEnvMapWgsl(importance: boolean, compensated = false): string {
   return /* wgsl */ `
 const RT_INV_TWO_PI: f32 = ${f32(1 / (2 * Math.PI))};
 const RT_INV_PI: f32 = ${f32(1 / Math.PI)};
@@ -254,7 +256,7 @@ fn rtEnvPixelPdf(e: RtEnvironment, i: u32, j: u32, sinTheta: f32) -> f32 {
     if (!(sinTheta > 1.0e-12)) {
         return 0.0;
     }
-    let l = dot(rtEnvTexel(e, i, j), vec3f(${LUMA.map(f32).join(', ')}));
+    let l = ${compensated ? 'max(' : ''}dot(rtEnvTexel(e, i, j), vec3f(${LUMA.map(f32).join(', ')}))${compensated ? ' - bitcast<f32>(rtSceneTable[rtLightBase(e.index) + 1u].z), 0.0)' : ''};
     return l * sin(RT_PI * (f32(j) + 0.5) / f32(e.mapH)) * e.pdfNorm / sinTheta;
 }
 
@@ -462,5 +464,5 @@ fn rtSampleLightLi(index: u32, p: vec3f, u: vec2f) -> RtLightLi {
     }
     return rtSampleEnvironmentLi(rtEnvironment(), u);
 }
-` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true) : ENV_CONSTANT_WGSL);
+` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true, options.envCompensated ?? false) : ENV_CONSTANT_WGSL);
 }
