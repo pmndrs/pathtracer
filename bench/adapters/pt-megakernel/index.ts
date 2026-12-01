@@ -120,6 +120,8 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   albedoBase?: 'openpbr' | 'internal';
   /** P2.32b (albedo layering, internal base): fitted correction of the base lobe, `'none'` (default) | `'lut'` | `'texture'`. */
   albedoCorrection?: 'none' | 'lut' | 'texture';
+  /** R1.v (V555, with `materialLod: 'secondary'`): `'match'` applies the full material's `albedoCorrection` to the reduced base too (own table); default `'none'` = V214. */
+  reducedCorrection?: 'none' | 'match';
   exitMis?: 'pbrt' | 'none';
   layerDepth?: number;
   layerThickness?: number;
@@ -394,6 +396,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         layering: settings.layering ?? 'stochastic',
         ...(settings.albedoBase ? { albedoBase: settings.albedoBase } : {}),
         ...(settings.albedoCorrection && settings.albedoCorrection !== 'none' ? { albedoCorrection: settings.albedoCorrection } : {}),
+        ...(settings.reducedCorrection === 'match' ? { reducedCorrection: 'match' } : {}),
         ...(settings.exitMis ? { exitMis: settings.exitMis } : {}),
         layerDepth: settings.layerDepth ?? 64,
         layerThickness: settings.layerThickness ?? 1e-6,
@@ -515,7 +518,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         layered.layering = 'albedo';
         this.approximations.push('thin film: layering albedo (the stochastic walk has no film)');
       }
-      materials = { features, layered, layerThickness: this.settings.layerThickness ?? 1e-6, transmissionTint: this.settings.transmissionTint ?? true };
+      materials = { features, layered, layerThickness: this.settings.layerThickness ?? 1e-6, transmissionTint: this.settings.transmissionTint ?? true, ...(this.settings.reducedCorrection === 'match' ? { reducedCorrection: 'match' as const } : {}) };
     }
     const t1 = performance.now();
     const alphaRecords = input.materials.map((m) => createMaterial(m));

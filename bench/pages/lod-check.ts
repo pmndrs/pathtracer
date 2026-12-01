@@ -11,7 +11,12 @@
  * Scheduler agreement: the reduced render by the wavefront (a second shade kernel from depth 0 on) against the megakernel (a run-time branch), same seed:
  * per-pixel relMSE must be float-noise only.
  *
- * Args: spp=1024  bins=16  tol=0.04 (max per-bin relative deviation, mu_o > 0.25)  meantol=0.02 (|mean rel deviation|)  wf=1 (also run the wavefront)
+ * R1.v (V555): `corr=1` also renders the reduced material with `reducedCorrection: 'match'` (the full albedo layering's fitted base correction; the full side is the
+ * adapter's default `albedoCorrection`, D32 `texture`) and compares it to the same full albedo render (`<case>_corr_vs_albedo_*`, gated like the plain one),
+ * and its wavefront run against the megakernel's. Without the correction the bright rough cases read about +6% (V214).
+ *
+ * Args: spp=1024  bins=16  tol=0.04 (max per-bin relative deviation, mu_o > 0.25)  meantol=0.02 (|mean rel deviation|)  wf=1 (also run the wavefront)  corr=0|1  cases=name,name (default all)
+ *       gatenone=0 (do not gate the uncorrected reduced material: with the D32 default correction on the full side it misses by design on bright rough bases)
  */
 import type { AdapterSummary } from '../runner/contract.ts';
 import { getArgs, numberArg, reportError, reportResult } from '../runner/page-client.ts';
@@ -131,6 +136,9 @@ try {
   const tol = numberArg(args, 'tol', 0.04);
   const meanTol = numberArg(args, 'meantol', 0.02);
   const wavefront = numberArg(args, 'wf', 1) !== 0;
+  const corr = numberArg(args, 'corr', 0) !== 0;
+  const gateNone = numberArg(args, 'gatenone', 1) !== 0;
+  const only = args['cases'] ? String(args['cases']).split(',') : null;
   const size = 96;
   if (!navigator.gpu) throw new Error('navigator.gpu is undefined: no WebGPU in this browser.');
   const gpu = await navigator.gpu.requestAdapter();
@@ -166,12 +174,34 @@ try {
     metrics[`${c}_mismatch`] = (metrics[`${c}_mismatch`] ?? 0) || bad ? 1 : 0;
     if (bad) note(`${c}: vs ${tag}: worst channel mean dev ${worstMean.toFixed(4)} (tol ${meanTol}), worst bin dev ${worstBin.toFixed(4)} (tol ${tol})`);
   };
-  for (const c of CASES) {
+  for (const c of CASES.filter((k) => !only || only.includes(k.name))) {
     const fullAlbedo = await render({ ...base, layering: 'albedo', materialLod: 'full' }, `lod-full-a-${c.name}`, c.material, size, spp);
     const fullWalk = await render({ ...base, layering: 'stochastic', materialLod: 'full' }, `lod-full-s-${c.name}`, c.material, size, spp);
     const reduced = await render({ ...base, layering: 'albedo', materialLod: 'secondary', materialLodDepth: 0 }, `lod-red-${c.name}`, c.material, size, spp);
     const r = bin(reduced.data, size, bins);
-    compare(c.name, 'vs_albedo', bin(fullAlbedo.data, size, bins), r, true);
+    compare(c.name, 'vs_albedo', bin(fullAlbedo.data, size, bins), r, gateNone);
+    if (corr) {
+      const reducedCorr = await render({ ...base, layering: 'albedo', materialLod: 'secondary', materialLodDepth: 0, reducedCorrection: 'match' }, `lod-redc-${c.name}`, c.material, size, spp);
+      compare(c.name, 'corr_vs_albedo', bin(fullAlbedo.data, size, bins), bin(reducedCorr.data, size, bins), true);
+      if (wavefront) {
+        const wfc = await render({ ...base, layering: 'albedo', materialLod: 'secondary', materialLodDepth: 0, reducedCorrection: 'match', scheduler: 'wavefront' }, `lod-wfc-${c.name}`, c.material, size, spp);
+        let se = 0;
+        let ss = 0;
+        for (let i = 0; i < reducedCorr.data.length; i += 4) {
+          for (let k = 0; k < 3; k++) {
+            const d = (wfc.data[i + k] as number) - (reducedCorr.data[i + k] as number);
+            se += d * d;
+            ss += (reducedCorr.data[i + k] as number) ** 2;
+          }
+        }
+        const relMse = se / Math.max(ss, 1e-12);
+        metrics[`${c.name}_corr_wf_vs_mk_relmse`] = relMse;
+        if (relMse > 1e-9) {
+          metrics[`${c.name}_mismatch`] = 1;
+          note(`${c.name}: corr wavefront vs megakernel relMSE ${relMse.toExponential(2)}`);
+        }
+      }
+    }
     compare(c.name, 'vs_walk', bin(fullWalk.data, size, bins), r, false);
     compare(c.name, 'albedo_vs_walk', bin(fullWalk.data, size, bins), bin(fullAlbedo.data, size, bins), false);
     metrics[`${c.name}_mismatch`] ??= 0;
