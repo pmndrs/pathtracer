@@ -130,6 +130,10 @@ describe('wavefront WGSL (P3.1)', () => {
     expect(ptWavefrontBuild(caps, { ...tex, integrator: { alphaMask: true, alphaShadow: 'policy' } }).shadow.code).toBe(exact.shadow.code);
     expect(ptwfUnsupported({ alphaMask: true, textures: true })).toBeNull();
     expect(ptwfUnsupported({ alphaMask: true, textures: true, counters: true })).toMatch(/counters/);
+    // P5.4b: an explicit cutoutLod 'primary' with cone MASK is megakernel only (the intersect kernel decides cutouts)
+    expect(ptwfUnsupported({ alphaMask: true, textures: true, textureLod: 'cone' })).toBeNull();
+    expect(ptwfUnsupported({ alphaMask: true, textures: true, textureLod: 'cone', cutoutLod: 'primary' })).toMatch(/cutoutLod/);
+    expect(ptwfUnsupported({ alphaMask: true, textures: true, cutoutLod: 'primary' })).toBeNull();
     expect(() => ptWavefrontBuild(caps, { ...tex, integrator: { alphaMask: true, counters: true } })).toThrow(/counters/);
   });
 

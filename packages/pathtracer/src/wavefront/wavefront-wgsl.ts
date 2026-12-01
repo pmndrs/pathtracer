@@ -52,6 +52,7 @@ export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
   if (o.restir && o.hooks) return 'integrator.restir with hooks';
   if (o.restir && o.volumes) return 'integrator.restir with integrator.volumes (V5.4: megakernel only; the shadow kernel has no reservoir transmittance path)';
   if (o.alphaMask && o.counters) return 'integrator.counters with alpha MASK (the cutout re-traces happen in the intersect kernel, which has no counter buffer)';
+  if (o.cutoutLod === 'primary') return "integrator.cutoutLod 'primary' (P5.4b: the intersect kernel decides cutouts with the cone footprint at every depth; megakernel only)";
   return null;
 }
 
