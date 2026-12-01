@@ -94,5 +94,5 @@ export function cauchyCoefficients(ior: number, dispersion: number): [number, nu
 export function iorAt(ior: number, dispersion: number, lambdaNm: number): number {
   const [a, b] = cauchyCoefficients(ior, dispersion);
   const um = lambdaNm * 1e-3;
-  return a + b / (um * um);
+  return a + b * (1 / (um * um));
 }
