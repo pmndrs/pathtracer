@@ -100,6 +100,8 @@ function inlineHookWgsl(hashLookup?: string, policy?: NrcSettings, mirrorEmissio
   const fullEvery = policy?.fullSuffixEvery ?? 0;
   const factorized = (policy?.factorization ?? 'off') !== 'off';
   const materialClass = factorized ? 'nrcRecordedClass(v)' : 'f32(v.materialClass)';
+  const subgroupSelect = policy?.trainSelect === 'subgroup';
+  const unitRows = subgroupSelect ? 4 : 8;
   return /* wgsl */ `
 ${hashLookup ?? ''}
 struct NrcHookParams { mode: u32, stopDepth: u32, layerOffset: u32, capacity: u32, trainDepth: u32, width: u32, block: u32, slotsX: u32, slots: u32, tileEvery: u32, tilesX: u32, sumsOffset: u32 }
@@ -138,17 +140,19 @@ fn nrcTrainSlot(pixel: u32, sampleIndex: u32) -> u32 {
     let frame = atomicLoad(&nrcCount[1]);
     let x = pixel % nrcHook.width;
     let y = pixel / nrcHook.width;
-    if (nrcHook.tileEvery > 0u) {
+    if (nrcHook.tileEvery > 0u) {${subgroupSelect ? `
+        // 'subgroup' (V530): a unit is 8 x 4 pixels = the 32 lanes of one subgroup (lane = local_invocation_index, y-major in the 8 x 8
+        // workgroup), every tileEvery-th unit trains (VkNRC: p = 1/32 per subgroup). Same diagonal scatter as the tiles.` : ''}
         // Diagonal pattern: tile (tx, ty) trains when (tx + block * ty) % tileEvery == frame % tileEvery, so each row shifts by
         // block tiles (training tiles scatter instead of lining up in columns when tilesX is a multiple of tileEvery) and
         // every tile trains once per tileEvery frames. One selected tile per tileEvery-wide group of a row: a unique slot.
         let tx = x / 8u;
-        let ty = y / 8u;
+        let ty = y / ${unitRows}u;
         if ((tx + nrcHook.block * ty) % nrcHook.tileEvery != frame % nrcHook.tileEvery) {
             return 0u;
         }
         let groupsX = (nrcHook.tilesX + nrcHook.tileEvery - 1u) / nrcHook.tileEvery;
-        return (ty * groupsX + tx / nrcHook.tileEvery) * 64u + (y % 8u) * 8u + x % 8u + 1u;
+        return (ty * groupsX + tx / nrcHook.tileEvery) * ${8 * unitRows}u + (y % ${unitRows}u) * 8u + x % 8u + 1u;
     }
     let b = nrcHook.block;
     if ((x % b) + (y % b) * b != frame % (b * b)) {
@@ -608,7 +612,12 @@ export interface NrcSettings extends NrcTerminationOptions {
    * Inline training: which pixels. 'tile' (default) every updateBlock²-th 8 × 8 tile, so a workgroup is all training paths or none;
    * 'pixel' one pixel per updateBlock × updateBlock block (every workgroup waits on its longest, training, path).
    */
-  trainSelect: 'tile' | 'pixel';
+  trainSelect: 'tile' | 'pixel' | 'subgroup';
+  /**
+   * 'tile': one in `trainEvery` 8 x 8 tiles trains (0 = updateBlock²); 'subgroup' (V530): one in `trainEvery` 8 x 4 units (the 32 lanes of a
+   * subgroup, VkNRC's choice; 0 = 32, p = 3.1%). Ignored for 'pixel'.
+   */
+  trainEvery: number;
   precision: Precision;
   /** Inference backend options from `inferArmOptions` (portable when absent). */
   sgm?: MlpEngineOptions['sgm'];
@@ -665,6 +674,7 @@ export const DEFAULT_NRC_SETTINGS: NrcSettings = {
   frozenDisplayOnly: false,
   updateBlock: 4,
   trainSelect: 'tile',
+  trainEvery: 0,
   precision: 'f16',
   queryDepth: 1,
   trainDepth: 4,
@@ -779,9 +789,12 @@ export class NrcCache {
     const pixels = film.width * film.height;
     const B = Math.max(1, Math.floor(s.updateBlock));
     const slotsX = Math.ceil(film.width / B);
-    const tileEvery = s.trainSelect === 'tile' ? B * B : 0;
+    const subgroupSelect = s.trainSelect === 'subgroup';
+    if (subgroupSelect && !inline) throw new Error("trainSelect 'subgroup' needs inline training");
+    const tileEvery = s.trainSelect === 'pixel' ? 0 : s.trainEvery > 0 ? Math.floor(s.trainEvery) : subgroupSelect ? 32 : B * B;
     const tilesX = Math.ceil(film.width / 8);
-    const trainPaths = !inline ? s.trainWidth * s.trainHeight : tileEvery ? Math.ceil(film.height / 8) * Math.ceil(tilesX / tileEvery) * 64 : slotsX * Math.ceil(film.height / B);
+    const unitRows = subgroupSelect ? 4 : 8;
+    const trainPaths = !inline ? s.trainWidth * s.trainHeight : tileEvery ? Math.ceil(film.height / unitRows) * Math.ceil(tilesX / tileEvery) * 8 * unitRows : slotsX * Math.ceil(film.height / B);
     const hash = useHash ? await HashGrid.create(device, s.hash, { yFovDeg: film.camera.yFovDeg, filmHeight: film.height }) : null;
     const displayHook = hash?.settings.continueOnMiss ? hash.displayHook : null;
     const hookCode = inline ? inlineHookWgsl(displayHook?.wgsl, s, mirrorEmission, evaluated, plain.options.integrator?.materials?.features.fuzz) : NRC_HOOK_WGSL;
@@ -832,7 +845,7 @@ export class NrcCache {
     // Hook params: replay slots 0..M (trainer run k), slot M+1 the render kernel; inline uses slot M+1 only.
     const hookParams = buf('nrc hook params', (M + 2) * HOOK_SLOT, UNIFORM | COPY_DST);
     for (let k = 0; k <= M; k++) device.queue.writeBuffer(hookParams, k * HOOK_SLOT, new Uint32Array([1, k, k * trainPaths, 0]));
-    const renderParams = new Uint32Array([0, s.queryDepth, 0, queryCapacity, M, film.width, B, slotsX, trainPaths, tileEvery, tilesX, sumsOffset / 16]);
+    const renderParams = new Uint32Array([0, s.queryDepth, 0, queryCapacity, M, film.width, subgroupSelect ? 7 : B, slotsX, trainPaths, tileEvery, tilesX, sumsOffset / 16]);
     device.queue.writeBuffer(hookParams, (M + 1) * HOOK_SLOT, renderParams);
     const paramsEntry = (k: number) => ({ binding: 0, resource: { buffer: hookParams, offset: k * HOOK_SLOT, size: inline ? 48 : 16 } });
     let trainGroups: GPUBindGroup[] = [];
