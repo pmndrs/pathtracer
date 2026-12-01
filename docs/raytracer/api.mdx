@@ -74,14 +74,15 @@ See [Inline WGSL](/raytracer/inline-wgsl).
 | `rtModuleWgsl` | function | The inline module: walk, `rtVisible`, `rtClosest`, and optionally `rtSurface`, the scene copy, `rtShade`, intervals. |
 | `RtModuleOptions` | type | Its options. |
 | `sceneFormatOf` | function | The formats of bvh trace buffers, to spread into module and tracer options. |
-| `rtWalkEntries` | function | Layout entries (without binding numbers) of the walk's buffers: 3, 4 with indexed leaves, 1 with `walkPacking: 'packed'`. |
+| `rtWalkEntries` | function | Layout entries (without binding numbers) of the walk's buffers: 3, 4 with indexed leaves, 1 with `walkPacking: 'packed'` or `'shared'`. |
 | `withBindings` | function | Numbers module entries from a first binding. |
 | `rtSceneBindGroupEntries` | function | Bind group entries of the walk for bvh trace buffers. |
 | `rtModuleStorageBuffers` | function | The number of storage buffers a module adds to your kernel's compute stage (walk + scene copy). See [Inline WGSL](/raytracer/inline-wgsl#fitting-a-host-kernels-storage-buffers). |
 | `rtWalkStorageBuffers` | function | The walk's share of it: 3, 4 with indexed leaves, 1 packed. |
 | `rtSceneStorageBuffers` | function | The same number from a scene's `format` and packings, before any kernel exists (`GpuScene.storageBuffers` is this). |
 | `rtPackWalk`, `RtPackedWalk` | function, type | Copies bvh's walk buffers into one storage buffer (`walkPacking: 'packed'`); `update(encoder)` repacks after the scene changed. |
-| `rtWalkBindGroupEntries` | function | The walk's bind group entries for a `GpuScene`, packed or split. |
+| `rtPackShared`, `RtSharedBuffer`, `rtSharedLayout` | function, type, function | The walk AND the scene copy in one storage buffer (`walkPacking: 'shared'`, 1 buffer in all); `update(encoder)` repacks the walk, `writeScene(device, copy)` rewrites the scene copy. |
+| `rtWalkBindGroupEntries` | function | The walk's bind group entries for a `GpuScene`, packed, shared or split. |
 | `rtPackWalkAccess` | function | Rewrites a finished walk text to read the packed buffer (what `walkPacking: 'packed'` runs). |
 | `RT_MASK_ALL`, `RT_NO_MATERIAL` | constant | All ray-mask bits; the material id of a hit with none. |
 | `SURFACE` | constant | The `RT_SURF_*` bit values. |

@@ -184,14 +184,16 @@ A WebGPU device allows 8 storage buffers per shader stage unless you request mor
 | Record leaves (default) | 3: nodes, triangles, top level |
 | Indexed leaves (`triangleLeaves: 'indexed'`) | 4: plus positions |
 | `walkPacking: 'packed'` (either leaf format) | 1 |
+| `walkPacking: 'shared'` (either leaf format) | 1, and it holds the scene copy too |
 
 | Scene copy (`scene.packing`) | Buffers |
 | --- | --- |
 | `'packed'` (default) | 1 |
 | `'split'` | 2 |
+| `walkPacking: 'shared'` | 0 (the walk's buffer holds it) |
 | no `scene` option | 0 |
 
-So a module with a packed scene copy adds 4 (5 with indexed leaves), and 2 with `walkPacking: 'packed'`.
+So a module with a packed scene copy adds 4 (5 with indexed leaves), 2 with `walkPacking: 'packed'`, and 1 with `walkPacking: 'shared'`.
 
 You can read the number before any kernel exists. `buildGpuScene` returns `scene.storageBuffers` (`walk`, `copy`, `total`) and `scene.format.triangleLeaves`, so an indexed scene's extra binding is visible up front. For a scene you uploaded yourself, `rtSceneStorageBuffers({ format, scenePacking, walkPacking })` gives the same number from the formats alone. Indexed leaves are an opt-in of bvh's `buildTraceScene({ triangleLeaves: 'indexed' })`, so a scene never switches to them by itself.
 
@@ -211,6 +213,35 @@ The module then reads one `rtWalk: array<vec4u>` = [header | nodes | triangles |
 - The four parts together must fit one storage binding (`maxStorageBufferBindingSize`, 128 MiB by default). `rtPackWalk` throws a `RangeError` naming each part's size when they do not; use `'split'` there.
 - Every walk read adds an index add and one header load. How much that costs in a kernel has not been measured; it is in the quiet-pass queue.
 - `PtMegakernel`, `PtWavefront` and the batch tracers bind the split buffers and ignore `walkPacking`.
+
+### One buffer for the walk and the scene copy
+
+For a consumer that rebuilds the walk and the scene copy together (a reflections pass, a probe baker), `walkPacking: 'shared'` puts both in ONE `rtShared: array<vec4u>`, so the whole module needs 1 storage buffer.
+
+```ts
+const scene = await buildGpuScene(device, input, { walkPacking: 'shared' }); // scene.packing === 'shared', scene.storageBuffers.total === 1
+const module = rtModuleWgsl(caps, {
+  ...scene.format, walkPacking: 'shared', traceSlot: { group: 0, firstBinding: 0 },
+  scene: { slot: { group: 1, firstBinding: 0 }, layout: scene.copy.layout, textures: scene.copy.textureLayout, packing: scene.packing },
+});
+const layouts = [
+  device.createBindGroupLayout({ entries: withBindings(rtWalkEntries({ ...scene.format, walkPacking: 'shared' })) }), // one entry: rtShared
+  device.createBindGroupLayout({ entries: rtSceneCopyLayoutEntries(0, scene.copy.textureLayout, scene.packing) }),   // textures and samplers only
+];
+const groups = [
+  device.createBindGroup({ layout: layouts[0]!, entries: rtWalkBindGroupEntries(scene) }),
+  device.createBindGroup({ layout: layouts[1]!, entries: rtSceneCopyBindGroupEntries(scene.buffers) }),
+];
+```
+
+The buffer is [header | table | data | nodes | triangles | top level | positions]: two header vec4s (the walk's four offsets, then the scene copy's data and table offsets), then the scene copy's table at a compile-time base (as in a packed scene copy), its data behind a header offset, and the walk's parts. `rtPackShared(device, trace, copy)` makes it (`buildGpuScene` calls it): the scene copy is written from the CPU, the walk by the same compute pass as `rtPackWalk`. What differs from `'packed'`:
+
+- The scene copy has no buffer of its own: `uploadSceneCopy(..., { packing: 'shared' })` uploads only the textures, and `rtSceneCopyLayoutEntries(first, textures, 'shared')` / `rtSceneEntries('shared')` list no buffers. The scene copy's texture bindings therefore start at the scene slot's `firstBinding` (they follow one buffer, or two, in the other packings).
+- The module needs the `scene` option. Its `packing` must be `'shared'` (what `GpuScene.packing` says) or left out.
+- The 128 MiB binding cap applies to the SUM of the walk and the scene copy. `rtPackShared` throws a `RangeError` that names every part's size and suggests the two-buffer layout (`walkPacking: 'packed'` with a packed scene copy, 2 buffers, each bound alone).
+- After a `SceneTrees` update call `shared.update(encoder)` (the walk part). After a rebuilt scene copy call `shared.writeScene(device, copy)`; it returns false when the table has another length or the data no longer fits, and you make a new shared buffer then (the walk sits behind both regions).
+- Your own WGSL that names `rtSceneTable` / `rtSceneData` goes through `rtPackSceneAccess(source, 'shared')`.
+- `PtMegakernel` and `PtWavefront` read a scene copy of their own: `ptSceneOptions` throws for a shared scene.
 
 ## Things to know
 

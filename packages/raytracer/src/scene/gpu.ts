@@ -3,7 +3,7 @@
  * Nothing here runs in the frame loop: a scene change is a rebuild + upload, never a readback.
  */
 import { Downsampler } from '@pmndrs/downsampler/webgpu';
-import { DEFAULT_SCENE_PACKING, PACKED_TABLE_BASE_VEC4S, SCENE_CHUNK_LOG2_MAX, SCENE_CHUNK_LOG2_MIN, parseScenePacking, sceneCopyChunkedPacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyPacking } from './constants.ts';
+import { DEFAULT_SCENE_PACKING, PACKED_TABLE_BASE_VEC4S, SCENE_CHUNK_LOG2_MAX, SCENE_CHUNK_LOG2_MIN, parseScenePacking, sceneCopyChunkedPacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyBinding, type SceneCopyPacking } from './constants.ts';
 import type { EnvSampler } from './env-map.ts';
 import { chunkSceneData, packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
 import type { SceneCopyUpdate } from './scene-update.ts';
@@ -50,7 +50,8 @@ export interface SceneTextureBuffers {
 }
 
 export interface SceneCopyBuffers {
-  readonly packing: SceneCopyPacking;
+  /** `shared` (issue #36): no storage buffer, only the textures; the table and data are in `rtPackShared`'s buffer. */
+  readonly packing: SceneCopyBinding;
   /** How the environment map is sampled (`SceneCopyOptions.envSampler`): a kernel compiled for another sampler reads garbage, `setScene` throws. */
   readonly envSampler: EnvSampler;
   /** The scene copy carries a light tree section (`lightSelection: 'tree'`); the kernel must be built with `integrator.lightTree` (P2.35). */
@@ -85,7 +86,7 @@ export interface UploadSceneCopyOptions {
    * `split` (two buffers) or `packed` (one: frees a storage binding in every kernel, needs the whole scene copy under one binding limit). Default `DEFAULT_SCENE_PACKING`. The kernels must be built with the same packing.
    * A chunked packing (`'split:KxN'` / `'packed:KxN'`, P1.4e) splits the data over K bindings for a scene copy past the binding limit: pick it with `chooseSceneCopyPacking`, build the kernels with the same string.
    */
-  packing?: SceneCopyPacking;
+  packing?: SceneCopyBinding;
   /**
    * Fills mip levels 1+ of the texture arrays on the GPU. Default (a scene copy built with `textures: { mips: 'gpu' }`, the default):
    * `rtMipGenerator(device)`, a `@pmndrs/downsampler` `Downsampler` created once per device. Pass your own (a `Downsampler` with
@@ -180,6 +181,25 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   const limit = sceneCopyBindingLimit(device);
   const packing = options.packing ?? DEFAULT_SCENE_PACKING;
   const byteLength = copy.byteLength + (copy.textures?.byteLength ?? 0);
+  if (packing === 'shared') {
+    // No buffer of its own: `rtPackShared` writes the table and the data into the walk's buffer. Only the textures are uploaded here.
+    const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
+    return {
+      packing,
+      envSampler: copy.envSampler,
+      ...(copy.lightTree ? { lightTree: true } : {}),
+      storageBytes: 0,
+      layout: copy.layout,
+      byteLength,
+      ...(copy.punctual ? { punctual: true } : {}),
+      ...(textures ? { textures } : {}),
+      ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
+      ...(copy.lightGrid ? { lightGrid: true } : {}),
+      destroy() {
+        destroySceneTextures(textures);
+      },
+    };
+  }
   if (parseScenePacking(packing).chunks > 0) return uploadChunked(device, copy, { ...options, label, packing, limit, byteLength });
   if (packing === 'packed') {
     const bytes = packedSceneCopyBytes(copy);
@@ -294,6 +314,7 @@ function uploadChunked(device: GPUDevice, copy: SceneCopy, o: { label: string; p
  * header's `dataBase` says where it is). The texture arrays are not touched. Needs `COPY_DST` (always set by `uploadSceneCopy`).
  */
 export function writeSceneCopy(device: GPUDevice, buffers: SceneCopyBuffers, copy: SceneCopy): boolean {
+  if (buffers.packing === 'shared') throw new Error("writeSceneCopy: a 'shared' scene copy lives in the shared buffer: use its `writeScene(device, copy)` (rtPackShared)");
   if (buffers.dataChunks) {
     // Chunked data: the table region is rewritten in place, every chunk too; a copy whose data needs more chunks than uploaded (or more bytes in one) needs a new upload (and a new kernel: K is in the packing).
     const { base, chunks, chunkWordsLog2 } = parseScenePacking(buffers.packing);
@@ -415,7 +436,7 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
 
 export function rtSceneCopyBindGroupEntries(buffers: SceneCopyBuffers, firstBinding = 0): GPUBindGroupEntry[] {
   const head = scenePackingIsPacked(buffers.packing) ? (buffers.packed as GPUBuffer) : (buffers.table as GPUBuffer);
-  const list = buffers.dataChunks ? [head, ...buffers.dataChunks] : buffers.packing === 'packed' ? [head] : [head, buffers.data as GPUBuffer];
+  const list = buffers.packing === 'shared' ? [] : buffers.dataChunks ? [head, ...buffers.dataChunks] : buffers.packing === 'packed' ? [head] : [head, buffers.data as GPUBuffer];
   const entries: GPUBindGroupEntry[] = list.map((buffer, i) => ({ binding: firstBinding + i, resource: { buffer } }));
   const t = buffers.textures;
   if (t && !t.table) {
@@ -434,7 +455,7 @@ function withExtFlag(textures: SceneTextureBuffers, layout: TextureLayout | null
 }
 
 /** Layout entries of the scene copy's bindings: table, data (one binding when `packing` is 'packed'), then (when `textures` is given, `arrays` binding) the texture arrays and their samplers. A `table` layout adds none: the pipeline layout needs `usesResourceTable` instead (`rtUsesResourceTable`). */
-export function rtSceneCopyLayoutEntries(firstBinding = 0, textures?: TextureLayout | null, packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): GPUBindGroupLayoutEntry[] {
+export function rtSceneCopyLayoutEntries(firstBinding = 0, textures?: TextureLayout | null, packing: SceneCopyBinding = DEFAULT_SCENE_PACKING): GPUBindGroupLayoutEntry[] {
   const count = sceneCopyStorageBuffers(packing);
   const entries: GPUBindGroupLayoutEntry[] = Array.from({ length: count }, (_, i) => ({ binding: firstBinding + i, visibility: COMPUTE, buffer: { type: 'read-only-storage' as const } }));
   if (textures && textures.binding !== 'table') {

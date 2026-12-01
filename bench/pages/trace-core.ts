@@ -46,6 +46,7 @@ import {
   rtBatchArgsKernelWgsl,
   rtModuleStorageBuffers,
   rtModuleWgsl,
+  rtPackShared,
   rtPackWalk,
   rtSceneBindGroupEntries,
   rtSceneCopyBindGroupEntries,
@@ -62,6 +63,8 @@ import {
   type Ray,
   type ResolvedSceneFormat,
   type RtPackedWalk,
+  type RtSharedBuffer,
+  type SceneCopy,
   type SceneCopyBuffers,
   type WalkPacking,
   type SurfaceInstanceInput,
@@ -185,8 +188,10 @@ async function readBack(device: GPUDevice, buffers: GPUBuffer[]): Promise<ArrayB
 /** The page's own kernel on the inline module: L1 with a cone, L0, and the full `rtSurface` per ray. */
 /** Scene copy binding (P3.11, page arg `packing=split|packed`, default: the library default, packed since D32). */
 let PACKING: SceneCopyPacking = DEFAULT_SCENE_PACKING;
-/** Walk binding (issue #36, page arg `walkPacking=split|packed`): `packed` runs the inline kernel on `rtPackWalk`'s one buffer, SceneTrees' buffers included. Batch kernels stay split. */
+/** Walk binding (issue #36, page arg `walkPacking=split|packed|shared`): `packed` runs the inline kernel on `rtPackWalk`'s one buffer, `shared` on `rtPackShared`'s (walk AND scene copy in one buffer, 1 storage buffer in all), SceneTrees' buffers included. Batch kernels stay split. */
 let WALK_PACKING: WalkPacking = 'split';
+/** The scene copy of the scene being traced (the shared buffer is written from it). */
+let CURRENT_COPY: SceneCopy | null = null;
 
 /** Which parts of the page's inline kernel run (page arg `inline=full|late|nosurface|closest|visible|nov|cc|vv`, default full; a diagnostic for issue #29). */
 interface InlineParts { closest: boolean; visible: boolean; surface: boolean; closest2?: boolean; visible2?: boolean; lateSurface?: boolean }
@@ -258,6 +263,8 @@ async function makeInline(device: GPUDevice, caps: Caps, format: ResolvedSceneFo
   const surfaceLayout = { normals: true, uvs: true, positions: true };
   const code = applyTweaks(rtModuleWgsl(caps, { ...base, walkPacking: WALK_PACKING, scene: { slot: { group: 2, firstBinding: 0 }, layout: surfaceLayout, materials: false, lights: false, packing: PACKING } }) + inlineKernel(INLINE_PARTS));
   if (WALK_PACKING === 'packed' && rtModuleStorageBuffers({ ...base, walkPacking: 'packed' }) !== 1) throw new Error('packed walk should add one storage buffer');
+  if (WALK_PACKING === 'shared' && rtModuleStorageBuffers({ ...base, walkPacking: 'shared', scene: { slot: { group: 2, firstBinding: 0 }, layout: surfaceLayout, packing: PACKING } }) !== 1) throw new Error('shared walk should add one storage buffer in all');
+  if (WALK_PACKING === 'shared' && code.match(/var<storage[^;]*;/g)?.filter((d) => /rtShared/.test(d)).length !== 1) throw new Error('shared module should declare one rtShared');
   const layouts = [
     device.createBindGroupLayout({ entries: withBindings(rtWalkEntries({ ...base, walkPacking: WALK_PACKING })) }),
     device.createBindGroupLayout({
@@ -267,7 +274,7 @@ async function makeInline(device: GPUDevice, caps: Caps, format: ResolvedSceneFo
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       ],
     }),
-    device.createBindGroupLayout({ entries: rtSceneCopyLayoutEntries(0, undefined, PACKING) }),
+    device.createBindGroupLayout({ entries: rtSceneCopyLayoutEntries(0, undefined, WALK_PACKING === 'shared' ? 'shared' : PACKING) }),
   ];
   const module = device.createShaderModule({ code });
   const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error');
@@ -325,7 +332,7 @@ async function traceOnGpu(device: GPUDevice, kernels: Kernels | null, base: { cl
   const cones = upload(device, packCones(Array.from({ length: n }, () => CONE)));
   const results = (bytes: number) => device.createBuffer({ size: Math.max(16, n * bytes), usage: STORAGE_IO });
   const own: GPUBuffer[] = [rays, raysA, raysB, counts, cones];
-  const packedWalks: RtPackedWalk[] = [];
+  const packedWalks: (RtPackedWalk | RtSharedBuffer)[] = [];
 
   const encoder = device.createCommandEncoder({ label: `trace-core ${set.name}` });
   const hitBuffer = results(base.closest.resultBytes);
@@ -359,7 +366,7 @@ async function traceOnGpu(device: GPUDevice, kernels: Kernels | null, base: { cl
     device.queue.writeBuffer(params, 0, new Uint32Array([n, set.mask]));
     own.push(inlineOut, params);
     // Packed walk: made from the scene's own buffers (a compute copy, submitted before this encoder), so SceneTrees' GPU-built buffers work too.
-    const packed = WALK_PACKING === 'packed' ? rtPackWalk(device, scene, { label: 'trace-core' }) : null;
+    const packed = WALK_PACKING === 'packed' ? rtPackWalk(device, scene, { label: 'trace-core' }) : WALK_PACKING === 'shared' ? rtPackShared(device, scene, CURRENT_COPY as SceneCopy, { label: 'trace-core' }) : null;
     if (packed) packedWalks.push(packed);
     const groups = [
       device.createBindGroup({ layout: kernels.inline.layouts[0] as GPUBindGroupLayout, entries: packed ? packed.entries() : rtSceneBindGroupEntries(scene) }),
@@ -371,7 +378,7 @@ async function traceOnGpu(device: GPUDevice, kernels: Kernels | null, base: { cl
           { binding: 2, resource: { buffer: params } },
         ],
       }),
-      device.createBindGroup({ layout: kernels.inline.layouts[2] as GPUBindGroupLayout, entries: rtSceneCopyBindGroupEntries(surface) }),
+      device.createBindGroup({ layout: kernels.inline.layouts[2] as GPUBindGroupLayout, entries: WALK_PACKING === 'shared' ? [] : rtSceneCopyBindGroupEntries(surface) }),
     ];
     const dispatchInline = (group1: GPUBindGroup) => {
       const pass = encoder.beginComputePass({ label: 'trace-core inline' });
@@ -643,7 +650,7 @@ try {
   const args = getArgs();
   if (args.packing && args.packing !== 'split' && args.packing !== 'packed') throw new Error(`packing must be split or packed, got '${args.packing}'`);
   PACKING = (args.packing as SceneCopyPacking | undefined) ?? DEFAULT_SCENE_PACKING;
-  if (args.walkPacking && args.walkPacking !== 'split' && args.walkPacking !== 'packed') throw new Error(`walkPacking must be split or packed, got '${args.walkPacking}'`);
+  if (args.walkPacking && args.walkPacking !== 'split' && args.walkPacking !== 'packed' && args.walkPacking !== 'shared') throw new Error(`walkPacking must be split, packed or shared, got '${args.walkPacking}'`);
   WALK_PACKING = (args.walkPacking as WalkPacking | undefined) ?? 'split';
   const sceneNames = (args.scenes ?? 'cornell,quad-light,edges,sponza-white').split(',').filter(Boolean);
   const perSet = numberArg(args, 'rays', 8192);
@@ -712,6 +719,7 @@ try {
     const scene = await loadTraceScene(name);
     stage('loaded');
     const copy = buildSceneCopy({ meshes: scene.meshes, instances: scene.instances as SurfaceInstanceInput[], materials: [], options: { surface: { positions: true } } });
+    CURRENT_COPY = copy;
     const surface = uploadSceneCopy(device, copy, { label: `${name} scene`, packing: PACKING });
     const allHits = makeAllHits(scene, tiny);
     const edges = makeEdgeIndex(scene);
@@ -783,7 +791,7 @@ try {
         const cpu = createCpuTracer(await buildScene(scene, { name: 'oracle', ...format, merge: false }, builder));
         const tally = newTally();
         // With a packed walk the inline kernel also runs on SceneTrees' own buffers (packed by the compute copy); its answers are compared with the batch's.
-        const treesKernels = WALK_PACKING === 'packed' ? { closestVariants: [], visibleVariants: [], inline: await makeInline(device, caps, { ...format, name: label }) } as unknown as Kernels : null;
+        const treesKernels = WALK_PACKING !== 'split' ? { closestVariants: [], visibleVariants: [], inline: await makeInline(device, caps, { ...format, name: label }) } as unknown as Kernels : null;
         for (const set of sets ?? []) {
           const answers = await traceOnGpu(device, treesKernels, { closest, visible }, buffers, treesKernels ? surface : null, set);
           compareSet(tally, `${name}/${label}`, scene, set, { cpu, allHits, edges }, answers, false);

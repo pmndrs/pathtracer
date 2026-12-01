@@ -63,7 +63,8 @@ export interface ParsedScenePacking {
 export const SCENE_CHUNK_LOG2_MIN = 2;
 export const SCENE_CHUNK_LOG2_MAX = 30;
 
-export function parseScenePacking(packing: SceneCopyPacking): ParsedScenePacking {
+export function parseScenePacking(packing: SceneCopyBinding): ParsedScenePacking {
+  if (packing === 'shared') return { base: 'packed', chunks: 0, chunkWordsLog2: 0 };
   if (packing === 'split' || packing === 'packed') return { base: packing, chunks: 0, chunkWordsLog2: 0 };
   const m = /^(split|packed):(\d+)x(\d+)$/.exec(packing);
   if (!m) throw new RangeError(`unknown scene copy packing '${packing}'`);
@@ -82,8 +83,8 @@ export function sceneCopyChunkedPacking(base: 'split' | 'packed', chunks: number
 }
 
 /** True when the table is the header + table buffer `rtScene` (packed, chunked or not). */
-export function scenePackingIsPacked(packing: SceneCopyPacking): boolean {
-  return packing === 'packed' || (packing !== 'split' && packing.startsWith('packed'));
+export function scenePackingIsPacked(packing: SceneCopyBinding): boolean {
+  return packing === 'packed' || (packing !== 'split' && packing !== 'shared' && packing.startsWith('packed'));
 }
 
 /** Data chunk count of a packing (0 = the data is not chunked). */
@@ -103,8 +104,24 @@ export const PACKED_TABLE_BASE_VEC4S = 1;
 /** Words of the packed header vec4. */
 export const PACKED_HEADER = { dataBase: 0, tableBase: 1, dataWords: 2, totalVec4s: 3 } as const;
 
-/** Storage buffers the scene copy adds to a kernel for this packing: 2 split, 1 packed, `1 + chunks` when the data is chunked (the table, then one binding per chunk). */
-export function sceneCopyStorageBuffers(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): number {
+/**
+ * How a kernel's scene copy is bound: `SceneCopyPacking`, or `shared` (issue #36 option 2, `walkPacking: 'shared'`): no scene copy buffer of its
+ * own, the table and the data live in the walk's one `rtShared` buffer (`rtPackShared`), and only the texture arrays are scene copy bindings.
+ */
+export type SceneCopyBinding = SceneCopyPacking | 'shared';
+/**
+ * The shared buffer (`rtShared: array<vec4u>`) = [ H0 | H1 | table | data | walk nodes | triangles | top level | positions ], all offsets in vec4s from the start:
+ *  - H0 = (nodes, triangles, topLevel, positions) first vec4 of each walk part (positions 0 = none), read as `rtShared[0].x/y/z/w`;
+ *  - H1 = (dataBase, tableBase, dataWords, totalVec4s), the words of `PACKED_HEADER` with absolute offsets; the generated text reaches the table as
+ *    `rtShared[i + SHARED_TABLE_BASE_VEC4S]` (a compile-time base, as packed) and the data as `rtSceneWord(i)` through `rtShared[1].x`.
+ */
+export const SHARED_HEADER_VEC4S = 2;
+export const SHARED_TABLE_BASE_VEC4S = 2;
+export const SHARED_STORAGE_BUFFERS = 1;
+
+/** Storage buffers the scene copy adds to a kernel for this packing: 2 split, 1 packed, `1 + chunks` when the data is chunked (the table, then one binding per chunk), 0 `shared` (the walk's buffer holds it). */
+export function sceneCopyStorageBuffers(packing: SceneCopyBinding = DEFAULT_SCENE_PACKING): number {
+  if (packing === 'shared') return 0;
   if (packing === 'split') return SCENE_COPY_STORAGE_BUFFERS;
   if (packing === 'packed') return SCENE_COPY_PACKED_STORAGE_BUFFERS;
   return 1 + parseScenePacking(packing).chunks;
