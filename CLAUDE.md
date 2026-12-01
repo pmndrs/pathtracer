@@ -260,6 +260,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   stays in `copy.totalPower` (the table's own `total` is 1 for a non-power strategy). Cornell, quad-light, env-sphere and Sponza have
   one light kind or no area light, so strategies tie or `cap` equals `power` there: use the `lights-mix` / `lights-mix-lamps` scenes
   (`bench/scenes/ab/`, no pbrt/Mitsuba reference: compare to our own 2 x 32768 spp renders; the 1024 spp cells take 0.1-0.3 s).
+- Light grid (R5, `lightSelection: 'grid'`, `light-grid.ts`): the light pmf is a function of the SHADING POINT, so NEE picks with `rtSampleLightAt(u, p)` and the BSDF-hit MIS term of an emitter must use `rtLightPmfAt(index, prevP)` (the previous vertex), never the record's `light.pmf`;
+  any other estimator that picks lights from the global table (ReSTIR, medium scatter vertices) would mismatch it, so `integrator.lightGrid` refuses them. The grid header is 3 vec4s after the light records (texture records move down by 3 only when a grid exists) and the cell tables are at the end of `data`;
+  the kernel and the scene copy must agree (`setScene` throws; `ptSceneOptions` sets it). Judge it with `node bench/adapters/light-grid-ab.ts` (hashed seeds, reference = default alias at high spp, relBias z against the variants' own SE) and `--page light-grid-check` (GPU vs twin).
+  A cell holds only `candidates` lights: with more lamps than that in reach the truncated lights get only `pGlobal x G`: 8 candidates + `pGlobal` 0.25 read 1.7x the noise of alias on `many-lights-256`, so the defaults are 16 and 0.5 (32 is better still on noise, its time is a quiet-pass question); `pGlobal 0` (no fallback) is unbiased but 17-44x noisier (firefly tails).
 - Never `pkill -f` another job's name from an agent shell (auto-mode blocks it, and it could hit other agents' runs). A background
   sweep started with `nohup sh script &` can only be waited for; plan sweeps short (3 seeds x 4 strategies x 4 scenes took ~50 min
   with Sponza at 51 s per 1024 spp cell).

@@ -78,6 +78,7 @@ Windows: no other headless Chrome (`Get-CimInstance Win32_Process -Filter "Name=
 | W13b Mrays/s gate | ~3 min | `node bench/runner/run.ts --page trace-timing --gpu nvidia --args scene=sponza-white` | P3 gate >= 150 Mrays/s incoherent (loaded: bounce 76 binary, 80 bvh4) |
 | W13c auto policy | ~15 min | `node bench/runner/run.ts --page wf-sched-ab --gpu nvidia --suite wf-sched-ab --args scene=cornell renderers=pt-auto,pt-megakernel,pt-wavefront,pt-wf-refill,pt-wf-ordered spp=256 rounds=5` (and `scene=sponza-white`) | `ptwfAutoPolicy` per-device note |
 | W13a competitors | ~1-2 h (tgpt on Sponza dominates) | `node bench/adapters/matrix.ts --renderers tgpt-wavefront,tgpt-megakernel,mutracer,pt-auto,pt-megakernel --scenes cornell --spp 1024 --snapshots 4,16,64,256 --repeat 3 --interleave --name p3-gate-3060`, then `--scenes sponza-white --spp 512 --append`; analysis `node bench/adapters/baseline.ts --report p3-gate-3060 --csv` needs the Mac's `bench/references/{cornell,sponza-white}/*.pfm` copied over (not on this machine) | the 3060 half of the P3 gate |
+| R5 light grid, equal time | ~10 min | `node bench/adapters/light-grid-ab.ts --scenes many-lamps-interior,many-lights-256,lights-mix-lamps --spp 256 --seeds 8 --variants alias,grid,grid-k4,grid-k16,grid-pg5 --out bench/results/quiet-pass/r5-grid.md` (then `--scheduler wavefront`) | R5: default `lightSelection` stays `pbrt` unless the last column (relMSE x ms/spp vs alias) is below 1 on the many-lamp scenes without losing on the others |
 
 ## Reported
 

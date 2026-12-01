@@ -35,15 +35,15 @@ import { sampleAlias, type AliasTable, type LightSample, type LightSelection, ty
 export const LIGHT_GRID_HEADER_VEC4S = 3;
 /** Most candidates a cell can hold (the WGSL loops are bounded by it). */
 export const LIGHT_GRID_MAX_CANDIDATES = 64;
-export const DEFAULT_LIGHT_GRID = { cells: 4096, candidates: 8, pGlobal: 0.25 } as const;
+export const DEFAULT_LIGHT_GRID = { cells: 4096, candidates: 16, pGlobal: 0.5 } as const;
 const BELOW_ONE = 1 - 2 ** -24;
 
 export interface LightGridOptions {
   /** Target cell count (cubic cells over the scene box; the real count is within about 2x). Default 4096. */
   cells?: number;
-  /** Candidate lights per cell, 1..64. Default 8. */
+  /** Candidate lights per cell, 1..64. Default 16 (8 truncated too many lamps: 1.7x the noise of alias on 256 lamps). */
   candidates?: number;
-  /** Probability of taking the global table instead of the cell's, in [0, 1). Default 0.25. */
+  /** Probability of taking the global table instead of the cell's, in [0, 1). Default 0.5 (0.25 left the lamps outside a cell's candidates too rarely sampled). */
   pGlobal?: number;
   /** The global fallback's weights (any `lightSelection` except `grid`). Default `pbrt`. */
   global?: Exclude<LightSelection, 'grid'>;

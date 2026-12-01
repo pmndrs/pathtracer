@@ -18,7 +18,7 @@ const at = (x: number, y: number, z: number) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
 
 /** 8 x 8 lamps of different power over a 20 x 20 room, a sun and a constant environment. */
 function lampRoom(extra: Partial<SceneCopyInput> = {}): SceneCopyInput {
-  const instances: SceneCopyInput['instances'] = [{ meshIndex: 1, instanceIndex: 0, objectToWorld: at(0, 0, 0), material: 0 }];
+  const instances: SceneCopyInput['instances'][number][] = [{ meshIndex: 1, instanceIndex: 0, objectToWorld: at(0, 0, 0), material: 0 }];
   for (let i = 0; i < 64; i++) {
     const x = 1.2 + (i % 8) * 2.4;
     const z = 1.2 + Math.floor(i / 8) * 2.4;
