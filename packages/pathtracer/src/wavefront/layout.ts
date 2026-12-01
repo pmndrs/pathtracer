@@ -240,3 +240,63 @@ export function ptwfOrderedAppend(flags: readonly boolean[], block: number, coun
 export function ptwfLodClass(depth: number, lodDepth: number): 'first' | 'second' {
   return depth < lodDepth ? 'first' : 'second';
 }
+
+/**
+ * P3.5 tile mode: the film is rendered in full-width row slabs, each a complete sample pass (camera -> depth loop) over `rows` rows, so the per-path buffers are sized for ONE slab
+ * (`maxPaths`) instead of the film. A slab's accumulator is a sub-range of the film accumulator (`first row x width x 16 B`, a storage-buffer binding offset: it must be a multiple
+ * of `minStorageBufferOffsetAlignment`, which fixes the slab height to a multiple of `ptwfTileRowStep`; only the last slab may be shorter).
+ */
+export interface PtwfTilePlan {
+  /** Rows of every slab but the last. */
+  rows: number;
+  /** Slabs in render order: first film row and row count. */
+  tiles: { y0: number; rows: number }[];
+  /** Paths of the largest slab (the buffers are sized for it). */
+  maxPaths: number;
+}
+
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+/** Smallest slab height whose accumulator offset (`rows x width x 16`) is a multiple of `offsetAlign`. */
+export function ptwfTileRowStep(width: number, offsetAlign: number): number {
+  return offsetAlign / gcd(width * 16, offsetAlign);
+}
+
+export interface PtwfTileLimits {
+  width: number;
+  height: number;
+  /** Bytes of the largest per-path binding (state, hit, shadow ray, queue, accumulator): the limit applies to `paths x this`. */
+  bytesPerPath: number;
+  /** `maxStorageBufferBindingSize`. */
+  maxBinding: number;
+  /** `minStorageBufferOffsetAlignment`. */
+  offsetAlign: number;
+  /** Ask for this many rows per slab (rounded down to the offset step, or up to it when below it and it fits); default: as many as fit. */
+  rows?: number;
+  /** Cap on the paths of a slab (tests, or a memory budget). */
+  maxPaths?: number;
+}
+
+/** Bytes of the largest per-path buffer of a wavefront with these state options (what `maxStorageBufferBindingSize` limits per path). */
+export function ptwfMaxBytesPerPath(o: PtwfStateOptions): number {
+  return Math.max(ptwfStateBytes(o), PTWF_HIT_VEC4 * 16, (o.volumes ? PTWF_SHADOW_VEC4 + 1 : PTWF_SHADOW_VEC4) * 16, 3 * 4, 16);
+}
+
+/** Plans the slabs of a film (see `PtwfTilePlan`). Throws a RangeError when not even one aligned slab fits the limits. */
+export function ptwfPlanTiles(l: PtwfTileLimits): PtwfTilePlan {
+  const { width, height } = l;
+  if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0)) throw new RangeError(`ptwfPlanTiles: film must be positive integers, got ${width}x${height}`);
+  const step = ptwfTileRowStep(width, l.offsetAlign);
+  const byLimit = Math.floor(Math.min(l.maxBinding / l.bytesPerPath, l.maxPaths ?? Infinity) / width);
+  let rows = Math.min(l.rows !== undefined ? Math.max(1, Math.floor(l.rows)) : height, byLimit, height);
+  if (rows < height) {
+    // a slab that is not the whole film: its accumulator offset must be aligned, so the height is a multiple of `step` (rounded down: the limit is a ceiling; a requested height below the step is rounded up when that still fits)
+    const down = Math.floor(rows / step) * step;
+    rows = down > 0 ? down : l.rows !== undefined && l.rows < step && step <= byLimit ? step : 0;
+    if (rows >= height) rows = height;
+  }
+  if (rows < 1) throw new RangeError(`ptwfPlanTiles: not even ${step} rows of a ${width}-wide film fit (${(l.maxBinding / 2 ** 20).toFixed(0)} MiB per binding${l.maxPaths ? `, at most ${l.maxPaths} paths` : ''}, ${l.bytesPerPath} B per path)`);
+  const tiles: { y0: number; rows: number }[] = [];
+  for (let y0 = 0; y0 < height; y0 += rows) tiles.push({ y0, rows: Math.min(rows, height - y0) });
+  return { rows, tiles, maxPaths: rows * width };
+}
