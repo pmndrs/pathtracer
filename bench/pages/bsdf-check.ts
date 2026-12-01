@@ -224,6 +224,7 @@ try {
     { name: 'standard-radiance', options: { vndf: 'standard', transport: 'radiance' } },
     { name: 'cap-radiance', options: { vndf: 'cap', transport: 'radiance' } },
     { name: 'standard-importance', options: { vndf: 'standard', transport: 'importance' } },
+    { name: 'standard-turquin', options: { vndf: 'standard', transport: 'radiance', msCompensation: 'turquin' } },
   ];
   const metrics: Record<string, number> = {};
   const problems: string[] = [];

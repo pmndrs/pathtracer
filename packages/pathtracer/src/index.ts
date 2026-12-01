@@ -1,6 +1,7 @@
 // @pmndrs/pathtracer: progressive PBR path tracer built on @pmndrs/raytracer. P2 in progress: BSDFs first.
 export * from './bsdf/bsdf.ts';
 export * from './bsdf/bsdf-wgsl.ts';
+export * from './bsdf/ms-comp.ts';
 export * from './bsdf/materials.ts';
 export * from './bsdf/adapter.ts';
 export * from './bsdf/shade-hook.ts';

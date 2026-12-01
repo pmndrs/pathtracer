@@ -8,6 +8,7 @@
  */
 
 import type { PtBsdfOptions } from './bsdf.ts';
+import { ptMsCompWgsl } from './ms-comp.ts';
 
 export function ptBsdfWgsl(options: PtBsdfOptions = {}): string {
   const code = ptBsdfWgslBase(options);
@@ -20,6 +21,7 @@ function ptBsdfWgslBase(options: PtBsdfOptions): string {
   const radiance = (options.transport ?? 'radiance') === 'radiance';
   const thin = options.thin ?? false;
   const aniso = options.aniso ?? false;
+  const ms = options.msCompensation === 'turquin';
   return /* wgsl */ `
 const PT_PI: f32 = 3.14159265358979323846;
 const PT_BSDF_DIFFUSE: u32 = 0u;
@@ -230,7 +232,9 @@ fn ptDielectricHalf(wo: vec3f, wi: vec3f, eta: f32) -> PtHalf {
   if (dot(wm, wi) * cosI < 0.0 || dot(wm, wo) * cosO < 0.0) { return PtHalf(vec3f(0.0), false, 1.0, false); }
   return PtHalf(wm, refl, etap, true);
 }
-
+${ms ? `
+${ptMsCompWgsl()}
+` : ''}
 fn ptBsdfEval(p: PtBsdfParams, wo: vec3f, wi: vec3f) -> PtBsdfEval {
   var none = PtBsdfEval(vec3f(0.0), 0.0);
   if (p.kind == PT_BSDF_DIFFUSE) {
@@ -247,7 +251,7 @@ fn ptBsdfEval(p: PtBsdfParams, wo: vec3f, wi: vec3f) -> PtBsdfEval {
     wm = normalize(wm);
     if (wm.z < 0.0) { wm = -wm; }
     let dwo = abs(dot(wo, wm));
-    let F = ptFrComplex(dwo, p.eta, p.k);
+    let F = ptFrComplex(dwo, p.eta, p.k)${ms ? ' * ptMsFactor(ptFrComplex(1.0, p.eta, p.k), cosO, a)' : ''};
     let s = ptGgxD(a, wm) * ptGgxG(a, wo, wi) / (4.0 * cosI * cosO);
     return PtBsdfEval(F * s, ptGgxVisiblePdf(a, wo, wm) / (4.0 * dwo));
   }
@@ -322,7 +326,7 @@ fn ptBsdfSample(p: PtBsdfParams, wo: vec3f, u: vec3f) -> PtBsdfSample {
       let cosO = abs(wo.z);
       let cosI = abs(wi.z);
       if (cosI == 0.0 || cosO == 0.0) { return fail; }
-      let f = ptFrComplex(dwo, p.eta, p.k) * (ptGgxD(a, wm) * ptGgxG(a, wo, wi) / (4.0 * cosI * cosO));
+      let f = ptFrComplex(dwo, p.eta, p.k)${ms ? ' * ptMsFactor(ptFrComplex(1.0, p.eta, p.k), cosO, a)' : ''} * (ptGgxD(a, wm) * ptGgxG(a, wo, wi) / (4.0 * cosI * cosO));
       s = PtBsdfSample(wi, f, pdf, PT_FLAG_REFLECTION, 1.0);
     }
   } else if (p.kind == PT_BSDF_DIELECTRIC) {
