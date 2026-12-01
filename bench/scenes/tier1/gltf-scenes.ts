@@ -44,7 +44,7 @@ export function goldenMaterials(g: GoldenFile): GltfDescMaterial[] {
 }
 
 /** The procedural sky, sun on the camera side. */
-const SKY: EnvironmentDesc = { type: 'hdri', path: ENV_FILE, scale: 1, rotationYDeg: 180 };
+export const SKY: EnvironmentDesc = { type: 'hdri', path: ENV_FILE, scale: 1, rotationYDeg: 180 };
 /** The factor-only stand-in for every textured backdrop. */
 const GREY: MaterialDesc = { type: 'diffuse', reflectance: [0.5, 0.5, 0.5] };
 /** Metal-base variants of the ClearCoatTest "Simple" spheres (P2.23): a rough gold-ish metal bare, and under the same clear coat (coat roughness 0.03, ior 1.5). */
