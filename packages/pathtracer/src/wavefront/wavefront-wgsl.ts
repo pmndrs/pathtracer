@@ -33,7 +33,8 @@ import { PT_RESTIR_GI_SHADE_BINDING, ptRestirGiShadeWgsl } from '../restir/resti
 import { ptSpectralWgsl } from '../spectral/spectral-wgsl.ts';
 import { ptMediumStackPack, ptMediumsEmit } from '../volume/volume.ts';
 import { ptVolPhaseEvalExpr, ptVolPhaseSampleWgsl, ptVolumeRatioShadows, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
-import { PTWF_ARGS_MAIN, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_COUNT_IDLE, PTWF_INIT, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP } from './layout.ts';
+import { ptTripFlushWgsl } from '../integrator/trip-log.ts';
+import { PTWF_ARGS_MAIN, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_COUNT_IDLE, PTWF_INIT, PTWF_START_ITER, PTWF_STRIDE, PTWF_TRIP_WORD, PTWF_WORKGROUP } from './layout.ts';
 
 /** Why a scene or option cannot run on the wavefront scheduler yet (slice 1), or null. */
 export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
@@ -314,6 +315,26 @@ ${ptwfStartExtraWgsl(o, 'dims.z')}    ptwfStorePath(path, n, p);
  * (cutouts are decided here, so shade never sees a masked-out hit).
  */
 export function ptwfIntersectWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig = PTWF_PLAIN): string {
+  const code = ptwfIntersectKernelWgsl(options, wf);
+  return resolveIntegratorOptions(options).walkTripBudget === null ? code : ptwfTripWrapWgsl(code, 'ptwfIntersect');
+}
+
+/**
+ * P1.13a: wraps a walk kernel's entry point so the invocation flushes its walk trips once, after its last walk: the entry (`name`) becomes `nameBody(wid, li)` and a new entry calls it,
+ * then `ptTripFlush(slot)` (the queue slot of the path) adds to the log in the counter array's tail. The body keeps every early `return`.
+ */
+function ptwfTripWrapWgsl(code: string, name: string): string {
+  const head = `@compute @workgroup_size(${PTWF_WORKGROUP})\nfn ${name}(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {`;
+  if (code.split(head).length !== 2) throw new Error(`ptwfTripWrapWgsl: the entry point of ${name} changed shape (update the wrapper)`);
+  return `${code.replace(head, `fn ${name}Body(wid: vec3u, li: u32) {`)}${ptTripFlushWgsl('ptwfCount', PTWF_TRIP_WORD)}
+${head}
+    ${name}Body(wid, li);
+    ptTripFlush(ptwfSlot(wid, li));
+}
+`;
+}
+
+function ptwfIntersectKernelWgsl(options: PtIntegratorOptions, wf: PtwfConfig): string {
   const o = resolveIntegratorOptions(options);
   if (o.alphaMask) return ptwfIntersectMaskWgsl(o, wf);
   if (o.volumes) return ptwfIntersectVolWgsl(o, wf);
@@ -578,6 +599,11 @@ ${medium ? `        st.beta = st.beta * exp(-st.sigma * hit.t);
 
 /** Shadow kernel: visibility of every shadow ray; a visible one adds its contribution to the pixel. Needs the raytracer module (walk; the scene copy with `ptVisibleMasked`, alpha MASK with an exact shadow policy). */
 export function ptwfShadowWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig = PTWF_PLAIN): string {
+  const code = ptwfShadowKernelWgsl(options, wf);
+  return resolveIntegratorOptions(options).walkTripBudget === null ? code : ptwfTripWrapWgsl(code, 'ptwfShadow');
+}
+
+function ptwfShadowKernelWgsl(options: PtIntegratorOptions, wf: PtwfConfig): string {
   const o = resolveIntegratorOptions(options);
   if (o.volumes) return ptwfShadowVolWgsl(o, wf);
   const masked = ptMaskShadow(o);

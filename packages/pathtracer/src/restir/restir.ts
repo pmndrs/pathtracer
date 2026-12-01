@@ -10,7 +10,8 @@
  * ray), the blue-noise texture (`sampler: 'bluenoise'`: the G-buffer pass draws the same jitter pair as the shade pass) and the layered-albedo correction texture.
  * `setInputs` hands the views over; the megakernel does it before every encode.
  */
-import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtPackSceneAccess, rtTransformWgsl, type Caps, type RtWgslBuild } from '@pmndrs/raytracer';
+import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtPackSceneAccess, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, type Caps, type RtTripLog, type RtWgslBuild } from '@pmndrs/raytracer';
+import { PT_TRIP_LOG_BYTES, ptCheckStorageBuffers, ptDecodeTripLog, ptTripFlushWgsl, ptTripLogDeclWgsl } from '../integrator/trip-log.ts';
 import { ptCameraBasis, type PtCameraBasis, type PtLookAtCamera } from '../integrator/camera.ts';
 import { PT_BLUENOISE_BINDING } from '../integrator/dimensions.ts';
 import { PT_WORKGROUP, resolveIntegratorOptions } from '../integrator/integrator-wgsl.ts';
@@ -18,10 +19,11 @@ import { ptRaytracerModuleOptions, ptShadingModulesWgsl, type PtMegakernelOption
 import { PT_VBUFFER_BINDING, ptVbufferWgsl } from '../integrator/vbuffer.ts';
 import { PT_LAYER_CORR_BINDING, ptLayerCorrLayoutEntry, ptLayerCorrNeedsTexture } from '../bsdf/layered-correction.ts';
 import { PT_RESTIR_GI_BINDING, PT_RESTIR_GI_ENTRIES, PT_RESTIR_GI_VEC4, ptRestirGiUnsupported, type ResolvedRestirGiOptions } from './restir-gi-wgsl.ts';
-import { PT_RESTIR_BINDING, PT_RESTIR_ENTRIES, PT_RESTIR_FLAG, PT_RESTIR_PARAMS_BYTES, PT_RESTIR_REGION, PT_RESTIR_REGIONS, ptRestirGbufBytes, ptRestirWgsl, resolveRestirOptions, type ResolvedRestirOptions } from './restir-wgsl.ts';
+import { PT_RESTIR_BINDING, PT_RESTIR_TRIP_BINDING, PT_RESTIR_ENTRIES, PT_RESTIR_FLAG, PT_RESTIR_PARAMS_BYTES, PT_RESTIR_REGION, PT_RESTIR_REGIONS, ptRestirGbufBytes, ptRestirWgsl, resolveRestirOptions, type ResolvedRestirOptions } from './restir-wgsl.ts';
 
 const STORAGE = 0x80;
 const COPY_DST = 0x8;
+const MAP_READ = 0x1;
 const COPY_SRC = 0x4;
 const UNIFORM = 0x40;
 const COMPUTE = 0x4;
@@ -67,10 +69,33 @@ export function ptRestirBuild(caps: Caps, options: BuildOptions, part: 'di' | 'g
   const { integratorOptions, parts } = ptShadingModulesWgsl(options);
   const resolved = resolveIntegratorOptions(integratorOptions);
   const raytracer = rtModuleWgsl(caps, ptRaytracerModuleOptions(options));
-  const ours = [...parts, ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : []), ptRestirWgsl(integratorOptions, part)].join('\n');
+  const entries: readonly string[] = part === 'gi' ? PT_RESTIR_GI_ENTRIES : PT_RESTIR_ENTRIES;
+  const passes = ptRestirWgsl(integratorOptions, part);
+  // P1.13a: with `walkTripBudget` every entry flushes its invocation's walk trips once, after the body (the log is one more storage binding of the passes' group 2).
+  const trip = resolved.walkTripBudget !== null;
+  const ours = [...parts, ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : []), trip ? ptRestirTripWgsl(passes, entries) : passes].join('\n');
   const packed = (options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed';
   const { code, map } = rtTransformWgsl(`${raytracer}\n${packed ? rtPackSceneAccess(ours) : ours}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: part === 'gi' ? [...PT_RESTIR_GI_ENTRIES] : [...PT_RESTIR_ENTRIES] });
   return { code, map };
+}
+
+/**
+ * P1.13a: the passes' source with the trip log and a wrapper per entry: `fn name(id)` becomes `nameBody(id)` and a new entry runs it, then `ptTripFlush(pixel)`.
+ * Entries the text lacks (the DI entries in a GI-only module) are skipped; one that is there with another header throws.
+ */
+function ptRestirTripWgsl(passes: string, entries: readonly string[]): string {
+  let code = passes;
+  let wrappers = '';
+  for (const name of entries) {
+    const head = `@compute @workgroup_size(8, 8)\nfn ${name}(@builtin(global_invocation_id) id: vec3u) {`;
+    const parts = code.split(head);
+    if (parts.length === 1) continue;
+    if (parts.length !== 2) throw new Error(`ptRestirTripWgsl: ${name} appears more than once`);
+    code = parts.join(`fn ${name}Body(id: vec3u) {`);
+    wrappers += `${head}\n    ${name}Body(id);\n    ptTripFlush(id.y * ptRsParams.dims.x + id.x);\n}\n`;
+  }
+  if (!wrappers) throw new Error('ptRestirTripWgsl: no pass entry point found (the passes text changed shape)');
+  return `${code}\n${ptTripLogDeclWgsl(2, PT_RESTIR_TRIP_BINDING)}\n${ptTripFlushWgsl('ptTripLog', 0)}\n${wrappers}`;
 }
 
 export interface PtRestirStats {
@@ -119,6 +144,8 @@ export class PtRestirPasses {
   private readonly wantBlue: boolean;
   private readonly wantVbuffer: boolean;
   private readonly wantCorr: boolean;
+  /** P1.13a (`integrator.walkTripBudget`): the passes' own walk trip log (group 2 binding `PT_RESTIR_TRIP_BINDING`), zero = empty; the owning kernel's `readTripLog` adds it in. */
+  private readonly tripLog: GPUBuffer | null;
   private slot = 0;
   private ioGroup: GPUBindGroup | null = null;
   private inputs: PtRestirInputs = {};
@@ -153,6 +180,7 @@ export class PtRestirPasses {
     this.wantCorr = flags.corr;
     this.slotBytes = Math.max(PT_RESTIR_PARAMS_BYTES, device.limits.minUniformBufferOffsetAlignment);
     this.paramsBuffer = device.createBuffer({ label: 'pt restir params', size: this.slotBytes * PT_RESTIR_PARAM_SLOTS, usage: UNIFORM | COPY_DST });
+    this.tripLog = integrator.walkTripBudget != null ? device.createBuffer({ label: 'pt restir walk trip log', size: PT_TRIP_LOG_BYTES, usage: STORAGE | COPY_SRC | COPY_DST }) : null;
   }
 
   static async create(device: GPUDevice, caps: Caps, options: BuildOptions & { label?: string }, walkLayout: GPUBindGroupLayout, sceneLayout: GPUBindGroupLayout): Promise<PtRestirPasses> {
@@ -165,9 +193,7 @@ export class PtRestirPasses {
       vbuffer: resolved.primary === 'vbuffer',
       corr: !!resolved.materials?.features.layered && ptLayerCorrNeedsTexture(resolved.materials.layered),
     };
-    const ioLayout = device.createBindGroupLayout({
-      label: `${label} io`,
-      entries: [
+    const ioEntries: GPUBindGroupLayoutEntry[] = [
         { binding: PT_RESTIR_BINDING.params, visibility: COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: PT_RESTIR_PARAMS_BYTES } },
         { binding: PT_RESTIR_BINDING.gbuf, visibility: COMPUTE, buffer: { type: 'storage' } },
         { binding: PT_RESTIR_BINDING.reservoirs, visibility: COMPUTE, buffer: { type: 'storage' } },
@@ -176,8 +202,10 @@ export class PtRestirPasses {
         ...(flags.vbuffer ? [{ binding: PT_VBUFFER_BINDING, visibility: COMPUTE, texture: { sampleType: 'uint' as const, viewDimension: '2d' as const } }] : []),
         ...(flags.corr ? [ptLayerCorrLayoutEntry()] : []),
         ...(flags.blue ? [{ binding: PT_BLUENOISE_BINDING, visibility: COMPUTE, texture: { sampleType: 'unfilterable-float' as const, viewDimension: '2d' as const } }] : []),
-      ],
-    });
+        ...(resolved.walkTripBudget !== null ? [{ binding: PT_RESTIR_TRIP_BINDING, visibility: COMPUTE, buffer: { type: 'storage' as const } }] : []),
+    ];
+    if (resolved.walkTripBudget !== null) ptCheckStorageBuffers(`${label} passes`, [withBindings(rtWalkEntries(options.format)), rtSceneCopyLayoutEntries(0, options.textures, options.scenePacking), ioEntries], "use scenePacking 'packed'");
+    const ioLayout = device.createBindGroupLayout({ label: `${label} io`, entries: ioEntries });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [walkLayout, sceneLayout, ioLayout] });
     const giBuild = resolved.restirGi ? ptRestirBuild(caps, options, 'gi') : null;
     const make = (entryPoint: string, build: RtWgslBuild) => rtCreateComputePipelineAsync(device, { label: `${label} ${entryPoint}`, layout, code: build.code, map: build.map, entryPoint });
@@ -223,6 +251,7 @@ export class PtRestirPasses {
 
   /** Forget the history (the next frame has no temporal neighbour) and empty the reservoirs. */
   reset(encoder: GPUCommandEncoder): void {
+    if (this.tripLog) encoder.clearBuffer(this.tripLog);
     if (this.reservoirs) encoder.clearBuffer(this.reservoirs);
     if (this.giReservoirs) encoder.clearBuffer(this.giReservoirs);
     this.frame = 0;
@@ -299,6 +328,7 @@ export class PtRestirPasses {
         ...(this.wantVbuffer && this.inputs.vbuffer ? [{ binding: PT_VBUFFER_BINDING, resource: this.inputs.vbuffer }] : []),
         ...(this.wantCorr && this.inputs.layerCorrection ? [{ binding: PT_LAYER_CORR_BINDING, resource: this.inputs.layerCorrection }] : []),
         ...(this.wantBlue && this.inputs.blueNoise ? [{ binding: PT_BLUENOISE_BINDING, resource: this.inputs.blueNoise }] : []),
+        ...(this.tripLog ? [{ binding: PT_RESTIR_TRIP_BINDING, resource: { buffer: this.tripLog } }] : []),
       ],
     });
     const s = this.settings;
@@ -371,7 +401,27 @@ export class PtRestirPasses {
     return words;
   }
 
+  /** P1.13a (`integrator.walkTripBudget`): the passes' walk trips since the last `reset` / `resetTripLog`, or null without the option. A readback: after the frame only. `firstId` is a pixel index. */
+  async readTripLog(): Promise<RtTripLog | null> {
+    if (!this.tripLog) return null;
+    const staging = this.device.createBuffer({ label: 'pt restir trip log read', size: PT_TRIP_LOG_BYTES, usage: MAP_READ | COPY_DST });
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(this.tripLog, 0, staging, 0, PT_TRIP_LOG_BYTES);
+    this.device.queue.submit([encoder.finish()]);
+    await staging.mapAsync(1 /* GPUMapMode.READ */);
+    const words = new Uint32Array(staging.getMappedRange().slice(0));
+    staging.unmap();
+    staging.destroy();
+    return ptDecodeTripLog(words);
+  }
+
+  /** Zeroes the passes' trip log (a queue write). */
+  resetTripLog(): void {
+    if (this.tripLog) this.device.queue.writeBuffer(this.tripLog, 0, new Uint32Array(PT_TRIP_LOG_BYTES / 4));
+  }
+
   destroy(): void {
+    this.tripLog?.destroy();
     this.gbuf?.destroy();
     this.reservoirs?.destroy();
     this.giReservoirs?.destroy();

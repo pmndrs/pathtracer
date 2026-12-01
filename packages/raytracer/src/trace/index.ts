@@ -7,3 +7,5 @@ export * from './batch.ts';
 export * from './wgsl-source-map.ts';
 export * from './interval.ts';
 export * from './interval-batch.ts';
+export * from './validate.ts';
+export * from './walk-trip.ts';

@@ -21,7 +21,7 @@
  */
 import { ptRenderAllocated, ptRenderUntil, type PtAllocatedOptions, type PtAllocatedResult, type PtRenderUntilResult, type PtStopOptions } from './render-until.ts';
 import { loadBlueNoise, rtLightSampleWgsl, rtModuleWgsl, rtOwenSobolWgsl, rtPackSceneAccess, DEFAULT_SCENE_PACKING, type SceneCopyPacking, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtMinifyWgsl, rtCreateComputePipelineAsync, rtSceneBindGroupEntries, sceneFormatOf, rtTransformWgsl, rtWalkEntries, stripWgslComments, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
-import type { RtWgslBuild } from '@pmndrs/raytracer';
+import type { RtTripLog, RtWgslBuild } from '@pmndrs/raytracer';
 import type { BlueNoiseTexture, Caps, SceneCopyBuffers, SceneFormat, SurfaceLayout, TextureLayout, RtResourceTable } from '@pmndrs/raytracer';
 import { ptBsdfAdapterWgsl, ptBsdfReducedWgsl, ptLayeredDispatchWgsl, ptReducedKernelFeatures } from '../bsdf/adapter.ts';
 import { ptBsdfWgsl } from '../bsdf/bsdf-wgsl.ts';
@@ -44,6 +44,7 @@ import { defaultRgb2SpecTable, rgb2SpecTexture, type Rgb2SpecTable } from '../sp
 import { PtRestirPasses, ptRestirUnsupported } from '../restir/restir.ts';
 import { PT_RESTIR_HIT_BINDING, PT_RESTIR_SHADE_BINDING } from '../restir/restir-wgsl.ts';
 import { PT_RESTIR_GI_SHADE_BINDING } from '../restir/restir-gi-wgsl.ts';
+import { PT_TRIP_BINDING, PT_TRIP_LOG_BYTES, ptCheckStorageBuffers, ptDecodeTripLog, ptMergeTripLogs, ptTripFlushWgsl, ptTripLogDeclWgsl } from './trip-log.ts';
 import { PT_PARAMS_BYTES, PT_WORKGROUP, ptIntegratorWgsl, resolveIntegratorOptions, type PtIntegratorOptions } from './integrator-wgsl.ts';
 import { PT_AOV_VEC4, PT_COUNTER_WORDS, PT_FRAME_BINDING, PT_FRAME_PARAMS_BINDING, PT_FRAME_PARAMS_BYTES, PT_FRAME_PLANES, ptDecodeAovs, ptDecodeFrame, ptOutputsWgsl, ptSummarizeCounters, type PtAovs, type PtCounters, type PtFrame } from './outputs-wgsl.ts';
 
@@ -177,6 +178,7 @@ export function ptRaytracerModuleOptions(options: Pick<PtMegakernelOptions, 'for
   return {
     ...options.format,
     rayMasks: ptNeedsRayMasks(options),
+    ...(options.integrator?.walkTripBudget != null ? { walkTripBudget: options.integrator.walkTripBudget } : {}),
     traceSlot: { group: 0, firstBinding: 0 },
     scene: { slot: { group: 1, firstBinding: 0 }, layout: options.layout, ...(options.textures ? { textures: options.textures } : {}), ...(options.scenePacking ? { packing: options.scenePacking } : {}) },
   };
@@ -189,7 +191,9 @@ export function ptMegakernelBuild(caps: Caps, options: Pick<PtMegakernelOptions,
   const resolved = resolveIntegratorOptions(integratorOptions);
   // Optional outputs (hooks, counters, AOVs; `outputs-wgsl.ts`) are appended only when asked, so a kernel without them keeps its text.
   const outputs = ptOutputsWgsl(resolved, PT_MEGAKERNEL_COUNTERS_BINDING);
-  const ours = [...parts, ...(outputs ? [outputs] : []), ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : resolved.restirShared ? [ptVbufferWgsl('restir')] : []), ptIntegratorWgsl(integratorOptions)].join('\n');
+  // P1.13a: the walk trip log (one 16-byte binding) and its flush, only with `walkTripBudget`.
+  const trip = resolved.walkTripBudget !== null ? `${ptTripLogDeclWgsl()}\n${ptTripFlushWgsl('ptTripLog', 0)}` : '';
+  const ours = [...parts, ...(outputs ? [outputs] : []), ...(trip ? [trip] : []), ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : resolved.restirShared ? [ptVbufferWgsl('restir')] : []), ptIntegratorWgsl(integratorOptions)].join('\n');
   const packed = (options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed';
   // `raytracer` already went through the caps preprocessor (its `enable` lines are first); ours has no `#if`.
   const { code, map } = rtTransformWgsl(`${raytracer}\n${packed ? rtPackSceneAccess(ours) : ours}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: ['ptMain'] });
@@ -315,6 +319,8 @@ export class PtMegakernel {
   /** ReSTIR DI passes (`integrator.restir`, P4): run before every sample dispatch. */
   restir: PtRestirPasses | null = null;
   private counterBuffer: GPUBuffer | null = null;
+  /** P1.13a (`integrator.walkTripBudget`): the 16-byte walk trip log (group 2 binding `PT_TRIP_BINDING`), zero = empty. Null without the option. */
+  private tripLog: GPUBuffer | null = null;
   private readonly slotBytes: number;
   private slot = 0;
   private walkGroup: GPUBindGroup | null = null;
@@ -348,6 +354,7 @@ export class PtMegakernel {
     this.slotBytes = Math.max(PT_PARAMS_BYTES, device.limits.minUniformBufferOffsetAlignment);
     this.paramsBuffer = device.createBuffer({ label: 'pt params', size: this.slotBytes * PT_PARAM_SLOTS, usage: UNIFORM | COPY_DST });
     if (options.integrator?.frame) this.frameParamsBuffer = device.createBuffer({ label: 'pt frame params', size: this.slotBytes * PT_PARAM_SLOTS, usage: UNIFORM | COPY_DST });
+    if (options.integrator?.walkTripBudget != null) this.tripLog = device.createBuffer({ label: 'pt walk trip log', size: PT_TRIP_LOG_BYTES, usage: STORAGE | COPY_SRC | COPY_DST });
   }
 
   static async create(device: GPUDevice, caps: Caps, requested: PtMegakernelOptions): Promise<PtMegakernel> {
@@ -380,12 +387,9 @@ export class PtMegakernel {
     const spectral = resolvedOptions.spectral;
     const specTable = spectral ? (options.spectralTable ?? defaultRgb2SpecTable(spectral?.res)) : null;
     if (spectral && specTable && specTable.res !== spectral.res) throw new Error(`PtMegakernel: integrator.spectral.res is ${spectral.res} but the spectral table has res ${specTable.res} (pass \`spectral: { res: ${specTable.res} }\`)`);
-    const layouts = [
-      device.createBindGroupLayout({ label: `${label} walk`, entries: withBindings(rtWalkEntries(options.format)) }),
-      device.createBindGroupLayout({ label: `${label} scene`, entries: rtSceneCopyLayoutEntries(0, options.textures, options.scenePacking) }),
-      device.createBindGroupLayout({
-        label: `${label} io`,
-        entries: [
+    const walkEntries = withBindings(rtWalkEntries(options.format));
+    const sceneEntries = rtSceneCopyLayoutEntries(0, options.textures, options.scenePacking);
+    const ioEntries: GPUBindGroupLayoutEntry[] = [
           { binding: 0, visibility: COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: PT_PARAMS_BYTES } },
           { binding: 1, visibility: COMPUTE, buffer: { type: 'storage' } },
           ...(options.integrator?.materials?.features.fuzz ? [{ binding: 2, visibility: COMPUTE, buffer: { type: 'read-only-storage' as const } }] : []),
@@ -404,8 +408,14 @@ export class PtMegakernel {
           ...(options.integrator?.volumes?.runtimeParams ? [{ binding: PT_VOLUME_MEDIA_BINDING, visibility: COMPUTE, buffer: { type: 'uniform' as const } }] : []),
           ...(spectral ? [{ binding: PT_SPEC_BINDING, visibility: COMPUTE, texture: { sampleType: 'unfilterable-float' as const, viewDimension: '2d' as const } }] : []),
           ...(options.integrator?.frame ? [{ binding: PT_FRAME_PARAMS_BINDING, visibility: COMPUTE, buffer: { type: 'uniform' as const, hasDynamicOffset: true, minBindingSize: PT_FRAME_PARAMS_BYTES } }, { binding: PT_FRAME_BINDING, visibility: COMPUTE, buffer: { type: 'storage' as const } }] : []),
-        ],
-      }),
+          ...(resolvedOptions.walkTripBudget !== null ? [{ binding: PT_TRIP_BINDING, visibility: COMPUTE, buffer: { type: 'storage' as const } }] : []),
+    ];
+    // P1.13a: the log is one more storage buffer in the one kernel; refuse a configuration that would pass Apple's limit (the packed scene copy frees one).
+    if (resolvedOptions.walkTripBudget !== null) ptCheckStorageBuffers(label, [walkEntries, sceneEntries, ioEntries, ...(options.integrator?.hooks ? [options.integrator.hooks.bindings ?? []] : [])], "use scenePacking 'packed' or drop a feature");
+    const layouts = [
+      device.createBindGroupLayout({ label: `${label} walk`, entries: walkEntries }),
+      device.createBindGroupLayout({ label: `${label} scene`, entries: sceneEntries }),
+      device.createBindGroupLayout({ label: `${label} io`, entries: ioEntries }),
       ...(options.integrator?.hooks ? [device.createBindGroupLayout({ label: `${label} hooks`, entries: options.integrator.hooks.bindings ?? [] })] : []),
     ];
     // On a compile error this throws with original line numbers, names and source text (rtCreateComputePipelineAsync).
@@ -581,6 +591,7 @@ export class PtMegakernel {
   reset(encoder: GPUCommandEncoder): void {
     if (this.accum) encoder.clearBuffer(this.accum);
     if (this.counterBuffer) encoder.clearBuffer(this.counterBuffer);
+    if (this.tripLog) encoder.clearBuffer(this.tripLog);
     this.restir?.reset(encoder);
     this.lastEncodedCamera = null;
     if (this.frameBuffer) encoder.clearBuffer(this.frameBuffer);
@@ -628,6 +639,7 @@ export class PtMegakernel {
         { binding: 1, resource: { buffer: this.accum } },
         ...(this.fuzzTable ? [{ binding: 2, resource: { buffer: this.fuzzTable } }] : []),
         ...(this.counterBuffer ? [{ binding: PT_MEGAKERNEL_COUNTERS_BINDING, resource: { buffer: this.counterBuffer } }] : []),
+        ...(this.tripLog ? [{ binding: PT_TRIP_BINDING, resource: { buffer: this.tripLog } }] : []),
         ...(this.vbufferView ? [{ binding: PT_VBUFFER_BINDING, resource: this.vbufferView }] : []),
         ...(this.corrTexture ? [{ binding: PT_LAYER_CORR_BINDING, resource: this.corrView() as GPUTextureView }] : []),
         ...(this.restir?.reservoirs ? [{ binding: PT_RESTIR_SHADE_BINDING, resource: { buffer: this.restir.reservoirs } }] : []),
@@ -821,9 +833,26 @@ export class PtMegakernel {
     return { width: this.width, height: this.height, samples: this.samples, raw, summary: ptSummarizeCounters(raw, this.width, this.height, this.samples) };
   }
 
+  /**
+   * P1.13a (`integrator.walkTripBudget`): the walks that ran to the step budget since the last `reset` / `resetTripLog` (a ray that does ends as a miss). A readback: call it
+   * after the frame, never inside a timed region. `firstId` is the lowest pixel index with a trip.
+   */
+  async readTripLog(): Promise<RtTripLog> {
+    if (!this.tripLog) throw new Error('PtMegakernel.readTripLog: the kernel was built without integrator.walkTripBudget');
+    return ptMergeTripLogs(ptDecodeTripLog(new Uint32Array(await this.readBuffer(this.tripLog, 0, PT_TRIP_LOG_BYTES))), (await this.restir?.readTripLog()) ?? null);
+  }
+
+  /** Zeroes the trip log (a queue write: ordered before the next submit). `reset` does it too. */
+  resetTripLog(): void {
+    if (!this.tripLog) throw new Error('PtMegakernel.resetTripLog: the kernel was built without integrator.walkTripBudget');
+    this.device.queue.writeBuffer(this.tripLog, 0, new Uint32Array(PT_TRIP_LOG_BYTES / 4));
+    this.restir?.resetTripLog();
+  }
+
   destroy(): void {
     this.mediaBuffer?.destroy();
     this.counterBuffer?.destroy();
+    this.tripLog?.destroy();
     this.paramsBuffer.destroy();
     this.fuzzTable?.destroy();
     this.corrTexture?.destroy();

@@ -20,6 +20,7 @@ import type { TextureLayout } from '../scene/texture.ts';
 import { rtShadeWgsl } from '../shade/shade-wgsl.ts';
 import type { RtShadeOptions } from '../shade/shade.ts';
 import { rtComposeSourceMaps, rtWgslIdentityMap, type RtWgslBuild } from './wgsl-source-map.ts';
+import { rtCheckWalkTripBudget, rtWalkTripLogWgsl, rtWalkTripWgsl } from './walk-trip.ts';
 
 export type { AnyHitOrder, BindingSlot, ModuleBindingEntry, NodeFormat };
 
@@ -105,6 +106,12 @@ export interface RtModuleOptions extends SceneFormat {
   triangleFilter?: string | null;
   /** Any-hit child order (bvh's `anyHitOrder`). Default 'far'. */
   anyHitOrder?: AnyHitOrder;
+  /**
+   * Opt-in walk trip guard (P1.13, `walk-trip.ts`): the walk's step loop ends after this many nodes / leaves (a ray that runs to it ends as a
+   * miss instead of hanging the dispatch) and counts a trip in `var<private> rtWalkTrips`; flush it with `rtWalkTripFlush(id)` (add the log
+   * with `rtWalkTripLogWgsl`). Suggested: `RT_WALK_TRIP_BUDGET`. Default off: the text is unchanged (kernel bytes identical).
+   */
+  walkTripBudget?: number | null;
 }
 
 /** Spec section 3: check the bvh layout version before generating any walk. Throws on a bvh build we were not written for. */
@@ -133,7 +140,7 @@ function bvhWalk(options: RtModuleOptions & { traceSlot: BindingSlot }): string 
     ...(format.wideWalk ? { wideWalk: format.wideWalk } : {}),
     ...(format.wideDecode ? { wideDecode: format.wideDecode } : {}),
   });
-  return walk;
+  return options.walkTripBudget == null ? walk : rtWalkTripWgsl(walk, options.walkTripBudget);
 }
 
 /** Removes `//` line comments and block comments, keeping every line break (WGSL has no string literals, so no `//` is ever text). */
@@ -369,6 +376,9 @@ export function rtModuleStorageBuffers(options: RtModuleOptions = {}): number {
 // Batch kernels (queue ABI v0)
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Group 1 binding of the trip log (`walkTripBudget`). */
+export const RT_BATCH_TRIP_BINDING = 7;
+
 export type BatchMode = 'closest' | 'visible';
 export type RayLayout = 'aos' | 'soa';
 
@@ -387,6 +397,11 @@ export interface BatchKernelOptions extends SceneFormat {
   rayMasks?: boolean;
   triangleFilter?: string | null;
   anyHitOrder?: AnyHitOrder;
+  /**
+   * Opt-in walk trip guard and log (P1.13, `walk-trip.ts`): the walk's step loop ends after this many steps and the kernel adds each ray that
+   * ran to it to a 16-byte log at group 1 binding 7 (`RtBatchTracer.readTripLog()`). Default off: kernels and layouts are unchanged.
+   */
+  walkTripBudget?: number | null;
   /** Device limit `maxComputeWorkgroupsPerDimension`, used by the indirect-args kernel. Default 65535. */
   maxWorkgroupsPerDimension?: number;
 }
@@ -400,6 +415,8 @@ export interface ResolvedBatchOptions {
   hitRecord: 'full' | 'compact';
   rayMasks: boolean;
   maxWorkgroupsPerDimension: number;
+  /** The walk's step budget (`BatchKernelOptions.walkTripBudget`), null when off. */
+  walkTripBudget: number | null;
 }
 
 export function resolveBatchOptions(options: BatchKernelOptions): ResolvedBatchOptions {
@@ -414,6 +431,7 @@ export function resolveBatchOptions(options: BatchKernelOptions): ResolvedBatchO
     hitRecord: options.hitRecord ?? 'full',
     rayMasks: options.rayMasks ?? true,
     maxWorkgroupsPerDimension: options.maxWorkgroupsPerDimension ?? 65535,
+    walkTripBudget: options.walkTripBudget == null ? null : rtCheckWalkTripBudget(options.walkTripBudget),
   };
 }
 
@@ -421,7 +439,8 @@ export function resolveBatchOptions(options: BatchKernelOptions): ResolvedBatchO
 export function rtBatchKernelWgsl(caps: Caps, options: BatchKernelOptions): string {
   const resolved = resolveBatchOptions(options);
   const moduleOptions = { ...options, traceSlot: { group: 0, firstBinding: 0 }, rayMasks: resolved.rayMasks };
-  const source = `${inlineSource(moduleOptions)}\n${rtBatchWgsl({ workgroupSize: resolved.workgroupSize, maxWorkgroupsPerDimension: resolved.maxWorkgroupsPerDimension })}`;
+  const trip = resolved.walkTripBudget !== null;
+  const source = `${inlineSource({ ...moduleOptions, walkTripBudget: resolved.walkTripBudget })}\n${rtBatchWgsl({ workgroupSize: resolved.workgroupSize, maxWorkgroupsPerDimension: resolved.maxWorkgroupsPerDimension, walkTrip: trip })}${trip ? rtWalkTripLogWgsl({ group: 1, binding: RT_BATCH_TRIP_BINDING }) : ''}`;
   return buildWgsl(source, caps, {
     ...coreDefines(moduleOptions),
     RT_MODE_CLOSEST: resolved.mode === 'closest',
@@ -454,5 +473,6 @@ export function rtBatchEntries(options: ResolvedBatchOptions): GPUBindGroupLayou
     entries.push(storage(5, 'read-only-storage'));
     entries.push(storage(6, 'storage'));
   }
+  if (options.walkTripBudget !== null) entries.push(storage(RT_BATCH_TRIP_BINDING, 'storage'));
   return entries;
 }
