@@ -68,6 +68,8 @@ The light table lists every emissive triangle (each triangle with an emissive ma
 
 The table's weights follow `options.lightSelection` of the scene copy input (`'pbrt'` by default; also `'power'`, `'kind'`, `{ capped: share }`). The choice changes noise, never the mean.
 
+`options.texturedEmitters` (`'off'` by default, `'uniform'`, `'luminance'`) puts emissive triangles that have an `emissionTexture` in the table too: NEE reads the texture at the sampled point and picks the point uniformly or by the texture's luminance (`options.texturedEmitterGrid`, default 8, cells per side of the per-triangle table). `SceneCopy.texturedEmitterCount` says how many there are; a pathtracer kernel must be built with `integrator.texturedEmitters` to render such a copy.
+
 ### Light sampling
 
 With `scene.sampling: true` the module also has point sampling, the second half of next-event estimation:

@@ -55,6 +55,7 @@ import {
   type UnpackedLight,
 } from './lights.ts';
 import { buildEnvMapTable, envMapMean } from './env-map.ts';
+import { TEXTURED_EMITTER_DEFAULT_GRID, type TexturedEmitters } from './textured-emitter.ts';
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialTable, unpackMaterial, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { TEXTURE_RECORD_VEC4S, buildSceneTextures, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 
@@ -84,6 +85,15 @@ export interface SceneCopyOptions {
   lightSelection?: LightSelection;
   /** Texture storage options (size cap, rounding, arrays, mips; texture.ts). */
   textures?: TextureOptions;
+  /**
+   * Textured emitters in next-event estimation (P1.4c6, textured-emitter.ts). `off` (default, V52): an emissive triangle with an emission texture is not in
+   * the light table and is found by BSDF sampling only. `uniform`: it is a light, a point is chosen uniformly over its area and the radiance is read from the
+   * texture there. `luminance`: the point is chosen proportional to the texture's luminance over the triangle (a table per triangle in `data`). A kernel
+   * that renders a copy with textured emitters must be built with `integrator.texturedEmitters` (`SceneCopy.texturedEmitterCount > 0`).
+   */
+  texturedEmitters?: TexturedEmitters;
+  /** `luminance`: the largest table side (cells) per triangle; default 8 (136 words per triangle). */
+  texturedEmitterGrid?: number;
 }
 
 export interface SceneCopyInput {
@@ -124,6 +134,8 @@ export interface SceneCopy {
   /** Emissive triangles first, then the sun, then the environment (when present). */
   lights: RtLight[];
   triangleLightCount: number;
+  /** Triangle lights that are textured emitters (`options.texturedEmitters`); 0 unless that option is on. */
+  texturedEmitterCount: number;
   sunLight: number;
   environmentLight: number;
   alias: AliasTable;
@@ -263,7 +275,9 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const bounds = sceneBounds(meshes, instances);
 
   // Lights.
-  const built = buildTriangleLights(meshes, instances, materials);
+  const texturedMode = options.texturedEmitters ?? 'off';
+  if (texturedMode !== 'off' && textureInputs.length === 0) throw new Error('scene copy: texturedEmitters needs textures');
+  const built = buildTriangleLights(meshes, instances, materials, texturedMode !== 'off' && textures ? { mode: texturedMode, textures, maxGrid: options.texturedEmitterGrid ?? TEXTURED_EMITTER_DEFAULT_GRID } : undefined);
   const lights: RtLight[] = [...built.lights];
   const triangleLightCount = built.lights.length;
   let sunLight = SCENE_NONE;
@@ -323,11 +337,26 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   }
   const envMapBase = indexWords + vertexWords + mapWords.length;
   if (envMapTable) (lights[envLightAt] as RtEnvironmentLight).mapBase = envMapBase;
-  const data = new Uint32Array(Math.max(envMapBase + (envMapTable ? envMapTable.words.length : 0), 1));
+  // Textured emitters' luminance tables follow the environment map.
+  let texturedWords = envMapBase + (envMapTable ? envMapTable.words.length : 0);
+  const texturedTables: { at: number; words: Float32Array }[] = [];
+  let texturedEmitterCount = 0;
+  for (const light of built.lights) {
+    if (!light.textured) continue;
+    texturedEmitterCount++;
+    const table = light.textured.table;
+    if (!table) continue;
+    light.textured.base = texturedWords;
+    texturedTables.push({ at: texturedWords, words: table.words });
+    texturedWords += table.words.length;
+    delete light.textured.table;
+  }
+  const data = new Uint32Array(Math.max(texturedWords, 1));
   data.set(surface.indices, 0);
   data.set(new Uint32Array(surface.vertices.buffer, surface.vertices.byteOffset, vertexWords), indexWords);
   data.set(mapWords, mapBaseOfData);
   if (envMapTable) data.set(envMapTable.words, envMapBase);
+  for (const t of texturedTables) data.set(new Uint32Array(t.words.buffer, t.words.byteOffset, t.words.length), t.at);
 
   table.set(materialWords, materialBase * 4);
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
@@ -379,6 +408,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     defaultMaterial: decodedDefault,
     lights,
     triangleLightCount,
+    texturedEmitterCount,
     sunLight,
     environmentLight,
     alias,

@@ -21,6 +21,7 @@
 import type { RtEnvironmentLight, RtLight, RtSunLight, RtTriangleLight, Vec3Tuple } from './lights.ts';
 import { ENV_TEXEL_WORDS } from './env-map.ts';
 import { LUMA } from './constants.ts';
+import { rtTexturedEmitterWgsl } from './textured-emitter.ts';
 
 export type Rgb = [number, number, number];
 
@@ -202,6 +203,12 @@ export interface LightSampleWgslOptions {
   envMap?: boolean;
   /** With `envMap`: sample the map by its luminance (`true`) or uniformly over the sphere (`false`, the A/B baseline). Default true. */
   envImportance?: boolean;
+  /**
+   * Compile textured emitters (P1.4c6, textured-emitter.ts): `rtSampleLightLi` reads the radiance of a textured triangle light from its emission texture at
+   * the sampled point and `rtTlHitFactor(lightIndex, bary)` gives the density factor a BSDF-sampled hit needs for MIS. Needs the scene module's textures.
+   * Default false: the text is unchanged.
+   */
+  texturedEmitters?: boolean;
 }
 
 /** WGSL of the environment map (needs `envMap`): bilinear lookup, solid-angle pdf and importance sampling; twins in env-map.ts. */
@@ -344,7 +351,7 @@ fn rtSampleEnvironmentLi(e: RtEnvironment, u: vec2f) -> RtLightLi {
 `;
 
 export function rtLightSampleWgsl(options: LightSampleWgslOptions = {}): string {
-  return /* wgsl */ `
+  const base = /* wgsl */ `
 const RT_TWO_PI: f32 = ${f32(2 * Math.PI)};
 const RT_ENV_UNIFORM_PDF: f32 = ${f32(ENV_UNIFORM_PDF)};
 
@@ -463,4 +470,8 @@ fn rtSampleLightLi(index: u32, p: vec3f, u: vec2f) -> RtLightLi {
     return rtSampleEnvironmentLi(rtEnvironment(), u);
 }
 ` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true) : ENV_CONSTANT_WGSL);
+  if (!options.texturedEmitters) return base;
+  const anchor = 'return rtSampleTriangleLi(l, p, u);';
+  if (base.split(anchor).length !== 2) throw new Error('rtLightSampleWgsl: the triangle branch of rtSampleLightLi moved');
+  return base.replace(anchor, 'return rtSampleTriangleLiT(index, l, p, u);') + rtTexturedEmitterWgsl();
 }

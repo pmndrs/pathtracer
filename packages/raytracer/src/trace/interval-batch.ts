@@ -540,7 +540,10 @@ export class RtIntervalTracer {
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.sceneGroup(scene));
     pass.setBindGroup(1, shape.io, [offset]);
-    if (shaded) pass.setBindGroup(2, this.copyGroup(job.sceneCopy as SceneCopyBuffers));
+    if (shaded) {
+      if (job.sceneCopy?.texturedEmitters) throw new Error('RtIntervalTracer: the scene copy has textured emitters (texturedEmitters), which only the pathtracer kernels render');
+      pass.setBindGroup(2, this.copyGroup(job.sceneCopy as SceneCopyBuffers));
+    }
     if (shape.args) {
       pass.dispatchWorkgroupsIndirect(shape.args.buffer, 0);
     } else {

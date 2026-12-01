@@ -285,6 +285,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - `rtTexSample` hardware filtering has 8-bit weights: compare against the f32 twin with 1e-2 absolute, never exact.
 - A textured emitter (`emissionTexture`) is left out of the light table on purpose (V52); a kernel built with `textures` and a scene copy
   without (or the reverse) throws in `PtMegakernel.setScene`.
+  `texturedEmitters: 'uniform' | 'luminance'` (scene copy option, P1.4c6, V490-V494) puts it in the table: the kernel then needs `integrator.texturedEmitters` (the bench adapter sets it from the
+  copy; `setScene` throws for a copy that has them and a kernel that does not), a light record's words 16-17 hold the table address and grid as raw u32, and the BSDF-hit MIS weight multiplies in `rtTlHitFactor`.
+  Judge it with `--page tex-emitter-check` (closed form at maxDepth 1): take the standard error from one value per block (luminance), not from the three channels (they are not independent), and read the noise
+  ratio vs BSDF-only at low spp or with `sampler=pcg`: Owen-Sobol stratifies the BSDF-only estimate of this smooth integrand so well that at 4096 spp uniform NEE is no quieter than it.
 - Adding a member to `MaterialDesc` (bench/scenes/schema.ts) breaks `pnpm typecheck` in every exhaustive `switch (m.type)`:
   `bench/exporters/pbrt.ts`, `mitsuba.ts`, `gltf.ts` (add a `case` that throws) and `bench/src/adapter.ts` (`FeatureSupport.materials`).
   `materialFromDesc` in `to-scene-copy.ts` must map it too.
