@@ -5,7 +5,7 @@
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
-  "description": "Research track N: a small fully-fused MLP (inference + online training) in WGSL, with a CPU oracle. Not published.",
+  "description": "Research track N: a small fully-fused MLP (inference + online training) in WGSL, with a CPU oracle. Published through @pmndrs/pathtracer/mlp, not on its own.",
   "exports": {
     ".": "./src/index.ts"
   }

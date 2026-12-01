@@ -1,6 +1,6 @@
 {
   "name": "@pmndrs/raytracer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WebGPU ray tracing core: scene copy, BVH trace, light sampling and shading helpers in WGSL.",
   "type": "module",
   "sideEffects": false,

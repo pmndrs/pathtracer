@@ -1,4 +1,8 @@
-# @pathtracer/mlp (private, research track N)
+# @pathtracer/mlp (private workspace package, research track N)
+
+Published as the subpath `@pmndrs/pathtracer/mlp` (issues #65, #75): the source stays here, `packages/pathtracer` builds it into
+`dist/mlp/` (`tsconfig.mlp.build.json`) and re-exports it from `packages/pathtracer/src/mlp.ts` in the workspace. This package itself is
+never published. The API may change before 1.0. `MlpEngine.create` throws for `precision: 'f16'` on a device without `shader-f16`; f32 runs anywhere.
 
 A small fully-fused MLP with online training in WGSL, plus an f64 CPU oracle. Built to answer whether a neural
 radiance cache (NRC) is practical on WebGPU. Spec, plan and status: [docs/internal/design/nrc.md](../../docs/internal/design/nrc.md).

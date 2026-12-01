@@ -11,5 +11,5 @@
     "types": ["@webgpu/types"]
   },
   "include": ["src"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.testutil.ts", "node_modules", "dist"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.testutil.ts", "src/mlp.ts","node_modules", "dist"]
 }

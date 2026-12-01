@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist/mlp",
+    "rootDir": "../mlp/src",
+    "allowImportingTsExtensions": false,
+    "rewriteRelativeImportExtensions": true,
+    "declaration": true,
+    "sourceMap": false,
+    "types": ["@webgpu/types"]
+  },
+  "include": ["../mlp/src"],
+  "exclude": ["../mlp/src/**/*.test.ts", "../mlp/src/**/*.testutil.ts", "node_modules", "dist"]
+}
