@@ -60,7 +60,42 @@ between 2 of 10 and 4 of 4 over the session.
 
 Only `wideWalk: 'single'` (experimental, opt-in; the defaults and every shipped kernel use other walks) on Apple, and only
 in a kernel with two inlined copies of the closest walk, or one closest plus one any-hit walk (the shape of an integrator
-with NEE). A wrong answer there is silent. Not measured: whether `PtMegakernel` with `pt_bvh=bvh4 pt_bvh_walk=single` renders wrong pixels.
+with NEE). A wrong answer there is silent. See Renderer impact below: the megakernel renders wrong pixels.
+
+## Renderer impact
+
+Where `single` can be compiled: bvh's own default is `wideWalk: 'nested'`; our library never picks `single`
+(`packages/raytracer/src/trace/modules.ts` only forwards `buffers.wideWalk` / `format.wideWalk`, which a caller sets in
+`buildTraceScene({ nodeFormat: 'bvh4', wideWalk: 'single' })`). The only shipped caller is the bench adapter
+(`pt_bvh=bvh4 pt_bvh_walk=single`, `SceneTrees` `nodeFormat`). No default path uses it: the default node format is the binary
+quantized one, `bvh4` defaults to the nested walk, `cwbvh8` has no `single`. Kernels with two walk copies: the megakernel (closest in the
+bounce loop, any-hit for NEE shadows). One copy per kernel: `RtBatchTracer` (closest or visible per kernel; its variants passed in
+every trace-core run), the wavefront intersect (closest) and shadow (any-hit) kernels. Not checked: `RtIntervalTracer` and the ReSTIR passes module
+(one module, several entry points, each probably one or two copies).
+
+Measured on the M5 Pro (Chrome 158, load 3-5, correctness only), 32 spp, same seed, per pixel (a pixel differs when the largest channel
+difference is above 1e-3 of max(pixel, 1e-3 x image mean)):
+
+```
+node bench/adapters/matrix.ts --renderers pt-megakernel,pt-wavefront --scenes cornell,sponza-white --spp 32 --load-wait 0 --name <n> --extra pt_bvh=bvh4,pt_bvh_walk=single   # or nested / pt_bvh=quantized
+```
+
+| comparison (same seed) | cornell megakernel | cornell wavefront | sponza-white megakernel | sponza-white wavefront |
+| --- | --- | --- | --- | --- |
+| bvh4 nested vs nested, repeat | 0 pixels | 0 | 0 | 0 |
+| binary vs bvh4 nested | 0 | 0 | 2 (duplicate-triangle ties, same in the wavefront) | 2 |
+| bvh4 nested vs single | 19,712 of 262,144 (7.5%), max rel 1.4 | 0 | 208 of 921,600 (0.02%), max rel 1.0 | 0 |
+| single vs single, repeat 1 vs 2 | 31,190 (11.9%), max rel 138 | 0 | 590 (0.06%), max rel 8 | 0 |
+| single vs single, repeat 2 vs 3 | 30,239 (11.5%), max rel 100 | 0 | 684 (0.07%), max rel 435 | 0 |
+
+So the megakernel at bvh4 + single on Metal is wrong: thousands of pixels, in scattered 32-lane groups (Cornell: 2,600-4,400 of the
+32-lane groups touched), and repeats of one config disagree with each other (nondeterministic). Max relative error above 1 means pixels
+that are wrong by more than their own value (zeroed or doubled hits). The wavefront (one copy per kernel) is bit-identical to nested in
+all four cells, and nested is bit-identical between repeats. Not looked at as an image (numbers only).
+
+Guard proposal (not implemented, defaults untouched): `Caps` has no vendor today, so a guard needs the adapter info (`CapsSource.info`)
+kept in `Caps`; then `rtModuleWgsl` / `PtMegakernel.create` would redirect `wideWalk: 'single'` to `'nested'` (or throw) on Apple when the
+kernel holds two walk copies, and say so in a note. Until then: do not use `pt_bvh_walk=single` with the megakernel on a Mac.
 
 ## Suggested patch for `@pmndrs/bvh` (not applied)
 
