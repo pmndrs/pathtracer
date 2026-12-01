@@ -1,0 +1,36 @@
+{
+  "scene": "wblend-sheet",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "version": "mitsuba 3.9.1",
+  "spp": 4096,
+  "seconds": 1.03,
+  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-hHur67/scene.xml bench/references/wblend-sheet/mitsuba3-llvm_ad_rgb-4096spp.pfm llvm_ad_rgb 4096",
+  "settings": {
+    "maxDepth": 8,
+    "rrStartDepth": null,
+    "film": {
+      "width": 16,
+      "height": 16,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "variant": "llvm_ad_rgb",
+    "rr": false,
+    "max_depth": 9,
+    "sampler": "multijitter",
+    "filter": "box 0.5",
+    "renderSeconds": 0.5292677879333496,
+    "spectral": false
+  },
+  "approximations": [
+    "mitsuba: material 'sheet': transmission_weight 0.4 < 1: linear blend of the opaque dielectric and the glass (OpenPBR layers them)",
+    "mitsuba: material 'sheet': dielectric over diffuse is roughplastic with nonlinear true (closed-form internal scattering); pbrt coateddiffuse is the stochastic layered reference and differs by a few percent"
+  ],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T19:27:09.949Z"
+}

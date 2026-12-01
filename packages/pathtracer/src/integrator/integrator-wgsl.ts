@@ -337,6 +337,11 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   const alphaTransmit = o.alphaTransmit ?? 0.5;
   if (alphaShadow === 'transmit' && !(alphaTransmit >= 0 && alphaTransmit <= 1)) throw new RangeError(`integrator.alphaTransmit must be in [0, 1], got ${alphaTransmit}`);
   const spectral = resolveSpectralOptions(o.spectral);
+  if (o.materials?.weightBlend === 'stochastic') {
+    // V610: the ReSTIR target / G-buffer would need the vertex's pick, and the reduced adapter (materialLod 'secondary') keeps the 0.5 thresholds
+    if (o.restir) throw new Error("materials.weightBlend 'stochastic' does not combine with integrator.restir yet (the reservoir target would have to use the same coat / transmission pick as the shade)");
+    if ((o.materialLod ?? 'full') === 'secondary') throw new Error("materials.weightBlend 'stochastic' does not combine with integrator.materialLod 'secondary' yet (the reduced adapter keeps the 0.5 thresholds)");
+  }
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
   return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, aovs: o.aovs ?? false, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
@@ -629,6 +634,9 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const sampleFn = fuzz ? 'ptFuzzedSample' : layered ? 'ptSample' : 'ptBsdfSample';
   const lodS = ptLodSnippets(o, '        ');
   const mixU = mats?.features.mix || (o.lod !== 'off' && mats) ? 'ptSample2D(pixelSeed, sampleIndex, ptVertexPair(depth, PT_SLOT_RR)).y' : '0.0';
+  // V610: weightBlend 'stochastic' draws the vertex's coat / transmission picks from their own sampler pair (`ptWeightPair`) and hands them to the adapter and the film test.
+  const wbOn = mats?.weightBlend === 'stochastic';
+  const wbDecl = wbOn ? '        let wbU = ptSample2D(pixelSeed, sampleIndex, ptWeightPair(depth));\n' : '';
   const hooks = o.hooks;
   // The optional radiance callback (`ptOnRadiance`): call sites only when the hook text defines it, so every other kernel keeps its exact text.
   const onRadiance = ptHookWantsRadiance(o.hooks);
@@ -973,7 +981,7 @@ ${vbHit ? `    var primary = true;
             }
             let gs = rtSurface(gh, gRay, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL${tex ? ' | RT_SURF_UV' : ''});
             let gm = ${tex ? 'rtApplyMaterialTextures(rtMaterial(gh.material), gs.uv, 0.0)' : 'rtMaterial(gh.material)'};
-            let gb = ptBsdfFromMaterial(gm${mats ? `, ${mixU.replaceAll('depth', '0u')}` : ''});
+            let gb = ptBsdfFromMaterial(gm${mats ? `, ${mixU.replaceAll('depth', '0u')}${wbOn ? ', ptSample2D(pixelSeed, sampleIndex, ptWeightPair(0u))' : ''}` : ''});
             fSeen = true;
             fNormal = gs.shadingNormal;
             fViewZ = -dot(gs.position - origin, normalize(ptParams.forward.xyz));
@@ -1070,8 +1078,8 @@ ${addPure('beta * mat.emissionColor * w', 'depth', '            ')}${frame && !e
 ` : ''}${hooks ? `            hookEmitted = beta * mat.emissionColor * w;
 ` : ''}        }
 
-${lodS.bsdf(mixU, shadingNormal, true) ?? `        let bp = ptBsdfFromMaterial(mat${mats ? `, ${mixU}` : ''});
-`}${film ? `        ptFilm = select(vec3f(0.0), ptMaterialFilm(hit.material), mat.coatWeight <= 0.5 && mat.transmissionWeight <= 0.5${lodS.and});
+${wbDecl}${lodS.bsdf(mixU, shadingNormal, true) ?? `        let bp = ptBsdfFromMaterial(mat${mats ? `, ${mixU}${wbOn ? ', wbU' : ''}` : ''});
+`}${film ? `        ptFilm = select(vec3f(0.0), ptMaterialFilm(hit.material), ${wbOn ? '!ptWbCoat(mat, wbU) && !ptWbTrans(mat, wbU)' : 'mat.coatWeight <= 0.5 && mat.transmissionWeight <= 0.5'}${lodS.and});
 ` : ''}${fuzz ? `        ptFuzzW = ${lodS.fuzzW};
         ptFuzzC = vec4f(mat.sheenColor, mat.sheenRoughness);
 ` : ''}${aovs ? `        if (depth == 0u) {
