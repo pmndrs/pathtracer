@@ -200,6 +200,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     docs: 'raytracer/inline-wgsl',
     source: 'examples/raytracer/ao',
     network: true,
+    check: { thumbQuery: 'scene=Cornell%20box' },
   },
   {
     slug: 'shade',
@@ -385,6 +386,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     docs: 'pathtracer/volumes',
     source: 'examples/pathtracer/volumes',
     heavy: true,
+    check: { thumbSamples: 512 },
   },
   {
     slug: 'cloud',
@@ -406,7 +408,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     docs: 'pathtracer/volumes',
     source: 'examples/pathtracer/cloud',
     heavy: true,
-    check: { query: 'scale=0.25&res=64', samples: 2 },
+    check: { query: 'scale=0.25&res=64', samples: 2, thumbQuery: 'res=128', thumbSamples: 512 },
   },
   {
     slug: 'fog',
@@ -428,7 +430,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     docs: 'pathtracer/volumes',
     source: 'examples/pathtracer/fog',
     heavy: true,
-    check: { query: 'scale=0.25', samples: 2 },
+    check: { query: 'scale=0.25', samples: 2, thumbQuery: '', thumbSamples: 512 },
   },
   {
     slug: 'spectral',
@@ -449,6 +451,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     tags: ['spectral', 'dispersion', 'glass'],
     docs: 'pathtracer/spectral',
     source: 'examples/pathtracer/spectral',
+    check: { thumbSamples: 512 },
   },
   {
     slug: 'materialx',
@@ -513,7 +516,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     tags: ['realtime', 'denoiser', 'SVGF', 'OIDN', 'upscaler', 'frame planes'],
     docs: 'pathtracer/realtime',
     source: 'examples/realtime/chain',
-    check: { samples: 8 },
+    check: { samples: 8, thumbQuery: 'view=final', thumbSamples: 128 },
   },
   {
     slug: 'realtime-restir',
@@ -534,7 +537,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     tags: ['ReSTIR DI', 'realtime', 'many lights'],
     docs: 'pathtracer/restir',
     source: 'examples/realtime/restir',
-    check: { samples: 8 },
+    check: { samples: 8, thumbSamples: 256 },
   },
   {
     slug: 'convergence',
@@ -555,7 +558,7 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     tags: ['relMSE', 'sampling', 'owen-sobol', 'pcg'],
     docs: 'concepts/sampling',
     source: 'examples/lab/convergence',
-    check: { query: 'ref=16', samples: 4 },
+    check: { query: 'ref=16', samples: 4, thumbQuery: 'ref=64', thumbSamples: 8 },
   },
   {
     slug: 'caps',
