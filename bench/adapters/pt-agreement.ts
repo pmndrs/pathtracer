@@ -17,7 +17,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { Image } from '../src/adapter.ts';
-import { checkMaskedImage, checkMean, checkUniform, quadLightAnalyticImage } from '../metrics/analytic.ts';
+import { checkMaskedImage, checkMean, checkUniform, punctualVerdict, quadLightAnalyticImage } from '../metrics/analytic.ts';
+import { PUNCTUAL_PLANE } from '../scenes/ab/punctual.ts';
 import { compareImages } from '../metrics/metrics.ts';
 import { readPFM } from '../metrics/pfm.ts';
 import { getScene } from '../scenes/index.ts';
@@ -54,6 +55,7 @@ export function expectationOf(entry: RunLogEntry, image: Image): string {
     const r = checkMaskedImage(image, quadLightAnalyticImage(scene), 0.005);
     return `closed form over ${r.n} plane pixels: mean ${r.meanTest.toFixed(5)} vs ${r.meanExpected.toFixed(5)}, mean rel dev ${sci(r.meanRelDev)} -> ${r.ok ? 'PASS' : 'FAIL'}`;
   }
+  if (entry.scene.startsWith('punctual-')) return punctualVerdict(image, scene, PUNCTUAL_PLANE, { maskRamp: entry.scene !== 'punctual-spot-ramp' && entry.scene !== 'punctual-point', tol: 0.005 });
   return 'no analytic expectation';
 }
 

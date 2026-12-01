@@ -23,7 +23,7 @@ export interface GltfImage { uri?: string; mimeType?: string; bufferView?: numbe
 export interface GltfSampler { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }
 export interface GltfTexture { source?: number; sampler?: number; name?: string; extensions?: Record<string, unknown> }
 export interface GltfCameraJson { type: 'perspective' | 'orthographic'; name?: string; perspective?: { yfov: number; aspectRatio?: number; znear: number; zfar?: number }; orthographic?: unknown }
-export interface GltfLightJson { type: 'directional' | 'point' | 'spot'; name?: string; color?: number[]; intensity?: number; range?: number; spot?: unknown }
+export interface GltfLightJson { type: 'directional' | 'point' | 'spot'; name?: string; color?: number[]; intensity?: number; range?: number; spot?: { innerConeAngle?: number; outerConeAngle?: number } }
 export interface GltfJson {
   accessors?: GltfAccessor[]; bufferViews?: GltfBufferView[]; buffers?: { uri?: string; byteLength: number }[];
   meshes?: { primitives: GltfPrimitive[]; name?: string }[]; nodes?: GltfNode[]; scenes?: { nodes?: number[] }[]; scene?: number;

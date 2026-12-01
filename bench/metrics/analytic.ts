@@ -2,6 +2,7 @@
 import type { Image } from '../src/adapter.ts';
 import { lookAtCameraToWorld, transformDirection } from '../scenes/geometry.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
+import { spotAngleTerms, spotAttenuation } from '@pmndrs/raytracer';
 import { QUAD_LIGHT } from '../scenes/tier0/quad-light.ts';
 
 export interface AnalyticResult {
@@ -173,4 +174,79 @@ export function quadLightAnalyticImage(scene: SceneDesc): Float32Array {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// punctual lights (point, spot): closed-form direct lighting of a diffuse plane
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Expected radiance image of a scene whose only surface is the horizontal plane y = 0 (`planeSize` square, albedo `albedo`) lit by its `lights` (point and spot, direct
+ * lighting only: maxDepth 1): `L = albedo / pi * sum_k I_k * atten_k * cos(theta_k) / r_k^2`, the spot attenuation being glTF's `saturate(cos * scale + offset)^2`
+ * (the spec's formula, the same twin the unit tests use). Pixels with any sub-sample off the plane, or on a spot's ramp when `maskRamp` (the references use a smoothstep
+ * there), are NaN in `expected`; `zero[i] = 1` marks pixels whose 4 x 4 sub-samples all lie outside every spot cone by a margin (exactly 0 expected).
+ */
+export function punctualAnalyticImage(scene: SceneDesc, plane: { albedo: number; size: number }, opts: { maskRamp?: boolean } = {}): { expected: Float32Array; zero: Uint8Array } {
+  const { width: W, height: H } = scene.film;
+  const cam = scene.camera;
+  const m = lookAtCameraToWorld(cam.position, cam.target, cam.up);
+  const t = Math.tan((cam.yFovDeg * Math.PI) / 360);
+  const lights = (scene.lights ?? []).filter((l): l is Extract<typeof l, { type: 'point' | 'spot' }> => l.type === 'point' || l.type === 'spot');
+  const terms = lights.map((l) => (l.type === 'spot' ? spotAngleTerms(l.innerConeAngle ?? 0, l.outerConeAngle ?? Math.PI / 4) : ([1, 0] as [number, number])));
+  const expected = new Float32Array(W * H * 3);
+  const zero = new Uint8Array(W * H);
+  const sub = 4, half = plane.size / 2;
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      let acc = 0, ok = true, allOutside = true;
+      for (let sj = 0; sj < sub && ok; sj++) {
+        for (let si = 0; si < sub; si++) {
+          const px = (i + (si + 0.5) / sub) / W, py = (j + (sj + 0.5) / sub) / H;
+          const d = transformDirection(m, [(2 * px - 1) * t * (W / H), (1 - 2 * py) * t, -1]);
+          if (d[1] >= 0) { ok = false; break; }
+          const s = -cam.position[1] / d[1];
+          const x = cam.position[0] + s * d[0], z = cam.position[2] + s * d[2];
+          if (Math.abs(x) > half || Math.abs(z) > half) { ok = false; break; }
+          let e = 0;
+          lights.forEach((l, k) => {
+            const to: [number, number, number] = [l.position[0] - x, l.position[1], l.position[2] - z];
+            const r2 = to[0] * to[0] + to[1] * to[1] + to[2] * to[2], r = Math.sqrt(r2);
+            let atten = 1;
+            if (l.type === 'spot') {
+              const dl = Math.hypot(l.direction[0], l.direction[1], l.direction[2]);
+              const cd = -(l.direction[0] * to[0] + l.direction[1] * to[1] + l.direction[2] * to[2]) / (dl * r);
+              const [scale, offset] = terms[k]!;
+              const ramp = cd * scale + offset;
+              if (opts.maskRamp && ramp > -0.15 && ramp < 1.15) ok = false;
+              if (ramp > -2) allOutside = false;
+              atten = spotAttenuation(cd, scale, offset);
+            } else allOutside = false;
+            e += (l.intensity[1] * atten * (to[1] / r)) / r2;
+          });
+          acc += (plane.albedo / Math.PI) * e;
+        }
+      }
+      if (ok && acc === 0 && !allOutside) ok = false;
+      if (ok) expected[(j * W + i) * 3 + 1] = acc / (sub * sub);
+      else expected.fill(NaN, (j * W + i) * 3, (j * W + i) * 3 + 3);
+      if (ok && allOutside && acc === 0) zero[j * W + i] = 1;
+    }
+  }
+  for (let p = 0; p < W * H; p++) if (!Number.isNaN(expected[p * 3 + 1]!)) { expected[p * 3] = expected[p * 3 + 1]!; expected[p * 3 + 2] = expected[p * 3 + 1]!; }
+  return { expected, zero };
+}
+
+/** Verdict string for a render of a punctual-light plane scene (see `punctualAnalyticImage`): mean relative deviation over the lit pixels, and the largest value over the pixels that must be black. */
+export function punctualVerdict(image: Image, scene: SceneDesc, plane: { albedo: number; size: number }, opts: { maskRamp?: boolean; tol?: number } = {}): string {
+  const { expected, zero } = punctualAnalyticImage(scene, plane, opts);
+  const lit = new Float32Array(expected);
+  let leak = 0, zeros = 0;
+  for (let p = 0; p < zero.length; p++) {
+    if (!zero[p]) continue;
+    zeros++;
+    lit.fill(NaN, p * 3, p * 3 + 3);
+    leak = Math.max(leak, Math.abs(image.data[p * image.channels + 1]!));
+  }
+  const r = checkMaskedImage(image, lit, opts.tol ?? 0.005);
+  return `closed form over ${r.n} lit plane pixels: mean ${r.meanTest.toFixed(5)} vs ${r.meanExpected.toFixed(5)}, mean rel dev ${r.meanRelDev.toExponential(2)}, max pixel rel dev ${r.maxRelDev.toExponential(2)}; ${zeros} pixels outside every cone: max ${leak.toExponential(2)} -> ${r.ok && leak === 0 ? 'PASS' : 'FAIL'}`;
 }

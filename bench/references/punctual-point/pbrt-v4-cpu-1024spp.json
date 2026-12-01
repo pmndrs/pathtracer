@@ -1,0 +1,31 @@
+{
+  "scene": "punctual-point",
+  "renderer": "pbrt-v4-cpu",
+  "version": "pbrt-v4 b0bdf461ba5dd6504b70ebf0932acc0fe7aa744f (+bench no-RR patch)",
+  "spp": 1024,
+  "seconds": 14.42,
+  "command": ".cache/native/pbrt-v4/build/pbrt --quiet --outfile bench/references/punctual-point/pbrt-v4-cpu-1024spp.pfm .cache/native/work-fwyxpf/scene.pbrt",
+  "settings": {
+    "maxDepth": 1,
+    "rrStartDepth": null,
+    "film": {
+      "width": 256,
+      "height": 256,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "rr": false,
+    "sampler": "zsobol",
+    "filter": "box 0.5",
+    "sensor": "cie1931 iso100 (passthrough)",
+    "spectral": true
+  },
+  "approximations": [],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T18:16:28.440Z"
+}

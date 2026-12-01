@@ -1,0 +1,33 @@
+{
+  "scene": "punctual-spot",
+  "renderer": "pbrt-v4-cpu",
+  "version": "pbrt-v4 b0bdf461ba5dd6504b70ebf0932acc0fe7aa744f (+bench no-RR patch)",
+  "spp": 1024,
+  "seconds": 11.68,
+  "command": ".cache/native/pbrt-v4/build/pbrt --quiet --outfile bench/references/punctual-spot/pbrt-v4-cpu-1024spp.pfm .cache/native/work-ZHD0Jd/scene.pbrt",
+  "settings": {
+    "maxDepth": 1,
+    "rrStartDepth": null,
+    "film": {
+      "width": 256,
+      "height": 256,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "rr": false,
+    "sampler": "zsobol",
+    "filter": "box 0.5",
+    "sensor": "cie1931 iso100 (passthrough)",
+    "spectral": true
+  },
+  "approximations": [
+    "pbrt: spot light falloff is smoothstep(cos outer, cos inner, cos theta) (cubic); glTF squares a linear ramp in cos theta. Equal inside the inner cone and outside the outer one only (DIVERGES V525)."
+  ],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T18:16:44.996Z"
+}

@@ -102,6 +102,12 @@ export interface GltfCamera { name: string; camera: GltfCameraDesc; aspectRatio?
 /** A directional light: `direction` is the way the light travels, `irradiance` in W/m^2 (lux taken 1:1). */
 export interface GltfDirectionalLight { type: 'directional'; direction: Vec3; irradiance: Vec3 }
 
+/** A `KHR_lights_punctual` point light: world position, `intensity` = colour x candela, taken 1:1 as W/sr. */
+export interface GltfPointLight { type: 'point'; position: Vec3; intensity: Vec3 }
+/** A `KHR_lights_punctual` spot light: `direction` is the node's -Z axis (the way it points); angles in radians (defaults 0 and pi/4). */
+export interface GltfSpotLight { type: 'spot'; position: Vec3; direction: Vec3; intensity: Vec3; innerConeAngle: number; outerConeAngle: number }
+export type GltfPunctualLight = GltfPointLight | GltfSpotLight;
+
 export interface GltfScene {
   /** One per `json.materials` entry, in order. */
   materials: GltfSceneMaterial[];
@@ -113,7 +119,9 @@ export interface GltfScene {
   cameras: GltfCamera[];
   /** `KHR_lights_punctual` directional lights (travel direction, lux taken 1:1 as W/m^2). */
   lights: GltfDirectionalLight[];
-  /** Point and spot lights and anything else not mapped: `"<type> <name>"`. */
+  /** `KHR_lights_punctual` point and spot lights in node order (world space, candela taken 1:1 as W/sr; `range` is ignored: it is only a hint that the light may be cut off). */
+  punctual: GltfPunctualLight[];
+  /** Lights not mapped (an unknown `type`, a spot with impossible cone angles): `"<type> <name>"`. */
   unsupportedLights: string[];
   extensionsUsed: string[];
   /** Whole-file notes: dropped textures per material, uv conflicts, unsupported extensions. */
@@ -269,7 +277,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
     if (!g) groups.set(m, g = { bufs: { pos: new FloatBuf(), nor: new FloatBuf(), uv: new FloatBuf(), tan: new FloatBuf(), col: new FloatBuf() }, triangles: 0, nodes: new Set(), hasUv: false, hasTan: false, hasCol: false });
     return g;
   };
-  const cameras: GltfCamera[] = [], lights: GltfDirectionalLight[] = [], unsupportedLights: string[] = [];
+  const cameras: GltfCamera[] = [], lights: GltfDirectionalLight[] = [], punctual: GltfPunctualLight[] = [], unsupportedLights: string[] = [];
   let fileTriangles = 0, degenerate = 0, primitives = 0;
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   const cache = new Map<string, Float64Array>();
@@ -305,6 +313,17 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
         const d = [-world[8]!, -world[9]!, -world[10]!], len = Math.hypot(d[0]!, d[1]!, d[2]!) || 1;
         const c = l.color ?? [1, 1, 1], lux = l.intensity ?? 1;
         lights.push({ type: 'directional', direction: [d[0]! / len, d[1]! / len, d[2]! / len], irradiance: [c[0]! * lux, c[1]! * lux, c[2]! * lux] });
+      } else if (l?.type === 'point' || l?.type === 'spot') {
+        const c = l.color ?? [1, 1, 1], cd = l.intensity ?? 1;
+        const position: Vec3 = [world[12]!, world[13]!, world[14]!], intensity: Vec3 = [c[0]! * cd, c[1]! * cd, c[2]! * cd];
+        if (l.type === 'point') punctual.push({ type: 'point', position, intensity });
+        else {
+          const d = [-world[8]!, -world[9]!, -world[10]!], len = Math.hypot(d[0]!, d[1]!, d[2]!) || 1;
+          const inner = l.spot?.innerConeAngle ?? 0, outer = l.spot?.outerConeAngle ?? Math.PI / 4;
+          if (!(outer > 0 && outer <= Math.PI / 2 && inner >= 0 && inner < outer)) unsupportedLights.push(`spot ${l.name ?? nodeName} (cone angles ${inner}, ${outer}: need 0 <= inner < outer <= pi/2)`);
+          else punctual.push({ type: 'spot', position, direction: [d[0]! / len, d[1]! / len, d[2]! / len], intensity, innerConeAngle: inner, outerConeAngle: outer });
+        }
+        if (l.range !== undefined) notes.push(`${l.type} light '${l.name ?? nodeName}': range ${l.range} ignored (physical inverse-square falloff, no cutoff)`);
       } else unsupportedLights.push(`${l?.type ?? 'unknown'} ${l?.name ?? nodeName}`);
     }
     if (node.mesh !== undefined) {
@@ -400,7 +419,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
   const unsupportedExt = (json.extensionsUsed ?? []).filter((e) => !/^KHR_(materials_(ior|specular|transmission|volume|clearcoat|sheen|iridescence|anisotropy|emissive_strength|dispersion|diffuse_transmission|unlit)|lights_punctual|texture_transform)$/.test(e));
   if (unsupportedExt.length) notes.push(`extensions not read: ${unsupportedExt.join(', ')}`);
   return {
-    materials, ...(usedDefault ? { defaultMaterial } : {}), groups: out, textures, cameras, lights, unsupportedLights, extensionsUsed: json.extensionsUsed ?? [], notes,
+    materials, ...(usedDefault ? { defaultMaterial } : {}), groups: out, textures, cameras, lights, punctual, unsupportedLights, extensionsUsed: json.extensionsUsed ?? [], notes,
     stats: { fileTriangles, degenerateDropped: degenerate, triangles: out.reduce((s, g) => s + g.triangles, 0), primitives, bounds: { min, max } },
   };
 }

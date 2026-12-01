@@ -44,6 +44,8 @@ import {
   buildTriangleLights,
   makeEnvironment,
   makeSun,
+  makePunctualLight,
+  type PunctualLightInput,
   packLight,
   unpackLight,
   worldTriangle,
@@ -93,6 +95,11 @@ export interface SceneCopyInput {
   materials: readonly RtMaterialInput[];
   sun?: SunInput | null;
   environment?: EnvironmentInput | null;
+  /**
+   * Point and spot lights (`KHR_lights_punctual`, world space; delta lights: next-event estimation only, never hit by a ray). They are appended after
+   * the environment, set `SCENE_FLAG.punctual` and need a kernel compiled with `integrator.punctual` (`ptSceneOptions` does it).
+   */
+  punctualLights?: readonly PunctualLightInput[];
   options?: SceneCopyOptions;
   /**
    * Material textures (P1.4c). Materials reference them by index (`baseColorTexture`, `roughnessMetalTexture`, `normalTexture`,
@@ -126,6 +133,8 @@ export interface SceneCopy {
   triangleLightCount: number;
   sunLight: number;
   environmentLight: number;
+  /** The light table has point or spot lights (they follow the environment). */
+  punctual: boolean;
   alias: AliasTable;
   totalPower: number;
   bounds: SceneBounds;
@@ -280,6 +289,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     environmentLight = lights.length;
     lights.push(makeEnvironment(input.environment, bounds.radius, options.envPowerScale ?? 1, envMapTable && envMapMeanRadiance ? { base: 0, width: envMapTable.width, height: envMapTable.height, pdfNorm: envMapTable.pdfNorm, mean: envMapMeanRadiance } : undefined));
   }
+  for (const p of input.punctualLights ?? []) lights.push(makePunctualLight(p));
+  const punctual = (input.punctualLights?.length ?? 0) > 0;
   const alias = buildAliasTable(lightSelectionWeights(lights, options.lightSelection ?? DEFAULT_LIGHT_SELECTION));
   // The real total power, whatever the selection weights are (the alias table's own total is 1 for a non-power selection).
   const totalPower = lights.reduce((sum, l) => sum + l.power, 0);
@@ -349,7 +360,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   h(SCENE_HEADER.triangleLightCount, triangleLightCount);
   h(SCENE_HEADER.sunLight, sunLight);
   h(SCENE_HEADER.envLight, environmentLight);
-  h(SCENE_HEADER.flags, surface.layout.positions ? SCENE_FLAG.positions : 0);
+  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (punctual ? SCENE_FLAG.punctual : 0));
   h(SCENE_HEADER.totalPower, f32Bits(totalPower));
   h(SCENE_HEADER.sceneRadius, f32Bits(bounds.radius));
   if (textures) {
@@ -381,6 +392,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     triangleLightCount,
     sunLight,
     environmentLight,
+    punctual,
     alias,
     totalPower,
     bounds,

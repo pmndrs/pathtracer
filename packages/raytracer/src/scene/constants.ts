@@ -98,6 +98,8 @@ export const SCENE_HEADER = {
 export const SCENE_FLAG = {
   /** Vertex positions are in the vertex attributes (barycentric `rtSurface` positions). */
   positions: 1,
+  /** The light table holds point or spot lights (the kernel must be compiled with `punctual`; they come after the environment). */
+  punctual: 2,
 } as const;
 
 /** Extra words the scene copy writes into the 8-vec4u surface instance record (vec4u units, see trace/constants.ts SURFACE_TABLE). */
@@ -120,7 +122,7 @@ export const LIGHT_MAP_MODE = {
   map: 2,
 } as const;
 
-export const LIGHT_KIND = { triangle: 0, sun: 1, environment: 2 } as const;
+export const LIGHT_KIND = { triangle: 0, sun: 1, environment: 2, point: 3, spot: 4 } as const;
 export const LIGHT_FLAG = { twoSided: 1 } as const;
 
 export const LIGHT_RECORD_VEC4S = 6;
@@ -142,6 +144,9 @@ export const LIGHT_RECORD_BYTES = 96;
  *     5 y    flags (LIGHT_FLAG)
  *     5 z    alias table: acceptance probability (f32)
  *     5 w    alias table: alias light index
+ *
+ * Punctual lights (kinds `point` and `spot`, KHR_lights_punctual) reuse the triangle slots: 0 xyz = world position; 1 xyz = spot axis (unit, the way the
+ * light points; 0 for a point light); 2 xyz = spot (angle scale, angle offset, cos outer); 4 xyz = intensity in W/sr (candela taken 1:1).
  */
 export const LIGHT_WORD = {
   position: 0,

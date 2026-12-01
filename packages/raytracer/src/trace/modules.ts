@@ -75,7 +75,7 @@ export interface RtModuleOptions extends SceneFormat {
    * Include the scene copy (D4): `rtSurface` (unless `surface: false`), `rtMaterial` and the light functions, over the scene
    * copy's two bindings at `slot` (`rtSceneEntries`). `layout` is `SceneCopy.layout`. Default: no scene, no `rtSurface`.
    */
-  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
+  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean; /** Compile point and spot lights (`SceneCopy.punctual`); default false. */ punctual?: boolean; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
   /**
    * Add L2 `rtShade` (P1.3, `shade/`): one-bounce shading with a hook for the indirect term. Needs `scene` with surface, materials and lights;
    * it adds the light point sampling (`rtSampleLightLi`, as `scene.sampling`), so do not append `rtLightSampleWgsl()` yourself. `true` = defaults.
@@ -316,7 +316,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
     if (shade && (options.scene.surface === false || options.scene.materials === false || options.scene.lights === false)) {
       throw new Error('rtModuleWgsl: shade needs scene surface, materials and lights');
     }
-    source += rtSceneWgsl({ group: slot.group, firstBinding: slot.firstBinding, materials: options.scene.materials, lights: options.scene.lights, sampling: options.scene.sampling || shade, textures: options.scene.textures, packing: options.scene.packing });
+    source += rtSceneWgsl({ group: slot.group, firstBinding: slot.firstBinding, materials: options.scene.materials, lights: options.scene.lights, sampling: options.scene.sampling || shade, ...(options.scene.punctual ? { punctual: true } : {}), textures: options.scene.textures, packing: options.scene.packing });
   } else if (options.shade) {
     throw new Error('rtModuleWgsl: shade needs the scene copy (scene option)');
   }

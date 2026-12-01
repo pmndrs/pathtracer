@@ -37,15 +37,16 @@ function triangleGltf(): { json: GltfJson; bin: Uint8Array } {
     }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2, material: 0 }] }],
     cameras: [{ type: 'perspective', perspective: { yfov: Math.PI / 4, znear: 0.1 } }],
-    extensions: { KHR_lights_punctual: { lights: [{ type: 'directional', intensity: 3 }, { type: 'point', name: 'bulb' }] } },
+    extensions: { KHR_lights_punctual: { lights: [{ type: 'directional', intensity: 3 }, { type: 'point', name: 'bulb', intensity: 5 }, { type: 'spot', name: 'beam', color: [1, 0.5, 0.25], intensity: 10, range: 5, spot: { innerConeAngle: 0.2, outerConeAngle: 0.5 } }] } },
     nodes: [
       { mesh: 0 },
       { camera: 0, translation: [0, 0, 2] },
       // Rotated -90 degrees about x: the light's -z points down.
       { rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 0 } } },
-      { extensions: { KHR_lights_punctual: { light: 1 } } },
+      { translation: [0, 3, 0], extensions: { KHR_lights_punctual: { light: 1 } } },
+      { translation: [1, 2, 3], rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 2 } } },
     ],
-    scenes: [{ nodes: [0, 1, 2, 3] }],
+    scenes: [{ nodes: [0, 1, 2, 3, 4] }],
   } as GltfJson;
   return { json, bin };
 }
@@ -101,11 +102,19 @@ describe('loadGltf', () => {
     expect(input.cameras[0]!.camera.yFovDeg).toBeCloseTo(45, 12);
     expect(input.sun!.direction[1]).toBeCloseTo(-1, 6);
     expect(input.sun!.irradiance).toEqual([3, 3, 3]);
-    expect(input.notes.some((n) => n.includes('point bulb'))).toBe(true);
+    expect(input.punctualLights).toHaveLength(2);
+    expect(input.punctualLights![0]).toEqual({ type: 'point', position: [0, 3, 0], intensity: [5, 5, 5] });
+    const spot = input.punctualLights![1]!;
+    expect(spot).toMatchObject({ type: 'spot', position: [1, 2, 3], intensity: [10, 5, 2.5], innerConeAngle: 0.2, outerConeAngle: 0.5 });
+    if (spot.type === 'spot') expect(spot.direction[1]).toBeCloseTo(-1, 6);
+    expect(input.notes.some((n) => n.includes("range 5 ignored"))).toBe(true);
+    expect(input.notes.some((n) => n.includes('lights not mapped'))).toBe(false);
     expect(input.bounds).toEqual({ min: [0, 0, 0], max: [1, 1, 0] });
     // The result is a valid scene-copy input.
     const copy = buildSceneCopy(input);
     expect(copy.textureLayout).not.toBeNull();
+    expect(copy.punctual).toBe(true);
+    expect(copy.lights.map((l) => l.kind)).toEqual(['sun', 'point', 'spot']);
   });
 
   it('reads a .gltf with an embedded buffer (data: URI) and keeps going without textures', async () => {

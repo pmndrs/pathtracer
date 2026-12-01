@@ -77,7 +77,9 @@ export interface GltfScene {
   cameras: GltfCamera[];
   /** `KHR_lights_punctual` directional lights (travel direction, lux taken 1:1 as W/m^2). */
   lights: LightDesc[];
-  /** Point and spot lights and anything else not mapped: `"<type> <name>"`. */
+  /** `KHR_lights_punctual` point and spot lights (world space, candela taken 1:1 as W/sr, `range` ignored). */
+  punctual: LightDesc[];
+  /** Lights not mapped (unknown type, impossible spot cone): `"<type> <name>"`. */
   unsupportedLights: string[];
   extensionsUsed: string[];
   /** Whole-file notes: dropped textures per material, uv conflicts, unsupported extensions. */

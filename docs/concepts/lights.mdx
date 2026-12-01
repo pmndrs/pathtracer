@@ -1,16 +1,17 @@
 ---
 title: Lights
-description: Emissive triangles, the sun and the environment, and how the path tracer samples them.
+description: Emissive triangles, the sun, point and spot lights and the environment, and how the path tracer samples them.
 nav: 13
 ---
 
-A scene has three kinds of light:
+A scene has these kinds of light:
 
 - **Emissive triangles**: every triangle whose material emits. These are area lights.
 - **One sun**: a directional light, optionally with an angular size.
 - **One environment**: light from every direction that misses the scene, constant or from an HDR map.
+- **Point and spot lights** (`KHR_lights_punctual`): delta lights at a position. See [Point and spot lights](#point-and-spot-lights).
 
-All three go into the scene copy's light table. There are no point or spot lights: model a small emissive shape instead. `loadGltf` turns the first `KHR_lights_punctual` directional light into the sun and lists point and spot lights in its `notes`.
+All of them go into the scene copy's light table. `loadGltf` turns the first `KHR_lights_punctual` directional light into the sun and every point and spot light into `punctualLights`.
 
 ## Emissive triangles
 
@@ -26,6 +27,24 @@ The light table stores each emitter in world space with its area and power. A la
 
 > [!NOTE]
 > A material with an `emissionTexture` is not in the light table, because next-event estimation needs a constant radiance per triangle. Rays that hit it by BSDF sampling still see it, so it is correct but noisier as a light source.
+
+## Point and spot lights
+
+```ts
+import type { PunctualLightInput } from '@pmndrs/raytracer';
+
+const lights: PunctualLightInput[] = [
+  { type: 'point', position: [0, 2, 0], intensity: [10, 10, 10] },
+  { type: 'spot', position: [1, 3, 0], direction: [0, -1, 0], intensity: [40, 40, 40], innerConeAngle: 0.2, outerConeAngle: 0.5 },
+];
+const input = { ...sceneInput, punctualLights: lights };
+```
+
+`intensity` is W/sr (the glTF value in candela is taken 1:1), so the radiance a surface point sees is `intensity / r²` times, for a spot, glTF's cone falloff `saturate(cos θ · scale + offset)²` with `scale = 1 / max(0.001, cos inner − cos outer)` and `offset = −cos outer · scale`. The angles are in radians and default to 0 and π/4. glTF's `range` is a hint that the light may be cut off, and is ignored.
+
+They are delta lights: only next-event estimation reaches them (no MIS, no chance of a ray hitting one), and they are invisible to the camera. The light table puts them after the environment, a light's power is `4π · Y(intensity)` for a point and `Y(intensity)` times the integral of the falloff over the sphere for a spot, and the default light selection treats them like area lights.
+
+A kernel has to be compiled for them: `ptSceneOptions(scene)` sets `integrator.punctual` when the scene copy has any, and `setScene` throws if the kernel and the scene copy disagree. Without them nothing changes in the kernel text. They are not available with ReSTIR (the passes refuse them with a message).
 
 ## The sun
 
