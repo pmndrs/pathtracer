@@ -27,7 +27,7 @@
   "devDependencies": {
     "@meimu/mutracer": "0.3.1",
     "@pmndrs/upscaler": "^0.6.0",
-    "@pmndrs/vdb": "link:../../WebVDB/packages/vdb",
+    "@pmndrs/vdb": "^0.2.0",
     "@types/three": "0.187.0",
     "denoiser": "link:../../Denoiser/packages/denoiser",
     "three": "0.187.0",
