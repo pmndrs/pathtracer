@@ -20,6 +20,7 @@ function ptBsdfWgslBase(options: PtBsdfOptions): string {
   const radiance = (options.transport ?? 'radiance') === 'radiance';
   const thin = options.thin ?? false;
   const aniso = options.aniso ?? false;
+  const dt = options.diffTrans ?? false;
   return /* wgsl */ `
 const PT_PI: f32 = 3.14159265358979323846;
 const PT_BSDF_DIFFUSE: u32 = 0u;
@@ -27,6 +28,7 @@ const PT_BSDF_CONDUCTOR: u32 = 1u;
 const PT_BSDF_DIELECTRIC: u32 = 2u;
 const PT_BSDF_BLACK: u32 = 3u;
 ${thin ? `const PT_BSDF_THIN: u32 = 4u;
+` : ''}${dt ? `const PT_BSDF_DIFFTRANS: u32 = 6u;
 ` : ''}const PT_FLAG_DELTA: u32 = 1u;
 const PT_FLAG_REFLECTION: u32 = 2u;
 const PT_FLAG_TRANSMISSION: u32 = 4u;
@@ -153,7 +155,13 @@ fn ptFrComplex(cosI: f32, eta: vec3f, k: vec3f) -> vec3f {
 fn ptIsSmooth(alpha: vec2f) -> bool { return max(alpha.x, alpha.y) < PT_SMOOTH_ALPHA; }
 fn ptRoughAlpha(alpha: vec2f) -> vec2f { return max(alpha, vec2f(PT_MIN_ALPHA)); }
 fn ptSameHemisphere(a: vec3f, b: vec3f) -> bool { return a.z * b.z > 0.0; }
-
+${dt ? `// pbrt DiffuseTransmissionBxDF: the reflection lobe is chosen with probability max(R) / (max(R) + max(T)); eta holds the transmittance.
+fn ptDiffTransShareR(p: PtBsdfParams) -> f32 {
+  let pr = max(p.reflectance.x, max(p.reflectance.y, p.reflectance.z));
+  let pt = max(p.eta.x, max(p.eta.y, p.eta.z));
+  return select(0.0, pr / (pr + pt), pr + pt > 0.0);
+}
+` : ''}
 fn ptGgxD(alpha: vec2f, wm: vec3f) -> f32 {
   let z2 = wm.z * wm.z;
   let cos4 = z2 * z2;
@@ -276,7 +284,12 @@ fn ptBsdfEval(p: PtBsdfParams, wo: vec3f, wi: vec3f) -> PtBsdfEval {
     let dwmDwi = abs(dwi) / (denomBase * denomBase);
     return PtBsdfEval(vec3f(ft), ptGgxVisiblePdf(a, wo, h.wm) * dwmDwi * (T / (R + T)));
   }
-  return none;
+${dt ? `  if (p.kind == PT_BSDF_DIFFTRANS) {
+    let shareR = ptDiffTransShareR(p);
+    if (ptSameHemisphere(wo, wi)) { return PtBsdfEval(p.reflectance / PT_PI, abs(wi.z) / PT_PI * shareR); }
+    return PtBsdfEval(p.eta / PT_PI, abs(wi.z) / PT_PI * (1.0 - shareR));
+  }
+` : ''}  return none;
 }
 
 fn ptBsdfPdf(p: PtBsdfParams, wo: vec3f, wi: vec3f) -> f32 { return ptBsdfEval(p, wo, wi).pdf; }
@@ -378,6 +391,32 @@ ${thin ? `  if (p.kind == PT_BSDF_THIN) {
     } else {
       s = PtBsdfSample(-wo, p.reflectance * (T / c), T, PT_FLAG_TRANSMISSION | PT_FLAG_DELTA, 1.0);
     }
+  }
+` : ''}${dt ? `  if (p.kind == PT_BSDF_DIFFTRANS) {
+    let shareR = ptDiffTransShareR(p);
+    let reflected = u.x < shareR;
+    let ox = 2.0 * u.y - 1.0;
+    let oy = 2.0 * u.z - 1.0;
+    var dx = 0.0;
+    var dy = 0.0;
+    if (ox != 0.0 || oy != 0.0) {
+      var r: f32;
+      var th: f32;
+      if (abs(ox) > abs(oy)) {
+        r = ox;
+        th = (PT_PI / 4.0) * (oy / ox);
+      } else {
+        r = oy;
+        th = PT_PI / 2.0 - (PT_PI / 4.0) * (ox / oy);
+      }
+      dx = r * cos(th);
+      dy = r * sin(th);
+    }
+    var z = sqrt(max(0.0, 1.0 - dx * dx - dy * dy));
+    let up = (wo.z >= 0.0) == reflected;
+    if (!up) { z = -z; }
+    let prob = select(1.0 - shareR, shareR, reflected);
+    s = PtBsdfSample(vec3f(dx, dy, z), select(p.eta, p.reflectance, reflected) / PT_PI, abs(z) / PT_PI * prob, select(PT_FLAG_TRANSMISSION, PT_FLAG_REFLECTION, reflected), 1.0);
   }
 ` : ''}  if (s.pdf == 0.0 || s.wi.z == 0.0 || (s.f.x == 0.0 && s.f.y == 0.0 && s.f.z == 0.0)) { return fail; }
   return s;
