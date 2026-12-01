@@ -30,7 +30,7 @@ export interface TessellateOptions {
    */
   flat?: boolean;
   /** Add uvs (quad and sphere only; see `MeshDesc.uv`). */
-  uv?: { scale?: readonly [number, number] };
+  uv?: { scale?: readonly [number, number]; matrix?: readonly [number, number, number, number, number, number] };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -333,8 +333,22 @@ function sub3(a: Vec3, b: Vec3): [number, number, number] {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-/** Tessellate any schema geometry (except `file`: Node-side loading is in file-geometry.ts) in local space. */
+/** Tessellate any schema geometry (except `file`: Node-side loading is in file-geometry.ts) in local space. `uv.matrix` is applied to the uvs after `scale`. */
 export function tessellate(geometry: GeometryDesc, opts: TessellateOptions = {}): TriangleMesh {
+  const mesh = tessellateBase(geometry, opts);
+  const m = opts.uv?.matrix;
+  if (m && mesh.uvs) {
+    const uvs = mesh.uvs;
+    for (let i = 0; i < uvs.length; i += 2) {
+      const u = uvs[i] as number, v = uvs[i + 1] as number;
+      uvs[i] = m[0] * u + m[1] * v + m[2];
+      uvs[i + 1] = m[3] * u + m[4] * v + m[5];
+    }
+  }
+  return mesh;
+}
+
+function tessellateBase(geometry: GeometryDesc, opts: TessellateOptions): TriangleMesh {
   if (opts.uv && geometry.type !== 'quad' && geometry.type !== 'sphere') throw new Error(`tessellate: uvs are only generated for quad and sphere, not '${geometry.type}'`);
   switch (geometry.type) {
     case 'quad':

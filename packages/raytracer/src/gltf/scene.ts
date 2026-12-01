@@ -20,6 +20,8 @@ import type { GltfMaterialJson, GltfOpenPbrResult, GltfTextureInfo } from './mat
 import type { OpenPbrParams } from './openpbr.ts';
 import { gltfLocalMatrix as localMatrix, gltfReadAccessor as readAccessor, gltfRootNodes as rootNodes } from './read.ts';
 import type { GltfJson } from './read.ts';
+import { isIdentityUvTransform, uvTransformMatrix } from '../scene/texture.ts';
+import type { TextureUvTransform } from '../scene/texture.ts';
 
 type Vec3 = [number, number, number];
 
@@ -36,6 +38,13 @@ export interface GltfSceneOptions {
   colors?: boolean;
   /** Size of `json.images[image]` (the caller decodes or reads headers). A throw costs that texture, not the geometry: a note says so. */
   imageSize?: (image: number) => { width: number; height: number };
+  /**
+   * Where `KHR_texture_transform` is applied (P1.4c1). `bake` (default): to the mesh uvs at load time, one transform per material (its first texture
+   * slot's); slots that disagree use the first and a note says so. `slot`: the mesh keeps the file's uvs and every texture entry carries its own
+   * 2x3 matrix (`GltfTextureEntry.uvTransform`, `TextureInput.uvTransform`), so slots with different transforms are all exact; one texture used
+   * with two transforms is two entries (keys `t3~1`). Slots that read different `texCoord` sets still share the first slot's set (note).
+   */
+  uvTransform?: 'bake' | 'slot';
 }
 
 /** The four texture slots the scene copy's materials have, in the order a material's uv set is chosen. */
@@ -57,6 +66,8 @@ export interface GltfTextureEntry {
   height: number;
   wrap: 'repeat' | 'clamp' | 'mirror';
   filter: 'linear' | 'nearest';
+  /** `uvTransform: 'slot'` only, and only for a non-identity transform: read the texture at this 2x3 matrix applied to the mesh uv. */
+  uvTransform?: TextureUvTransform;
 }
 
 export interface GltfSceneMaterial {
@@ -175,12 +186,12 @@ function normalMatrix(m: readonly number[]): number[] {
 // materials and textures
 // ---------------------------------------------------------------------------------------------------------------
 
-function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize'], notes: string[]): { materials: GltfSceneMaterial[]; defaultMaterial: GltfSceneMaterial; textures: GltfTextureEntry[] } {
+function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize'], notes: string[], uvMode: 'bake' | 'slot'): { materials: GltfSceneMaterial[]; defaultMaterial: GltfSceneMaterial; textures: GltfTextureEntry[] } {
   const textures: GltfTextureEntry[] = [];
   const textureKey = new Map<string, GltfTextureEntry>();
   const imageSizeCache = new Map<number, { width: number; height: number }>();
-  const entry = (texture: number, colorSpace: 'srgb' | 'linear', owner: string): GltfTextureEntry | undefined => {
-    const k = `${texture}:${colorSpace}`;
+  const entry = (texture: number, colorSpace: 'srgb' | 'linear', owner: string, uvMatrix?: TextureUvTransform): GltfTextureEntry | undefined => {
+    const k = `${texture}:${colorSpace}${uvMatrix ? `:${uvMatrix.join(',')}` : ''}`;
     const have = textureKey.get(k);
     if (have) return have;
     const tex = json.textures?.[texture];
@@ -199,9 +210,11 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
     const sampler = tex.sampler !== undefined ? json.samplers?.[tex.sampler] : undefined;
     const wrapS = WRAP[sampler?.wrapS ?? 10497] ?? 'repeat', wrapT = WRAP[sampler?.wrapT ?? 10497] ?? 'repeat';
     if (wrapS !== wrapT) notes.push(`${owner}: texture ${texture} wraps ${wrapS}/${wrapT} (S/T); the scene description has one wrap, S is used`);
+    // A second transform of the same image is its own entry: the key says which (`t3~1`), in order of first use.
+    const variant = uvMatrix ? [...textureKey.keys()].filter((q) => q.startsWith(`${texture}:${colorSpace}:`)).length : 0;
     const e: GltfTextureEntry = {
-      key: `t${texture}${colorSpace === 'linear' ? '_lin' : ''}`, texture, image: tex.source, colorSpace, width: size.width, height: size.height,
-      wrap: wrapS, filter: sampler?.magFilter === 9728 ? 'nearest' : 'linear',
+      key: `t${texture}${colorSpace === 'linear' ? '_lin' : ''}${variant > 0 ? `~${variant}` : ''}`, texture, image: tex.source, colorSpace, width: size.width, height: size.height,
+      wrap: wrapS, filter: sampler?.magFilter === 9728 ? 'nearest' : 'linear', ...(uvMatrix ? { uvTransform: uvMatrix } : {}),
     };
     textureKey.set(k, e);
     textures.push(e);
@@ -222,9 +235,10 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
       if (!info) continue;
       // Unlit: the base colour texture is the displayed colour, i.e. the emission (gltf-openpbr.ts maps the factor the same way).
       const target: TextureSlot = unlit && slot === 'baseColorTexture' ? 'emissiveTexture' : slot;
-      const e = entry(info.index, SRGB_SLOTS.has(target) ? 'srgb' : 'linear', owner);
-      if (!e) continue;
       const uv = textureUv(info);
+      const matrix = uvMode === 'slot' && !sameUv(uv.transform, IDENTITY_UV) ? uvTransformMatrix(uv.transform.offset as [number, number], uv.transform.rotation, uv.transform.scale as [number, number]) : undefined;
+      const e = entry(info.index, SRGB_SLOTS.has(target) ? 'srgb' : 'linear', owner, matrix && !isIdentityUvTransform(matrix) ? matrix : undefined);
+      if (!e) continue;
       slots[target] = { key: e.key, texCoord: uv.texCoord };
       used.push({ slot: target, ...uv });
     }
@@ -233,9 +247,9 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
     if (used.length > 0) {
       const first = used[0]!;
       out.texCoord = first.texCoord;
-      out.uvTransform = first.transform;
-      const conflict = used.find((u) => u.texCoord !== first.texCoord || !sameUv(u.transform, first.transform));
-      if (conflict) mNotes.push(`textures read different uv sets or transforms (${first.slot} vs ${conflict.slot}): the scene copy has one uv set per mesh, ${first.slot}'s is used`);
+      if (uvMode === 'bake') out.uvTransform = first.transform;
+      const conflict = used.find((u) => u.texCoord !== first.texCoord || (uvMode === 'bake' && !sameUv(u.transform, first.transform)));
+      if (conflict) mNotes.push(`textures read different uv sets${uvMode === 'bake' ? ' or transforms' : ''} (${first.slot} vs ${conflict.slot}): the scene copy has one uv set per mesh, ${first.slot}'s is used`);
     }
     // Texture slots that have no scene-copy slot: report, never silently drop.
     const mapped = new Set(['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture']);
@@ -261,7 +275,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
   const normalsMode = opts.normals ?? 'geometric', wantUv = opts.uvs ?? true;
   const meshes = json.meshes ?? [], nodes = json.nodes ?? [];
   const notes: string[] = [];
-  const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes);
+  const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes, opts.uvTransform ?? 'bake');
   const lightDefs = json.extensions?.KHR_lights_punctual?.lights ?? [];
   const groups = new Map<number, Group>();
   const group = (m: number): Group => {

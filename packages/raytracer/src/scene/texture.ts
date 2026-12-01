@@ -16,6 +16,9 @@
  *    never share an array. glTF default is `repeat`.
  *  - mips: 2x2 box in linear light (colour) or on the raw values (data), written level by level; the sampler is trilinear.
  *  - slot record (1 vec4u in the scene table): (bucket, layer, width | height << 16, mip levels).
+ *  - uv transform (P1.4c1, `KHR_texture_transform` per slot): a scene where any texture carries a `uvTransform` stores 3 vec4u per slot instead
+ *    of 1 (the layout says so: `TextureLayout.transforms`); the two extra hold the 2x3 matrix (6 f32 bit patterns, so a second vec4u alone
+ *    cannot) and what the footprint and the normal map need. A scene without transforms is byte-identical to before.
  *
  * If a scene needs more arrays than `maxBuckets` (default 8; layers cap at `maxLayers`, default 256), the buckets with the
  * cheapest merge are merged (their textures resampled up to the larger size) until it fits; a scene that still does not fit throws.
@@ -35,6 +38,51 @@ export type TextureWrap = 'repeat' | 'clamp' | 'mirror';
 export type TextureBinding = 'arrays' | 'table';
 export type TextureColorSpace = 'srgb' | 'linear';
 
+/**
+ * A 2x3 uv matrix, row-major: `u' = m[0] u + m[1] v + m[2]`, `v' = m[3] u + m[4] v + m[5]`. `KHR_texture_transform` is `uv' = T R S uv`
+ * (`uvTransformMatrix`). The texture is read at `u', v'`; the mesh uvs are the glTF ones (v down), exactly as without a transform.
+ */
+export type TextureUvTransform = readonly [number, number, number, number, number, number];
+
+/** `KHR_texture_transform` (offset, rotation in radians, scale; the spec's `T R S` order) as a 2x3 matrix. */
+export function uvTransformMatrix(offset: readonly [number, number] = [0, 0], rotation = 0, scale: readonly [number, number] = [1, 1]): TextureUvTransform {
+  const c = Math.cos(rotation);
+  const s = Math.sin(rotation);
+  return [c * scale[0], s * scale[1], offset[0], -s * scale[0], c * scale[1], offset[1]];
+}
+
+export const UV_IDENTITY: TextureUvTransform = [1, 0, 0, 0, 1, 0];
+export const isIdentityUvTransform = (m: TextureUvTransform): boolean => m.every((v, i) => v === UV_IDENTITY[i]);
+
+/** Applies a 2x3 uv matrix (the CPU twin of the shader's per-slot transform, in f64). */
+export function applyUvTransform(m: TextureUvTransform, u: number, v: number): [number, number] {
+  return [m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]];
+}
+
+/**
+ * The 2x2 matrix that turns a tangent-space normal's (x, y) into the frame of the UNtransformed uvs, so a normal map read through `uvTransform`
+ * perturbs the same way a mesh whose uvs were baked would (CPU twin of the shader's `rtTexNormalXf`). The mesh frame is (T = dp/du, B = -dp/dv);
+ * the transformed frame is T' ~ dp/du' = (d T + c B) / det and B' ~ -dp/dv' = (b T + a B) / det with (a b; c d) the matrix, assuming the mesh's uv
+ * map is conformal (|dp/du| = |dp/dv|; exact for rotation, uniform scale and flips, an approximation for non-uniform scale on a stretched map).
+ * Returns (p00, p01, p10, p11): `[x', y'] = P [x, y]`. Identity for a degenerate matrix.
+ */
+export function normalMapFrameMatrix(m: TextureUvTransform): [number, number, number, number] {
+  const det = m[0] * m[4] - m[1] * m[3];
+  const s = det < 0 ? -1 : 1;
+  const lt = Math.hypot(m[4], m[3]);
+  const lb = Math.hypot(m[1], m[0]);
+  if (!(Math.abs(det) > 1e-30) || !(lt > 0) || !(lb > 0)) return [1, 0, 0, 1];
+  // T' = s (d, c)/lt in (T, B); B' = s (b, a)/lb. [x'; y'] = [[T'_T, B'_T], [T'_B, B'_B]] [x; y].
+  return [(s * m[4]) / lt, (s * m[1]) / lb, (s * m[3]) / lt, (s * m[0]) / lb];
+}
+
+/** Largest singular value of the 2x2 part: how much the transform magnifies a uv footprint (the ray-cone footprint is scaled by it). */
+export function uvTransformMagnification(m: TextureUvTransform): number {
+  const sum = m[0] * m[0] + m[1] * m[1] + m[3] * m[3] + m[4] * m[4];
+  const det = m[0] * m[4] - m[1] * m[3];
+  return Math.sqrt(0.5 * (sum + Math.sqrt(Math.max(0, sum * sum - 4 * det * det))));
+}
+
 export interface TextureInput {
   width: number;
   height: number;
@@ -45,6 +93,12 @@ export interface TextureInput {
   /** Both axes. Default `repeat`. */
   wrap?: TextureWrap;
   label?: string;
+  /**
+   * `KHR_texture_transform` of this use of the image (P1.4c1): the shader reads the texture at `uvTransform(uv)`. Omit (or the identity) for
+   * none. The same image used with two transforms is two inputs (two layers; the per-slot record cannot share a layer). A texture that a
+   * material uses as its normal map also gets the tangent frame turned (`normalMapFrameMatrix`).
+   */
+  uvTransform?: TextureUvTransform;
 }
 
 export interface TextureOptions {
@@ -91,6 +145,10 @@ export interface TextureSlot {
   sourceWidth: number;
   sourceHeight: number;
   label?: string;
+  /** Present only for a non-identity `TextureInput.uvTransform`. */
+  uvTransform?: TextureUvTransform;
+  /** Set by `buildSceneCopy` for a texture a material reads as its normal map (only matters with a `uvTransform`). */
+  normalMap?: boolean;
 }
 
 export interface SceneTextures {
@@ -102,6 +160,8 @@ export interface SceneTextures {
   gpuMips?: boolean;
   /** Present (and `table`) only for `TextureOptions.binding: 'table'`; absent means `arrays`. */
   binding?: 'table';
+  /** True when any slot has a `uvTransform` (P1.4c1): slot records are `TEXTURE_RECORD_VEC4S_XF` vec4u. Absent otherwise. */
+  transforms?: true;
 }
 
 /** What the WGSL generator and the bind group layout need to know: no texel data. */
@@ -109,14 +169,21 @@ export interface TextureLayout {
   buckets: ReadonlyArray<Pick<TextureBucket, 'width' | 'height' | 'colorSpace' | 'wrap' | 'layers' | 'mipLevels'>>;
   /** `table`: the arrays live in a resource table (P1.4c2). Absent = `arrays` (the key is left out so `arrays` layouts keep their shape). */
   binding?: 'table';
+  /** Slot records carry a uv transform (P1.4c1; absent = the one-vec4 record, so existing layouts keep their shape and their kernels their text). */
+  transforms?: true;
 }
 
 export const TEXTURE_RECORD_VEC4S = 1;
 export const TEXTURE_RECORD_WORDS = 4;
+/** Slot record size when the scene has uv transforms: the base record, then (m0 m1 m2 m3) and (m4 m5 magnification flags). */
+export const TEXTURE_RECORD_VEC4S_XF = 3;
+export const TEXTURE_XF_FLAG_NORMAL = 1;
+
+export const textureRecordVec4s = (transforms: boolean | undefined): number => (transforms ? TEXTURE_RECORD_VEC4S_XF : TEXTURE_RECORD_VEC4S);
 export const DEFAULT_MAX_TEXTURE_BUCKETS = 8;
 
 export function textureLayoutOf(textures: SceneTextures): TextureLayout {
-  return { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(textures.binding === 'table' ? { binding: 'table' as const } : {}) };
+  return { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(textures.binding === 'table' ? { binding: 'table' as const } : {}), ...(textures.transforms ? { transforms: true as const } : {}) };
 }
 
 /** Resource-table size of a `table` layout: one view per bucket (index = bucket) then one sampler per bucket (index = buckets + bucket). */
@@ -363,22 +430,29 @@ export function buildSceneTextures(inputs: readonly TextureInput[], options: Tex
             h = Math.max(1, h >> 1);
           }
         }
-        slots[inputIndex] = { bucket: buckets.length, layer, width: g.width, height: g.height, mipLevels: levels, sourceWidth: input.width, sourceHeight: input.height, ...(input.label ? { label: input.label } : {}) };
+        const uvTransform = input.uvTransform && !isIdentityUvTransform(input.uvTransform) ? input.uvTransform : undefined;
+        slots[inputIndex] = { bucket: buckets.length, layer, width: g.width, height: g.height, mipLevels: levels, sourceWidth: input.width, sourceHeight: input.height, ...(input.label ? { label: input.label } : {}), ...(uvTransform ? { uvTransform } : {}) };
       });
       buckets.push({ width: g.width, height: g.height, colorSpace: g.colorSpace, wrap: g.wrap, layers: members.length, mipLevels: levels, mips });
       byteLength += gpuMips ? members.length * 4 * Array.from({ length: levels }, (_, l) => Math.max(1, g.width >> l) * Math.max(1, g.height >> l)).reduce((n, texels) => n + texels, 0) : mips.reduce((n, m) => n + m.byteLength, 0);
     }
   }
   if (buckets.length > maxBuckets) throw new RangeError(`textures: ${buckets.length} arrays needed but at most ${maxBuckets} are allowed`);
-  return { buckets, slots, byteLength, ...(gpuMips ? { gpuMips: true } : {}), ...(table ? { binding: 'table' as const } : {}) };
+  return { buckets, slots, byteLength, ...(gpuMips ? { gpuMips: true } : {}), ...(table ? { binding: 'table' as const } : {}), ...(slots.some((s) => s.uvTransform) ? { transforms: true as const } : {}) };
 }
 
-/** Writes one slot record (4 words) at `words[wordOffset]`. */
-export function packTextureSlot(slot: TextureSlot, words: Uint32Array, wordOffset: number): void {
+/** Writes one slot record (4 words) at `words[wordOffset]`; with `transforms`, 8 more words follow (the 2x3 matrix as f32 bits, its magnification, flags). */
+export function packTextureSlot(slot: TextureSlot, words: Uint32Array, wordOffset: number, transforms = false): void {
   words[wordOffset] = slot.bucket;
   words[wordOffset + 1] = slot.layer;
   words[wordOffset + 2] = (slot.width | (slot.height << 16)) >>> 0;
   words[wordOffset + 3] = slot.mipLevels;
+  if (!transforms) return;
+  const m = slot.uvTransform ?? UV_IDENTITY;
+  const f = new Float32Array(words.buffer, words.byteOffset + (wordOffset + 4) * 4, 8);
+  for (let k = 0; k < 6; k++) f[k] = m[k] as number;
+  f[6] = uvTransformMagnification(m);
+  words[wordOffset + 11] = slot.normalMap && slot.uvTransform ? TEXTURE_XF_FLAG_NORMAL : 0;
 }
 
 export interface UnpackedTextureSlot {
@@ -432,10 +506,26 @@ export function sampleBucketLevel(bucket: TextureBucket, layer: number, level: n
   return out;
 }
 
-/** CPU twin of WGSL `rtTexSample(slot, uv, lod)`: trilinear, `lod` clamped to the stored levels. */
+/**
+ * CPU twin of WGSL `rtTexSample(slot, uv, lod)`: trilinear, `lod` clamped to the stored levels. `u, v` are the MESH uvs: the slot's `uvTransform`
+ * (P1.4c1) is applied first, and a normal map's (x, y) is turned into the mesh frame (`normalMapFrameMatrix`), as the shader does.
+ */
 export function sampleSceneTexture(textures: SceneTextures, slot: number, u: number, v: number, lod = 0): [number, number, number, number] {
   const s = textures.slots[slot];
   if (!s) throw new RangeError(`texture slot ${slot} of ${textures.slots.length}`);
+  if (s.uvTransform) {
+    const [tu, tv] = applyUvTransform(s.uvTransform, u, v);
+    const t = sampleSceneTextureRaw(textures, s, tu, tv, lod);
+    if (!s.normalMap) return t;
+    const [p00, p01, p10, p11] = normalMapFrameMatrix(s.uvTransform);
+    const x = 2 * t[0] - 1;
+    const y = 2 * t[1] - 1;
+    return [0.5 * (p00 * x + p01 * y) + 0.5, 0.5 * (p10 * x + p11 * y) + 0.5, t[2], t[3]];
+  }
+  return sampleSceneTextureRaw(textures, s, u, v, lod);
+}
+
+function sampleSceneTextureRaw(textures: SceneTextures, s: TextureSlot, u: number, v: number, lod: number): [number, number, number, number] {
   const bucket = textures.buckets[s.bucket] as TextureBucket;
   const l = Math.min(Math.max(lod, 0), s.mipLevels - 1);
   const l0 = Math.floor(l);
@@ -448,8 +538,8 @@ export function sampleSceneTexture(textures: SceneTextures, slot: number, u: num
 }
 
 /** CPU twin of WGSL `rtTexLod(slot, footprint)`: `footprint` is the filter width in uv units; the level is log2 of it in texels of the stored size, at least 0. */
-export function textureLod(width: number, height: number, uvFootprint: number): number {
-  const texels = uvFootprint * Math.sqrt(width * height);
+export function textureLod(width: number, height: number, uvFootprint: number, magnification = 1): number {
+  const texels = uvFootprint * magnification * Math.sqrt(width * height);
   return Math.max(Math.log2(Math.max(texels, 1e-8)), 0);
 }
 

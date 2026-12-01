@@ -119,7 +119,7 @@ export function gltfTextureDescs(scene: GltfScene, path: string, sha256?: string
   const out: Record<string, TextureDesc> = {};
   for (const t of scene.textures) {
     if (keep && !keep.has(t.key)) continue;
-    out[t.key] = { generator: 'image', path, image: t.image, ...(sha256 ? { sha256 } : {}), width: t.width, height: t.height, colorSpace: t.colorSpace, wrap: t.wrap, filter: t.filter };
+    out[t.key] = { generator: 'image', path, image: t.image, ...(sha256 ? { sha256 } : {}), width: t.width, height: t.height, colorSpace: t.colorSpace, wrap: t.wrap, filter: t.filter, ...(t.uvTransform ? { uvTransform: t.uvTransform } : {}) };
   }
   return out;
 }

@@ -63,6 +63,7 @@ export class TextureSet {
     if (!t) {
       const desc = this.scene.textures?.[key];
       if (!desc) throw new Error(`unknown texture '${key}'`);
+      if (desc.uvTransform) throw new Error(`texture '${key}' has a per-slot uv transform (P1.4c1), which the native exports do not write; load the glTF with uvTransform 'bake'`);
       if (desc.wrap === 'mirror') throw new Error(`texture '${key}': wrap 'mirror' does not exist in pbrt-v4 (repeat, clamp), so no native export is written`);
       t = { ...generateTexture(desc), key, stem: stem(key) };
       this.cache.set(key, t);
