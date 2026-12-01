@@ -4,7 +4,7 @@
  *   node bench/runner/run.ts --page competitor --args renderer=mutracer scene=cornell spp=256 [snapshots=16,64]
  *
  * Args: renderer=<tgpt-wavefront|tgpt-megakernel|mutracer>  scene=<any bench scene name>  spp=N  snapshots=a,b,c
- *       budget=N (tgpt frame budget, path steps per call)  bounces=N (maxBounces override, for calibration)  emitters=rect|mesh (tgpt: RectAreaLight, default, or emissive mesh)  mt_candidates/mt_sampler/mt_bevel/mt_dispersion/mt_offset (mutracer experiments, P0.26)  force=1 (render even if the scene is not exact for this renderer)
+ *       yield_ms=N (tgpt: event-loop yield interval of the timed loop, default 50, 0 = off; V550)  gpu_ts=1 (tgpt: GPU pass timestamps, resolved after the clock; V551)  budget=N (tgpt frame budget, path steps per call)  bounces=N (maxBounces override, for calibration)  emitters=rect|mesh (tgpt: RectAreaLight, default, or emissive mesh)  mt_candidates/mt_sampler/mt_bevel/mt_dispersion/mt_offset (mutracer experiments, P0.26)  force=1 (render even if the scene is not exact for this renderer)
  *
  *       pt-megakernel (ours): pt_volume_shadow=analytic|ratio|residual|telescoping  pt_volume_flight=delta|decomposition (V2.4, brick)  pt_volume_majorant=global|brick pt_tr_roulette=1 pt_volume_outputs=1 pt_volume_grid=r32float|r16float|r8unorm (P5 media; outputs = order split, transmittance, standard error, P5.v15-16)
  *       pt-megakernel (ours): pt_sampler=owen-sobol|pcg|bluenoise  pt_nee=0|1  pt_env=uniform|importance|none  pt_env_sampler=cdf|alias2d|aliasHier (P2.8a, with a map and importance)  pt_sun_visible=0|1  pt_positions=barycentric|ray  pt_vndf=standard|cap  pt_ms_comp=none|turquin
@@ -160,7 +160,7 @@ try {
     ...(args['pt_wf_stage_timing'] ? { stageTiming: args['pt_wf_stage_timing'] === '1' } : {}),
     ...(args['pt_tiles'] ? { tiles: args['pt_tiles'] === '1' ? true : args['pt_tiles'].startsWith('maxpaths:') ? { maxPaths: Number(args['pt_tiles'].slice(9)) } : { rows: Number(args['pt_tiles']) } } : {}),
   };
-  const adapter = await createAdapter(rendererId, { frameBudget, bounces, emitters, mutracer, pt });
+  const adapter = await createAdapter(rendererId, { frameBudget, bounces, emitters, mutracer, pt, ...(args['yield_ms'] !== undefined ? { yieldMs: numberArg(args, 'yield_ms', 50) } : {}), ...(args['gpu_ts'] === '1' ? { gpuTimestamps: true } : {}) });
   const reason = unsupportedReason(adapter.features, scene);
   const config = { ...adapter.info.config, spp, snapshots, scene: sceneName };
 

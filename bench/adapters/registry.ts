@@ -127,6 +127,10 @@ export interface AdapterOptions {
   emitters?: 'rect' | 'mesh';
   /** maxBounces override for the renderer (calibration). */
   bounces?: number;
+  /** three-gpu-pathtracer: event-loop yield interval of the timed loop, ms (default 50, 0 = off; V550). */
+  yieldMs?: number;
+  /** three-gpu-pathtracer: record GPU pass timestamps in the timed pass (V551). */
+  gpuTimestamps?: boolean;
   /** mutracer experiment switches (page args `mt_candidates`, `mt_sampler`, `mt_bevel`, `mt_dispersion`, `mt_offset`). */
   mutracer?: import('./mutracer/index.ts').MutracerSettings;
   /** pt-megakernel settings (page args `pt_*`). */
