@@ -16,6 +16,7 @@
  */
 import { HIT_BYTES, RAY_BYTES, RtBatchTracer, type GpuScene } from '@pmndrs/raytracer';
 import { Accumulation, exposeForChecks } from '../../shared/accumulation.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { scenePicker } from '../../shared/scene-picker.ts';
 import { ioEntries, TraceKernel } from '../../shared/trace-kernel.ts';
@@ -187,6 +188,7 @@ defineExample(async (ctx) => {
   lightFolder.addBinding(params, 'jitter', { label: 'pixel jitter (AA)' }).on('change', () => accumulation.reset());
   // The baseline: the same rays and shading in one inline kernel. Same image; watch the frame time.
   pane.addFolder({ title: 'Tracing' }).addBinding(params, 'tracing', { label: 'Tracing', options: TRACING }).on('change', () => accumulation.reset());
+  const labels = canvasLabels(pane);
   const view = pane.addFolder({ title: 'View' });
   view.addBinding(accumulation.view, 'exposure', { min: 0, max: 4, step: 0.01 });
 
@@ -204,6 +206,7 @@ defineExample(async (ctx) => {
           inlineGroup = { group, accum: accumulation.buffer! };
         }
         stats.set('tracing', 'inline: one kernel, rtClosest + rtVisible');
+        labels.set([{ text: 'Tracing: Inline (one kernel)' }]);
         stats.set('rays / frame', `${pixels.toLocaleString()} camera + ≤ ${pixels.toLocaleString()} shadow (hits only)`);
         stats.set('kernel', `${(inline.bytes / 1024).toFixed(1)} KB`);
         inline.dispatch(enc, 'traceInline', inlineGroup.group, Math.ceil(accumulation.width / 8), Math.ceil(accumulation.height / 8));
@@ -220,6 +223,7 @@ defineExample(async (ctx) => {
         buffers = { rays, hits, shadowRays, visibility, group, accum: accumulation.buffer!, pixels };
       }
       stats.set('tracing', 'batch: RtBatchTracer, 5 passes');
+      labels.set([{ text: 'Tracing: Batch (RtBatchTracer)' }]);
       stats.set('rays / frame', `${pixels.toLocaleString()} camera + ${pixels.toLocaleString()} shadow`);
       stats.set('kernel', `${(kernel.bytes / 1024).toFixed(1)} KB`);
       const b = buffers;

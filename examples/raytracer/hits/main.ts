@@ -13,6 +13,7 @@
 import type { PtLookAtCamera } from '@pmndrs/pathtracer';
 import type { GpuScene } from '@pmndrs/raytracer';
 import { Accumulation, exposeForChecks } from '../../shared/accumulation.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { scenePicker } from '../../shared/scene-picker.ts';
 import { ioEntries, TraceKernel } from '../../shared/trace-kernel.ts';
@@ -279,10 +280,14 @@ defineExample(async (ctx) => {
     accumulation.reset();
   });
 
+  const labels = canvasLabels(pane);
   const describe = () => {
     stats.set('showing', EXPLAIN[params.view] ?? '');
     const on = [params.shadows && 'shadow', params.reflections && 'reflection', params.ao && `${AO_RAYS} AO`].filter(Boolean);
-    stats.set('rays / pixel', params.view === 9 ? `1 camera${on.length ? ` + ${on.join(' + ')}` : ' only: what a raster pass gives'}` : '1 camera');
+    const rayLine = params.view === 9 ? `1 camera${on.length ? ` + ${on.join(' + ')}` : ' only: what a raster pass gives'}` : '1 camera';
+    stats.set('rays / pixel', rayLine);
+    const viewName = Object.entries(VIEWS).find(([, id]) => id === params.view)?.[0] ?? '';
+    labels.set([{ text: params.view === 9 ? `Rays from each hit: ${on.length ? on.join(' + ') : 'none (primary hits only)'}` : viewName }]);
   };
   const restart = () => {
     describe();

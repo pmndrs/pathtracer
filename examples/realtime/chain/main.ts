@@ -14,6 +14,7 @@
  */
 import { PtMegakernel, ptSceneOptions, type PtLookAtCamera } from '@pmndrs/pathtracer';
 import type { GpuScene } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { RealtimeChain, StageView, type ChainStage, type DenoiserKind, type UpscalePath } from '../../shared/realtime-chain.ts';
 import { scenePicker, type ScenePicker } from '../../shared/scene-picker.ts';
@@ -147,6 +148,12 @@ defineExample(async (ctx) => {
     chain?.resetHistory();
   });
 
+  const labels = canvasLabels(pane);
+  const STAGE_TEXT: Record<ChainStage, string> = {
+    raw: 'Raw frame · 1 spp',
+    denoised: 'Denoised · render size, no upscaler',
+    final: 'Final · denoised + upscaled',
+  };
   // Headless checks: frames drawn, the final stage's size and its linear values.
   (globalThis as { __realtime?: unknown }).__realtime = {
     get frames() { return frames; },
@@ -167,6 +174,7 @@ defineExample(async (ctx) => {
     stats.set('display', `${display[0]} × ${display[1]}`);
     stats.set('denoiser', c.lastDenoiser || '…');
     stats.set('view', params.view === 'split' ? 'left: raw frame · right: final' : params.view);
+    labels.set(params.view === 'split' ? [{ text: STAGE_TEXT.raw, side: 'left' }, { text: STAGE_TEXT.final, side: 'right' }] : [{ text: STAGE_TEXT[params.view] }]);
   };
 
   let last: PtLookAtCamera | null = null;
