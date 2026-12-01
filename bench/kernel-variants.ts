@@ -75,6 +75,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   const hookDemo = { wgsl: 'fn ptOnVertex(v: PtPathVertex) -> u32 { return select(PT_HOOK_CONTINUE, PT_HOOK_TERMINATE, v.depth >= 3u); }\nfn ptTerminate(v: PtPathVertex) -> vec3f { return vec3f(0.5); }' };
   for (const [name, integrator] of Object.entries(outputVariantOptions(hookDemo))) variants[`out-${name}`] = () => mk(caps, { format: {}, layout, integrator } as never);
   variants['out-pbr-albedo-all'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } }, hooks: hookDemo, counters: true, aovs: true } } as never);
+  // P2.16 firefly / non-finite policy (opt-in): the variants above stay byte-identical.
+  for (const [name, integrator] of Object.entries(POLICY_VARIANTS)) variants[`policy-${name}`] = () => mk(caps, { format: {}, layout, integrator } as never);
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
@@ -103,6 +105,15 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['spectral-tex'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { spectral: true } } as never);
   return variants;
 }
+
+/** P2.16: the non-finite policy and the firefly clamp, alone and together (with counters: the policy words of `ptCounters`). */
+const POLICY_VARIANTS: Record<string, object> = {
+  zero: { nonFinite: 'zero' },
+  'clamp-all': { sampleClamp: 'all' },
+  'clamp-indirect': { sampleClamp: 'indirect', sampleClampMax: 4 },
+  'zero-clamp-indirect': { nonFinite: 'zero', sampleClamp: 'indirect' },
+  'zero-clamp-indirect-counters': { nonFinite: 'zero', sampleClamp: 'indirect', counters: true },
+};
 
 /** Integrator option sets for the optional outputs (plain Tier 0 kernel): hooks, counters, AOVs, all three. */
 function outputVariantOptions(hookDemo: { wgsl: string }): Record<string, object> {
@@ -135,6 +146,8 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     // V-buffer primaries (P3.6): the camera kernel reads the jitter from the params, the intersect kernel resolves depth-0 paths from the V-buffer.
     vbuffer: { format: {}, layout, integrator: { primary: 'vbuffer' } },
     'tex-mask-vbuffer': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, primary: 'vbuffer' } },
+    // P2.16 firefly / non-finite policy: the shade and shadow kernels carry `ptTame`; the camera, intersect and args kernels are the plain text.
+    ...Object.fromEntries(Object.entries(POLICY_VARIANTS).map(([name, integrator]) => [`policy-${name}`, { format: {}, layout, integrator }])),
     'pbr-albedo': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } } } },
     'pbr-stochastic-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'stochastic', maxDepth: 64 } } } },
     // P2.32b: the fitted internal-base correction in the shade kernel.
