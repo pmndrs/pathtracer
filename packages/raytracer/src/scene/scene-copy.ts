@@ -85,6 +85,12 @@ export interface SceneCopyOptions {
   lightSelection?: LightSelection;
   /** Texture storage options (size cap, rounding, arrays, mips; texture.ts). */
   textures?: TextureOptions;
+  /**
+   * P1.10: emissive triangles that repeat an earlier one of the same instance (same three mesh vertices, same material and winding)
+   * share its light (a two-sided emitter also shares it with its reversed-winding twin), so they count once in the power sums and in NEE, and a ray that hits the copy reads the shared light's pmf (MIS stays consistent).
+   * Default false (the light list, and every hash that covers it, is unchanged). Duplicates across different instances are not detected.
+   */
+  dedupeEmitters?: boolean;
 }
 
 export interface SceneCopyInput {
@@ -152,6 +158,7 @@ export interface SceneCopyInstanceState {
   sunPowerScale: number;
   envPowerScale: number;
   lightSelection: LightSelection;
+  dedupeEmitters: boolean;
 }
 export interface SceneCopyInstanceEntry {
   meshIndex: number;
@@ -161,6 +168,8 @@ export interface SceneCopyInstanceEntry {
   /** The instance's emissive triangle lights: first light index and the original triangle ids (in light order). */
   firstLight: number;
   triangles: number[];
+  /** `dedupeEmitters`: [triangle, k] pairs of triangles that share the light of this instance's k-th emissive triangle. */
+  duplicates: Array<[number, number]>;
   /** Whether any triangle's material is a constant emitter at all (computed on the first update that needs it). */
   emitterCandidate?: boolean;
 }
@@ -305,7 +314,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const bounds = boundsOfBoxes(boxes);
 
   // Lights.
-  const built = buildTriangleLights(meshes, instances, materials);
+  const built = buildTriangleLights(meshes, instances, materials, { dedupe: options.dedupeEmitters ?? false });
   const lights: RtLight[] = [...built.lights];
   const triangleLightCount = built.lights.length;
   let sunLight = SCENE_NONE;
@@ -352,6 +361,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
       per.triangles.forEach((triangle, k) => {
         mapWords[base - mapBaseOfData + triangle] = per.firstLight + k;
       });
+      for (const [triangle, k] of per.duplicates) mapWords[base - mapBaseOfData + triangle] = per.firstLight + k;
       lightMode.set(per.instanceIndex, { mode: LIGHT_MAP_MODE.map, base: per.firstLight, map: base });
     }
   }
@@ -433,12 +443,13 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
       instances: new Map(
         instances.map((instance, i) => {
           const per = built.perInstance[i] as TriangleLightResult['perInstance'][number];
-          return [instance.instanceIndex, { meshIndex: instance.meshIndex, visible: instance.visible !== false, box: boxes[i] ?? null, firstLight: per.firstLight, triangles: per.triangles }];
+          return [instance.instanceIndex, { meshIndex: instance.meshIndex, visible: instance.visible !== false, box: boxes[i] ?? null, firstLight: per.firstLight, triangles: per.triangles, duplicates: per.duplicates }];
         }),
       ),
       sunPowerScale: options.sunPowerScale ?? 1,
       envPowerScale: options.envPowerScale ?? 1,
       lightSelection: options.lightSelection ?? DEFAULT_LIGHT_SELECTION,
+      dedupeEmitters: options.dedupeEmitters ?? false,
     },
   };
 }

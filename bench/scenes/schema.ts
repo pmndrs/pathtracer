@@ -201,6 +201,8 @@ export type GeometryDesc =
       type: 'file'; path: string; format: 'glb' | 'gltf' | 'ply' | 'obj'; sha256?: string;
       /** glTF only: only the triangles of this glTF material index (-1 = primitives without a material), merged over all nodes. Default: everything. */
       select?: { material: number };
+      /** glTF flat mesh only (no `select`): drop exact duplicate triangles (same three vertices; the first stays): `same-winding` only same-winding copies, `any` also the reversed twin (Sponza: 70 reversed pairs, 0 same-winding; see `GltfLoadOptions`). Off by default so the hashes and goldens of existing scenes do not move (P1.10). */
+      dedupe?: 'same-winding' | 'any';
       /** glTF only (`gltf-scene.ts` options): `normals` default `geometric`; `uvs` = the material's texture coordinates (with `KHR_texture_transform` applied); `tangents`, `colors` (COLOR_0 as rgba) are carried on the `TriangleMesh` for consumers that read them. */
       attributes?: { normals?: 'geometric' | 'shading'; uvs?: boolean; tangents?: boolean; colors?: boolean };
     };

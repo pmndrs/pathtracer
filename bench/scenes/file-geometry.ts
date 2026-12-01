@@ -32,7 +32,8 @@ export function loadFileGeometry(g: FileGeometry, assetsDir: string = ASSETS_DIR
   switch (g.format) {
     case 'glb':
     case 'gltf': {
-      if (!g.select && !g.attributes) return loadGltfTriangles(path, { sha256: g.sha256 });
+      if (g.dedupe && (g.select || g.attributes)) throw new Error(`file geometry '${g.path}': \`dedupe\` is only supported on the flat mesh (no select / attributes)`);
+      if (!g.select && !g.attributes) return loadGltfTriangles(path, { sha256: g.sha256, ...(g.dedupe ? { dedupe: g.dedupe } : {}) });
       const scene = sceneOf(path, g);
       const wanted = g.select?.material;
       const groups = wanted === undefined ? [] : scene.groups.filter((x) => x.materialIndex === wanted);
@@ -40,7 +41,7 @@ export function loadFileGeometry(g: FileGeometry, assetsDir: string = ASSETS_DIR
       if (wanted === undefined) throw new Error(`file geometry '${g.path}': \`attributes\` without \`select\` is not supported (use select.material, or leave both off for the flat mesh)`);
       const group = groups[0]!;
       const { uvs, ...rest } = group.mesh;
-      return { mesh: g.attributes?.uvs && uvs ? { ...rest, uvs } : rest, stats: { fileTriangles: group.triangles, degenerateDropped: 0, triangles: group.triangles, primitives: 0, bounds: scene.stats.bounds } };
+      return { mesh: g.attributes?.uvs && uvs ? { ...rest, uvs } : rest, stats: { fileTriangles: group.triangles, degenerateDropped: 0, duplicatesDropped: 0, triangles: group.triangles, primitives: 0, bounds: scene.stats.bounds } };
     }
     default:
       throw new Error(`file geometry '${g.path}': format '${g.format}' is not supported by the Node loader yet (glb/gltf only)`);
