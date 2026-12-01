@@ -663,6 +663,7 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   32 KiB); one subgroup per workgroup is 2-3× slower than four; Apple's only f16 config is f16→f16, so f16 sums are noisier than
   the tiled kernel's (f32 row sums). Short MLP kernels time bimodally on this Mac (0.3-1.0 ms medians on a quiet machine):
   quote min and p25.
+- Hash-grid encoding (N4, `packages/mlp/src/hashgrid.ts`, `mlp-fit enc=hash`): the table gradient needs dL/dx = W0^T dz0 from the layer-0 deltas (`MlpEngine.encodeTrainStep(..., updateInputs)` runs the scatter + table Adam before the MLP's own Adam; the sgm forward is refused). The oracle's loss holds the luminance denominator constant, so a finite difference of `batchGradient`'s loss disagrees with its gradient by 1e-3 relative: freeze the denominators in the test, and keep the encoded input in f64 (an f32 input adds 1e-3 FD noise at h = 1e-4). `mlp-fit` allocates 2 x (steps + snapshots) timestamp queries and Chrome caps a query set at 4096: 2048 steps fail with "Query count exceeds the maximum" and every metric then reads relMSE 0.8364 (a constant image); keep steps <= 2040.
 - `infer=portable` on the MLP pages is the naive per-record kernel (kept so older CSV rows keep their meaning); the engine's
   default portable inference is the tiled kernel (`infer: 'tiled'`, 8.6× faster in f16). A one-off 73 ms/M reading for tiled f16
   was a load spike (loadavg 5.2): rerun before believing a single bad A/B.
