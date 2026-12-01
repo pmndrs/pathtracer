@@ -203,6 +203,9 @@ export function restirKernelVariants(caps: Caps, scenePacking?: SceneCopyPacking
     tex: { ...tex, integrator: { restir: {} } },
     'tex-mask': { ...tex, integrator: { restir: {}, alphaMask: true } },
     'tex-mask-shared': { ...tex, integrator: { restir: { sharedHit: true }, alphaMask: true } },
+    // P5.4b: cone texture LOD + MASK: the default `cutoutLod` of a ReSTIR kernel is 'primary' (level-0 cutouts on indirect rays), 'cone' is the NEE text
+    'tex-mask-cone': { ...tex, integrator: { restir: {}, alphaMask: true, textureLod: 'cone' } },
+    'tex-mask-cone-cutcone': { ...tex, integrator: { restir: {}, alphaMask: true, textureLod: 'cone', cutoutLod: 'cone' } },
     pbr: { ...base, integrator: { restir: {}, materials: pbr } },
     'tex-pbr-mask': { ...tex, integrator: { restir: {}, alphaMask: true, materials: pbr } },
     realtime: { ...tex, integrator: { restir: { sharedHit: true }, sampler: 'bluenoise', frame: true, alphaMask: true, materials: pbr } },

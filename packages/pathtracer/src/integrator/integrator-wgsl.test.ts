@@ -14,7 +14,7 @@ function declared(wgsl: string): string[] {
 
 describe('integrator WGSL', () => {
   it('resolves defaults: Owen-Sobol, NEE on, uniform env sampling, sun invisible to camera', () => {
-    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, aovs: false, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
+    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaPolicy: 'exact', cutoutLod: 'cone', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, aovs: false, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
   });
 
   it('bakes the settings in as module constants', () => {
@@ -136,6 +136,28 @@ describe('integrator WGSL', () => {
       // without textures there is no base colour alpha to read: the option is ignored and the kernel text is the plain one
       const untex = ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false });
       expect(ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false, integrator: { alphaMask: true } })).toBe(untex);
+    });
+
+    it('cutoutLod (P5.4b): ReSTIR kernels decide indirect cutouts at level 0 by default; NEE keeps the cone footprint; only the cone + MASK + restir text moves', () => {
+      const o = { minify: false, shortenNames: false };
+      const cone = { alphaMask: true, textureLod: 'cone' as const };
+      // default: 'cone' without ReSTIR, 'primary' with it, and only where it changes the kernel (MASK, cone LOD, cutouts tested on indirect rays)
+      expect(resolveIntegratorOptions({ textures: true, ...cone }).cutoutLod).toBe('cone');
+      expect(resolveIntegratorOptions({ textures: true, ...cone, restir: {} }).cutoutLod).toBe('primary');
+      expect(resolveIntegratorOptions({ textures: true, ...cone, restir: {}, cutoutLod: 'cone' }).cutoutLod).toBe('cone');
+      expect(resolveIntegratorOptions({ textures: true, alphaMask: true, restir: {} }).cutoutLod).toBe('cone');
+      expect(resolveIntegratorOptions({ textures: true, ...cone, restir: {}, alphaPolicy: 'opaqueIndirect' }).cutoutLod).toBe('cone');
+      // text: byte-identical everywhere except a ReSTIR (or explicit 'primary') kernel with MASK + cone
+      const neeCone = build({ ...o, integrator: cone });
+      expect(neeCone).not.toContain('cutOpacity');
+      expect(build({ ...o, integrator: { ...cone, cutoutLod: 'cone' } })).toBe(neeCone);
+      const rsCone = build({ ...o, integrator: { ...cone, restir: {}, cutoutLod: 'cone' } });
+      const rsPrimary = build({ ...o, integrator: { ...cone, restir: {} } });
+      expect(rsCone).not.toContain('cutOpacity');
+      expect(rsPrimary).toContain('cutOpacity');
+      expect(rsPrimary).toContain('rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, 0.0).opacity');
+      expect(build({ ...o, integrator: { ...cone, cutoutLod: 'primary' } })).toContain('cutOpacity');
+      expect(build({ ...o, integrator: { alphaMask: true, restir: {} } })).not.toContain('cutOpacity');
     });
 
     it('alpha policy (R2): exact is the default text; the opaque policies drop the shadow loop and / or the indirect cutout test', () => {
