@@ -20,6 +20,7 @@
  *
  * Args: res=960x540 (display = 2x)  warm=300  frames=64  checkpoints=1,4,16,64  stableFrom=16  path=48  pathCheckpoints=1,4,16  plainSpp=auto|n
  *       network=default|compact  infer=tiled|portable|sgm  precision=f16  steps=4  ref=mitsuba|ours  refFile=<url>  refSpp=4096  flip=1  upload=1  scenarios=static,path
+ *       jitter=sampler|upscaler|centre (N11.2: who owns the camera jitter; `upscaler` = the upscaler core's per-frame offset through `integrator.cameraJitter: 'engine'`, tags nothing: run it twice and compare)
  *       sharpness=<0..1>  autoExposure=0|1  maxAccumulation=<n>  (upscaler A/B)
  *       denoiser=svgf|oidn|oidn-fast|oidn-std|none  oidnAux=albedo+normal|albedo  stillSamples=8  hold=1  oidnStill=balanced|high
  *       model=hash (M7 / N7c: the hash grid in the network's place, `hg*` args as in nrc-study; the "nrc" arm is then the grid)
@@ -52,6 +53,12 @@ import { networkArg } from './mlp-common.ts';
 import { readTextureRgba16f, resample, type DenoiserKind, type OidnArmSettings, type OidnQuality, type PipelineStage } from '../realtime/chain.ts';
 
 let adapterSummary: AdapterSummary | null = null;
+
+/** `jitter=sampler|upscaler|centre` (N11.2): who owns the camera jitter of both arms (one owner per pipeline). */
+function jitterArg(v: string): 'sampler' | 'upscaler' | 'centre' {
+  if (v !== 'sampler' && v !== 'upscaler' && v !== 'centre') throw new Error(`jitter=${v}: expected sampler, upscaler or centre`);
+  return v;
+}
 
 /**
  * `denoiser=svgf` (default) | `oidn` (small net until `stillSamples` still frames, then the standard net once, then held) | `oidn-fast` / `oidn-std`
@@ -170,6 +177,7 @@ try {
     precision: args.precision === 'f32' ? 'f32' : 'f16',
     cache: { stepsPerFrame: steps, network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
     ...denoiserOptions(args),
+    ...(args.jitter ? { jitter: jitterArg(args.jitter) } : {}),
     // Upscaler A/B knobs (defaults: the upscaler's own: sharpness 0.8, auto exposure, 24 frames).
     upscaler: {
       ...(args.sharpness !== undefined ? { sharpness: Number(args.sharpness) } : {}),
@@ -437,7 +445,7 @@ try {
   console.log(notes.stabilityTable);
 
   reportResult(
-    { scene: scene.name, renderer: 'nrc-pipeline-study', config: { model: session.cache.settings.model, materialInputs: session.cache.settings.materialInputs, factorization: session.cache.settings.factorization, directionInput: session.cache.settings.directionInput, ...(session.cache.hash ? { hash: session.cache.hash.settings } : { network: session.cache.settings.network, shape: session.cache.mlp!.shape }), denoiser: notes.denoiser, width, height, displayWidth, displayHeight, warm, frames, checkpoints, stableFrom, pathFrames, pathCheckpoints, steps, plainSpp: session.plainSpp, infer: session.inferDescription, reference: refSource }, valid: deviceErrors.length === 0, metrics, notes },
+    { scene: scene.name, renderer: 'nrc-pipeline-study', config: { jitter: args.jitter ?? 'sampler', model: session.cache.settings.model, materialInputs: session.cache.settings.materialInputs, factorization: session.cache.settings.factorization, directionInput: session.cache.settings.directionInput, ...(session.cache.hash ? { hash: session.cache.hash.settings } : { network: session.cache.settings.network, shape: session.cache.mlp!.shape }), denoiser: notes.denoiser, width, height, displayWidth, displayHeight, warm, frames, checkpoints, stableFrom, pathFrames, pathCheckpoints, steps, plainSpp: session.plainSpp, infer: session.inferDescription, reference: refSource }, valid: deviceErrors.length === 0, metrics, notes },
     { adapter: adapterSummary, deviceErrors },
   );
 } catch (error) {

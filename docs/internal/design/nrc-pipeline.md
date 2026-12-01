@@ -97,7 +97,7 @@ pixel (blue noise, a different offset per pixel and frame). The upscaler's own j
 megakernel has no way to apply (its camera rays take the per-pixel pair). So the upscaler runs with `jitter: false` (it still reprojects,
 clips, accumulates and upscales; its doc: "no reconstruction gain, no smear risk") and the denoiser gets `jitter: [0, 0]`. Motion is
 jitter-free by construction (realtime.md §3). The alternative, the upscaler as the owner (one Halton offset per frame through a uniform
-camera shift in the kernel, pair 0 off), may resolve more detail at 2×; it needs a kernel option and is an A/B for later (N11.2, N-I14).
+camera shift in the kernel, pair 0 off), may resolve more detail at 2×; it needs a kernel option and is an A/B (N11.2, run 2026-12-02: `realtime-pipeline jitter=sampler,upscaler,centre`; Cornell wins, Sponza mixed, default kept).
 
 ## 5. Frame budget, 960 × 540 rendered, 1920 × 1080 output
 
