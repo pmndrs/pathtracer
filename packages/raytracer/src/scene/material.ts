@@ -25,7 +25,8 @@
  *     w13-15  conductorEta, conductorK as f16 x6
  *     w16-28  26 unorm16 values, two per word, low half first (`U16_SLOT`; the last is the P5 dispersion)
  *     w29-31  thin film (P2.27): weight, thickness in micrometres, ior, f32 each; all 0 when the weight is 0 (the decode then gives the defaults 0, 0.5, 1.4).
- *             Subsurface has no slot yet.
+ *             OR, with the `subsurface` flag (P2.29, OpenPBR thin-walled subsurface = diffuse transmission): w29 = `subsurfaceWeight` f32, w30 = colour r | g << 16 and
+ *             w31 = colour b (unorm16). The two share the words, so a material has a thin film or a subsurface weight, not both (`packMaterial` throws).
  */
 import { LUMA, TEXTURE_SLOT_NONE } from './constants.ts';
 
@@ -86,6 +87,8 @@ export const MATERIAL_FLAG = {
   conductorEtaK: 0x8,
   emissionTwoSided: 0x10,
   doubleSided: 0x20,
+  /** P2.29: words 29-31 hold the diffuse-transmission (subsurface) weight and colour instead of the thin film. */
+  subsurface: 0x40,
 } as const;
 
 export const ALPHA_MODE = { opaque: 0, mask: 1, blend: 2 } as const;
@@ -142,6 +145,13 @@ export interface RtMaterial {
   thinFilmThickness: number;
   /** OpenPBR `thin_film_ior`. */
   thinFilmIor: number;
+  /**
+   * OpenPBR `subsurface_weight` read as diffuse transmission (glTF `KHR_materials_diffuse_transmission` factor; pbrt `diffusetransmission`, P2.29): the share of the diffuse
+   * lobe that is transmitted instead of reflected. f32 in the record. 0 = none. Shares record words with the thin film (see the file comment).
+   */
+  subsurfaceWeight: number;
+  /** OpenPBR `subsurface_color` / glTF `diffuseTransmissionColorFactor`: the transmitted light's colour (unorm16 in the record). Only read when `subsurfaceWeight > 0`. */
+  subsurfaceColor: Rgb3;
 }
 
 /** Every field optional; absent ones take the OpenPBR defaults (`defaultMaterial`). `emissionLuminance` defaults to the luminance of `emissionColor`. */
@@ -192,13 +202,15 @@ export function defaultMaterial(): RtMaterial {
     thinFilmWeight: 0,
     thinFilmThickness: 0.5,
     thinFilmIor: 1.4,
+    subsurfaceWeight: 0,
+    subsurfaceColor: [1, 1, 1],
   };
 }
 
 /** Fills defaults into a partial material (colours are copied). */
 export function createMaterial(input: RtMaterialInput = {}): RtMaterial {
   const out = { ...defaultMaterial(), ...input } as RtMaterial;
-  for (const key of ['baseColor', 'specularColor', 'conductorEta', 'conductorK', 'transmissionColor', 'coatColor', 'sheenColor', 'emissionColor'] as const) out[key] = [...out[key]] as Rgb3;
+  for (const key of ['baseColor', 'specularColor', 'conductorEta', 'conductorK', 'transmissionColor', 'coatColor', 'sheenColor', 'emissionColor', 'subsurfaceColor'] as const) out[key] = [...out[key]] as Rgb3;
   if (input.emissionLuminance === undefined) out.emissionLuminance = Math.fround(luminance(out.emissionColor));
   return out;
 }
@@ -323,7 +335,8 @@ export function packMaterial(material: RtMaterial, words: Uint32Array, wordOffse
       (material.thinWalled ? MATERIAL_FLAG.thinWalled : 0) |
       (material.conductorEtaK ? MATERIAL_FLAG.conductorEtaK : 0) |
       (material.emissionTwoSided ? MATERIAL_FLAG.emissionTwoSided : 0) |
-      (material.doubleSided ? MATERIAL_FLAG.doubleSided : 0),
+      (material.doubleSided ? MATERIAL_FLAG.doubleSided : 0) |
+      (material.subsurfaceWeight > 0 ? MATERIAL_FLAG.subsurface : 0),
   );
   w(MATERIAL_WORD.texturesA, textureSlot(material.baseColorTexture, 'baseColorTexture') | (textureSlot(material.roughnessMetalTexture, 'roughnessMetalTexture') << 16));
   w(MATERIAL_WORD.texturesB, textureSlot(material.normalTexture, 'normalTexture') | (textureSlot(material.emissionTexture, 'emissionTexture') << 16));
@@ -332,6 +345,13 @@ export function packMaterial(material: RtMaterial, words: Uint32Array, wordOffse
   const slots = slotsOf(material);
   for (let i = 0; i < 13; i++) w(MATERIAL_WORD.unorm + i, (slots[i * 2] ?? 0) | ((slots[i * 2 + 1] ?? 0) << 16));
   const film = material.thinFilmWeight > 0;
+  if (material.subsurfaceWeight > 0) {
+    if (film) throw new RangeError('material: a thin film (thinFilmWeight > 0) and a subsurface weight (diffuse transmission) share record words 29-31; set one');
+    w(MATERIAL_THIN_FILM_WORDS.first, f32Bits(finite(material.subsurfaceWeight, 'subsurfaceWeight')));
+    w(MATERIAL_THIN_FILM_WORDS.first + 1, toUnorm16(finite(material.subsurfaceColor[0] as number, 'subsurfaceColor')) | (toUnorm16(finite(material.subsurfaceColor[1] as number, 'subsurfaceColor')) << 16));
+    w(MATERIAL_THIN_FILM_WORDS.first + 2, toUnorm16(finite(material.subsurfaceColor[2] as number, 'subsurfaceColor')));
+    return;
+  }
   w(MATERIAL_THIN_FILM_WORDS.first, film ? f32Bits(finite(material.thinFilmWeight, 'thinFilmWeight')) : 0);
   w(MATERIAL_THIN_FILM_WORDS.first + 1, film ? f32Bits(finite(material.thinFilmThickness, 'thinFilmThickness')) : 0);
   w(MATERIAL_THIN_FILM_WORDS.first + 2, film ? f32Bits(finite(material.thinFilmIor, 'thinFilmIor')) : 0);
@@ -345,7 +365,9 @@ export function unpackMaterial(words: ArrayLike<number>, wordOffset = 0): RtMate
   const unorm3 = (slot: number): Rgb3 => [unorm(slot), unorm(slot + 1), unorm(slot + 2)];
   const half = (i: number) => f16BitsToF32((w(MATERIAL_WORD.conductor + (i >> 1)) >>> ((i & 1) * 16)) & 0xffff);
   const flags = w(MATERIAL_WORD.flags);
-  const film = w(MATERIAL_THIN_FILM_WORDS.first) !== 0;
+  const sub = (flags & MATERIAL_FLAG.subsurface) !== 0;
+  const film = !sub && w(MATERIAL_THIN_FILM_WORDS.first) !== 0;
+  const q = (word: number, hi: boolean) => fromUnorm16(hi ? w(word) >>> 16 : w(word) & 0xffff);
   return {
     baseColor: [f(0), f(1), f(2)],
     baseWeight: unorm(U16_SLOT.baseWeight),
@@ -385,6 +407,8 @@ export function unpackMaterial(words: ArrayLike<number>, wordOffset = 0): RtMate
     thinFilmWeight: film ? f(MATERIAL_THIN_FILM_WORDS.first) : 0,
     thinFilmThickness: film ? f(MATERIAL_THIN_FILM_WORDS.first + 1) : 0.5,
     thinFilmIor: film ? f(MATERIAL_THIN_FILM_WORDS.first + 2) : 1.4,
+    subsurfaceWeight: sub ? f(MATERIAL_THIN_FILM_WORDS.first) : 0,
+    subsurfaceColor: sub ? [q(MATERIAL_THIN_FILM_WORDS.first + 1, false), q(MATERIAL_THIN_FILM_WORDS.first + 1, true), q(MATERIAL_THIN_FILM_WORDS.first + 2, false)] : [1, 1, 1],
   };
 }
 

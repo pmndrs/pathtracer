@@ -54,6 +54,10 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['pbr-stochastic-fuzz'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'stochastic', maxDepth: 64 }, { fuzz: true }) } as never);
   variants['pbr-fuzz-only'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: { mix: false, thin: false, layered: false, medium: false, fuzz: true }, layered: { layering: 'albedo' } } } } as never);
   variants['pbr-albedo-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { thinFilm: true }) } as never);
+  // Diffuse transmission (P2.29): only compiled for scenes with a subsurface weight (the variants above stay byte-identical).
+  variants['pbr-albedo-diffTrans'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true }) } as never);
+  variants['pbr-diffTrans-only'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: { mix: false, thin: false, layered: false, medium: false, diffTrans: true }, layered: { layering: 'albedo' } } } } as never);
+  variants['pbr-albedo-diffTrans-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, thinFilm: true }) } as never);
   variants['pbr-albedo-fuzz-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { fuzz: true, thinFilm: true }) } as never);
   // Participating media (P5): only compiled when `integrator.volumes` is set (the variants above stay byte-identical). One homogeneous medium bounded by an interface material, and the same plus a grid medium.
   const volHomog = { media: [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }], materials: [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }] };
@@ -161,6 +165,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     ...Object.fromEntries(Object.entries(POLICY_VARIANTS).map(([name, integrator]) => [`policy-${name}`, { format: {}, layout, integrator }])),
     'pbr-albedo': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } } } },
     'pbr-stochastic-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'stochastic', maxDepth: 64 } } } },
+    'pbr-albedo-diffTrans': { format: {}, layout, integrator: { materials: { features: { ...feat, diffTrans: true }, layered: { layering: 'albedo' } } } },
     // P2.32b: the fitted internal-base correction in the shade kernel.
     'pbr-albedoInternal-corr-lut': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'lut' } } } },
     'pbr-albedoInternal-corr-texture': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'texture' } } } },
