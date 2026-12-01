@@ -71,7 +71,8 @@ try {
   const base = Date.now() % 8_000_000;
   let counter = 0;
   const ONE = /(?<![\w.])1\.0(?![\w.])/;
-  const LIVE = /(ptAccum\[index\]\s*=\s*ptAccum\[index\]\s*\+\s*vec4f\(l\.xyz,\s*)1\.0\)/;
+  // Progressive kernels accumulate (`ptAccum[index] = ptAccum[index] + vec4f(l.xyz, 1.0)`); frame-mode kernels (rt-frame*, *-realtime) overwrite it.
+  const LIVE = /(ptAccum\[index\]\s*=\s*(?:ptAccum\[index\]\s*\+\s*)?vec4f\(l\.xyz,\s*)1\.0\)/;
   // Kernels with no standalone 1.0 (the integer-only args kernel) fall back to the comment nonce; they are listed in
   // notes.commentNonce, and their cold numbers may be cache answers.
   const commentNonce = new Set<string>();
