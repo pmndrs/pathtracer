@@ -937,7 +937,7 @@ fn ptwfSampleLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: P
     let origin = ptOffsetOriginErr(p, ptSideNormal(ng, li.wi), pe);
     var ray: RtRay;
     if (li.distance < 1.0e30) {
-        let end = ptOffsetOrigin(li.point, ptSideNormal(li.normal, -li.wi));
+        let end = ptOffsetOriginScene(li.point, ptSideNormal(li.normal, -li.wi));
         ray = rtSegment(origin, end, 0.0, 0.0);
     } else {
         ray = RtRay(origin, 0.0, li.wi, PT_FAR);
@@ -972,7 +972,7 @@ fn ptwfSampleLdMedium(p: vec3f, wo: vec3f, id: u32, pixelSeed: u32, sampleIndex:
     }
     var ray: RtRay;
     if (li.distance < 1.0e30) {
-        let end = ptOffsetOrigin(li.point, ptSideNormal(li.normal, -li.wi));
+        let end = ptOffsetOriginScene(li.point, ptSideNormal(li.normal, -li.wi));
         ray = rtSegment(p, end, 0.0, 0.0);
     } else {
         ray = RtRay(p, 0.0, li.wi, PT_FAR);
@@ -1052,7 +1052,7 @@ fn ptwfRestirLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: P
     let origin = ptOffsetOriginErr(p, ptSideNormal(ng, li.wi), pe);
     var ray: RtRay;
     if (li.distance < 1.0e30) {
-        let end = ptOffsetOrigin(li.point, ptSideNormal(li.normal, -li.wi));
+        let end = ptOffsetOriginScene(li.point, ptSideNormal(li.normal, -li.wi));
         ray = rtSegment(origin, end, 0.0, 0.0);
     } else {
         ray = RtRay(origin, 0.0, li.wi, PT_FAR);
