@@ -70,6 +70,8 @@ export interface SceneCopyBuffers {
   readonly textures?: SceneTextureBuffers;
   /** The scene copy has textured emitters (`SceneCopyOptions.texturedEmitters`): a kernel must be built with `integrator.texturedEmitters` to render it. */
   readonly texturedEmitters?: boolean;
+  /** True when the scene copy carries a light grid (`lightSelection: 'grid'`, R5): the kernel must be built with `integrator.lightGrid`. */
+  readonly lightGrid?: boolean;
   destroy(): void;
 }
 
@@ -197,6 +199,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
       ...(copy.punctual ? { punctual: true } : {}),
       ...(textures ? { textures } : {}),
       ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
+      ...(copy.lightGrid ? { lightGrid: true } : {}),
       destroy() {
         packed.destroy();
         destroySceneTextures(textures);
@@ -224,6 +227,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     ...(copy.punctual ? { punctual: true } : {}),
     ...(textures ? { textures } : {}),
     ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
+    ...(copy.lightGrid ? { lightGrid: true } : {}),
     destroy() {
       table.destroy();
       data.destroy();

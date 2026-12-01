@@ -40,6 +40,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
     ...(scene.copy.punctual ? { punctual: true } : {}),
     envSampling: envMap ? 'importance' : 'uniform',
     ...(envMap && scene.copy.envSampler !== 'cdf' ? { envSampler: scene.copy.envSampler } : {}),
+    ...(scene.copy.lightGrid ? { lightGrid: true } : {}),
     ...(alphaMask ? { alphaMask } : {}),
     ...(alphaBlend ? { alphaBlend } : {}),
     ...extra,
