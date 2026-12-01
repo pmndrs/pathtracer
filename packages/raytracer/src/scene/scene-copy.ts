@@ -56,7 +56,7 @@ import {
 } from './lights.ts';
 import { buildEnvMapTable, envMapMean } from './env-map.ts';
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialTable, unpackMaterial, type RtMaterial, type RtMaterialInput } from './material.ts';
-import { TEXTURE_RECORD_VEC4S, buildSceneTextures, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
+import { buildSceneTextures, textureRecordVec4s, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureSlot, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 
 export interface SceneCopyMesh extends SurfaceMeshInput {
   /** bvh's per-triangle materials (by original triangle number; 0xffff = none, then the instance's applies). */
@@ -235,6 +235,26 @@ function checkMaterialTextures(materials: readonly RtMaterial[], textures: reado
   });
 }
 
+/**
+ * P1.4c1: a texture with a uv transform that a material reads as its normal map gets the tangent frame turned in the shader (`normalMapFrameMatrix`);
+ * the same texture read as anything else would be rotated too, so that mix is refused (give the second use its own input).
+ */
+function markNormalMaps(materials: readonly RtMaterial[], textures: SceneTextures): void {
+  if (!textures.transforms) return;
+  const asNormal = new Set<number>();
+  const asOther = new Set<number>();
+  for (const m of materials) {
+    if (m.normalTexture !== TEXTURE_SLOT_NONE) asNormal.add(m.normalTexture);
+    for (const slot of [m.baseColorTexture, m.emissionTexture, m.roughnessMetalTexture]) if (slot !== TEXTURE_SLOT_NONE) asOther.add(slot);
+  }
+  for (const slot of asNormal) {
+    const s = textures.slots[slot] as TextureSlot;
+    if (!s.uvTransform) continue;
+    if (asOther.has(slot)) throw new RangeError(`scene copy: texture ${slot}${s.label ? ` (${s.label})` : ''} has a uv transform and is read both as a normal map and as another map; give each use its own texture input`);
+    s.normalMap = true;
+  }
+}
+
 /** Builds the scene copy. A full rebuild: incremental updates are a follow-up. */
 export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const { meshes, instances } = input;
@@ -257,6 +277,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const textureInputs = input.textures ?? [];
   const textures = textureInputs.length > 0 ? buildSceneTextures(textureInputs, options.textures) : null;
   checkMaterialTextures(materials, textureInputs);
+  if (textures) markNormalMaps(materials, textures);
 
   // Surface section: the slice-1 builder, re-laid under the bigger header.
   const surface = buildSurfaceTable(meshes, instances, textures ? { ...options.surface, positions: true } : options.surface);
@@ -290,7 +311,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const materialBase = SCENE_HEADER_VEC4S + surfaceBodyVec4s;
   const lightBase = materialBase + (materials.length + 1) * MATERIAL_RECORD_VEC4S;
   const textureBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
-  const totalVec4s = textureBase + (textures ? textures.slots.length * TEXTURE_RECORD_VEC4S : 0);
+  const textureStride = textureRecordVec4s(textures?.transforms);
+  const totalVec4s = textureBase + (textures ? textures.slots.length * textureStride : 0);
   const table = new Uint32Array(Math.max(totalVec4s, 1) * 4);
   table.set(surface.table.subarray(SURFACE_TABLE.HEADER_VEC4S * 4), SCENE_HEADER_VEC4S * 4);
 
@@ -332,7 +354,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   table.set(materialWords, materialBase * 4);
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
 
-  textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * TEXTURE_RECORD_VEC4S) * 4));
+  textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * textureStride) * 4, !!textures.transforms));
 
   // Header.
   const h = (word: number, value: number) => {

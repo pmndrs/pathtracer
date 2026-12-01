@@ -465,25 +465,74 @@ ${cases}
         }
     }`;
   }
+  // P1.4c1: with uv transforms a slot is three vec4u (base record, then the 2x3 matrix, then (m4 m5, magnification, flags)); `rtTexRecord` returns the base record
+  // with the table index of the matrix in `.w` (the mip count, which no shader code reads), so every caller keeps passing the record it got.
+  const xf = !!o.layout.transforms;
+  const recordFn = xf
+    ? `fn rtTexRecord(slot: u32) -> vec4u {
+    let i = rtSceneTable[3].z + slot * 3u;
+    var r = rtSceneTable[i];
+    r.w = i + 1u;
+    return r;
+}
+
+fn rtTexUv(r: vec4u, uv: vec2f) -> vec2f {
+    let a = bitcast<vec4f>(rtSceneTable[r.w]);
+    let b = bitcast<vec4f>(rtSceneTable[r.w + 1u]);
+    return vec2f(a.x * uv.x + a.y * uv.y + a.z, a.w * uv.x + b.x * uv.y + b.y);
+}`
+    : `fn rtTexRecord(slot: u32) -> vec4u {
+    return rtSceneTable[rtSceneTable[3].z + slot];
+}`;
+  const sampleFn = xf
+    ? `fn rtTexFetch(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
+${lookup}
+}
+
+fn rtTexSampleRecord(r: vec4u, uvMesh: vec2f, lod: f32) -> vec4f {
+    var t = rtTexFetch(r, rtTexUv(r, uvMesh), lod);
+    let b = rtSceneTable[r.w + 1u];
+    let a = bitcast<vec4f>(rtSceneTable[r.w]);
+    if ((b.w & 1u) != 0u) {
+        // A normal map read through a uv transform: turn (x, y) into the mesh's tangent frame (rtTexNormalXf in texture.ts, normalMapFrameMatrix).
+        let bf = bitcast<vec4f>(b);
+        let det = a.x * bf.x - a.y * a.w;
+        let sg = select(1.0, -1.0, det < 0.0);
+        let lt = length(vec2f(bf.x, a.w));
+        let lb = length(vec2f(a.y, a.x));
+        if (abs(det) > 1.0e-20 && lt > 0.0 && lb > 0.0) {
+            let x = t.x * 2.0 - 1.0;
+            let y = t.y * 2.0 - 1.0;
+            t.x = 0.5 * (sg * (bf.x * x / lt + a.y * y / lb)) + 0.5;
+            t.y = 0.5 * (sg * (a.w * x / lt + a.x * y / lb)) + 0.5;
+        }
+    }
+    return t;
+}`
+    : `fn rtTexSampleRecord(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
+${lookup}
+}`;
+  const lodFn = xf
+    ? `fn rtTexLodOf(r: vec4u, footprint: f32) -> f32 {
+    let texels = footprint * bitcast<f32>(rtSceneTable[r.w + 1u].z) * sqrt(f32((r.z & 0xffffu) * (r.z >> 16u)));
+    return max(log2(max(texels, 1.0e-8)), 0.0);
+}`
+    : `fn rtTexLodOf(r: vec4u, footprint: f32) -> f32 {
+    let texels = footprint * sqrt(f32((r.z & 0xffffu) * (r.z >> 16u)));
+    return max(log2(max(texels, 1.0e-8)), 0.0);
+}`;
   return /* wgsl */ `
 ${decls.join('\n')}
 
-fn rtTexRecord(slot: u32) -> vec4u {
-    return rtSceneTable[rtSceneTable[3].z + slot];
-}
+${recordFn}
 
-fn rtTexSampleRecord(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
-${lookup}
-}
+${sampleFn}
 
 fn rtTexSample(slot: u32, uv: vec2f, lod: f32) -> vec4f {
     return rtTexSampleRecord(rtTexRecord(slot), uv, lod);
 }
 
-fn rtTexLodOf(r: vec4u, footprint: f32) -> f32 {
-    let texels = footprint * sqrt(f32((r.z & 0xffffu) * (r.z >> 16u)));
-    return max(log2(max(texels, 1.0e-8)), 0.0);
-}
+${lodFn}
 
 fn rtApplyMaterialTextures(m: RtMaterial, uv: vec2f, footprint: f32) -> RtMaterial {
     var o = m;
