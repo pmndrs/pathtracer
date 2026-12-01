@@ -241,7 +241,9 @@ describe('wavefront WGSL (P3.1)', () => {
     const frame = ptWavefrontBuild(caps, { format: {}, layout, integrator: { frame: true, sampler: 'bluenoise', restir: { gi: {} } }, prune: false, shortenNames: false, minify: false } as never);
     expect(frame.shade.code.replace(/\s+/g, '')).toContain('ptFrameBounce(path,n,ptGiDist)'.replace(/\s+/g, ''));
     expect(() => ptWavefrontBuild(caps, { ...(gi as object), refill: true } as never)).toThrow(/plain scheduler/);
-    expect(() => ptWavefrontBuild(caps, { ...variants['frame-tex']!, integrator: { restir: { gi: {} } } })).toThrow(/texture/);
+    // textures are supported (P5.4: the passes decode x2 with a ray cone); alpha MASK stays refused on the wavefront, as for DI
+    expect(() => ptWavefrontBuild(caps, { ...variants['frame-tex']!, integrator: { restir: { gi: {} } } })).not.toThrow();
+    expect(() => ptWavefrontBuild(caps, { ...variants['frame-tex']!, integrator: { restir: { gi: {} }, alphaMask: true } })).toThrow(/alpha MASK/);
   });
 });
 

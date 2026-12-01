@@ -93,11 +93,30 @@ describe('ReSTIR GI options and text', () => {
     for (const v of gi) expect(di.has(v)).toBe(false);
   });
 
+  it('textures: x2 and the vertex behind it decode their textures with a ray cone; cutouts are walked through and tested in the shadow rays (P5.4)', () => {
+    const plain = ptRestirWgsl({ restir: { gi: {} } });
+    expect(plain).not.toContain('ptGiClosest');
+    expect(plain).not.toContain('ptVisibleMasked');
+    const tex = ptRestirWgsl({ restir: { gi: {} }, textures: true, textureLod: 'cone' });
+    expect(tex).toContain('ptGiClosest');
+    expect(tex).toContain('rtApplyMaterialTextures');
+    const walk = (t: string): string => t.slice(t.indexOf('fn ptGiClosest'), t.indexOf('fn ptGiEmpty'));
+    expect(walk(tex)).not.toContain('PT_MASK_SKIPS');
+    const mask = ptRestirWgsl({ restir: { gi: {} }, textures: true, alphaMask: true });
+    expect(walk(mask)).toContain('skips > PT_MASK_SKIPS');
+    expect(mask).toContain('ptVisibleMasked(rtSegment(origin, end, 0.0, 0.0), RT_MASK_ALL)');
+    // policies that keep indirect cutouts solid (opaqueIndirect) leave the walk out of the secondary rays but still test the shadow rays exactly
+    const solid = ptRestirWgsl({ restir: { gi: {} }, textures: true, alphaMask: true, alphaPolicy: 'opaqueIndirect' });
+    expect(walk(solid)).not.toContain('PT_MASK_SKIPS');
+    expect(solid).toContain('ptVisibleMasked(rtSegment');
+  });
+
   it('refuses what it cannot do', () => {
     const base = { restir: {}, nee: true };
     const why = (o: object) => ptRestirUnsupported({ integrator: { restir: { gi: {} }, ...o } });
     expect(why({})).toBeNull();
-    expect(why({ textures: true })).toMatch(/textured/);
+    expect(why({ textures: true })).toBeNull();
+    expect(why({ textures: true, alphaMask: true })).toBeNull();
     expect(why({ envSampling: 'none' })).toMatch(/light-sampled/);
     expect(ptRestirGiUnsupported({ ...resolveIntegratorOptions({ restir: {} }), restirGi: false })).toMatch(/not set/);
     void base;
