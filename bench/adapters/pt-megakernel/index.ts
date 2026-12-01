@@ -356,6 +356,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.sunAngularRadius !== undefined ? { sunAngularRadius: settings.sunAngularRadius } : {}),
         vndf: settings.vndf ?? 'standard',
         transport: settings.transport ?? 'radiance',
+        ...(settings.msCompensation === 'turquin' ? { msCompensation: 'turquin' } : {}),
         ...(settings.maxDepth !== undefined ? { maxDepth: settings.maxDepth } : {}),
         ...(settings.maxVolumeDepth !== undefined ? { maxVolumeDepth: settings.maxVolumeDepth } : {}),
         ...(settings.rrStartDepth !== undefined ? { rrStartDepth: settings.rrStartDepth } : {}),
