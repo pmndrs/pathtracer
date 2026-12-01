@@ -78,7 +78,9 @@ export const decodeImageWithCanvas: GltfImageDecoder = async (bytes, mimeType) =
   return { width, height, data: new Uint8Array(pixels.data.buffer, pixels.data.byteOffset, pixels.data.byteLength) };
 };
 
-const SLOT_INFOS = (m: NonNullable<GltfJson['materials']>[number]) => [m.pbrMetallicRoughness?.baseColorTexture, m.pbrMetallicRoughness?.metallicRoughnessTexture, m.normalTexture, m.emissiveTexture];
+const SLOT_INFOS = (m: NonNullable<GltfJson['materials']>[number]) => [m.pbrMetallicRoughness?.baseColorTexture, m.pbrMetallicRoughness?.metallicRoughnessTexture, m.normalTexture, m.emissiveTexture,
+  m.extensions?.KHR_materials_transmission?.transmissionTexture, m.extensions?.KHR_materials_clearcoat?.clearcoatTexture, m.extensions?.KHR_materials_clearcoat?.clearcoatRoughnessTexture,
+  m.extensions?.KHR_materials_specular?.specularTexture, m.extensions?.KHR_materials_specular?.specularColorTexture, m.extensions?.KHR_materials_sheen?.sheenColorTexture, m.extensions?.KHR_materials_sheen?.sheenRoughnessTexture];
 
 /** Images that a mapped texture slot uses (the ones worth decoding). */
 function usedImages(json: GltfJson): number[] {

@@ -121,7 +121,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     const packedCopy = packSceneCopy(copy);
     const packed = device.createBuffer({ label: `${label} packed`, size: Math.max(16, packedCopy.byteLength), usage: STORAGE | COPY_DST | (options.copySrc ? COPY_SRC : 0) });
     device.queue.writeBuffer(packed, 0, packedCopy.words.buffer as ArrayBuffer, packedCopy.words.byteOffset, packedCopy.words.byteLength);
-    const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
+    const textures = copy.textures ? withExtFlag(uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc), copy.textureLayout) : undefined;
     return {
       packing,
       packed,
@@ -144,7 +144,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   };
   const table = make('table', copy.table);
   const data = make('data', copy.data);
-  const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
+  const textures = copy.textures ? withExtFlag(uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc), copy.textureLayout) : undefined;
   return {
     packing,
     table,
@@ -257,6 +257,12 @@ export function rtSceneCopyBindGroupEntries(buffers: SceneCopyBuffers, firstBind
     t.samplers.forEach((sampler, i) => entries.push({ binding: next + t.views.length + i, resource: sampler }));
   }
   return entries;
+}
+
+/** P1.4c5: the uploaded textures' layout says whether the scene copy has the extension texture table (kernels check it in `setScene`). */
+function withExtFlag(textures: SceneTextureBuffers, layout: TextureLayout | null): SceneTextureBuffers {
+  if (layout?.ext) Object.assign(textures.layout, { ext: true });
+  return textures;
 }
 
 /** Layout entries of the scene copy's bindings: table, data (one binding when `packing` is 'packed'), then (when `textures` is given, `arrays` binding) the texture arrays and their samplers. A `table` layout adds none: the pipeline layout needs `usesResourceTable` instead (`rtUsesResourceTable`). */

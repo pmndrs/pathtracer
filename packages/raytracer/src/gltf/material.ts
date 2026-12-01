@@ -347,5 +347,10 @@ export function openPbrToRtMaterial(params: OpenPbrParams, texture: (key: string
     thinWalled: m.geometryThinWalled, doubleSided: m.doubleSided, emissionTwoSided: m.emissionTwoSided,
     ...(baseColorTexture !== undefined ? { baseColorTexture } : {}), ...(roughnessMetalTexture !== undefined ? { roughnessMetalTexture } : {}),
     ...(normalTexture !== undefined ? { normalTexture } : {}), ...(emissionTexture !== undefined ? { emissionTexture } : {}),
+    // P1.4c5 extension maps (the record has no room for them: `buildSceneCopy` writes them to the extension table).
+    ...(tex(m.transmissionTexture) !== undefined ? { transmissionTexture: tex(m.transmissionTexture)! } : {}), ...(tex(m.clearcoatTexture) !== undefined ? { coatTexture: tex(m.clearcoatTexture)! } : {}),
+    ...(tex(m.clearcoatRoughnessTexture) !== undefined ? { coatRoughnessTexture: tex(m.clearcoatRoughnessTexture)! } : {}), ...(tex(m.specularTexture) !== undefined ? { specularWeightTexture: tex(m.specularTexture)! } : {}),
+    ...(tex(m.specularColorTexture) !== undefined ? { specularColorTexture: tex(m.specularColorTexture)! } : {}), ...(tex(m.sheenColorTexture) !== undefined ? { sheenColorTexture: tex(m.sheenColorTexture)! } : {}),
+    ...(tex(m.sheenRoughnessTexture) !== undefined ? { sheenRoughnessTexture: tex(m.sheenRoughnessTexture)! } : {}),
   };
 }

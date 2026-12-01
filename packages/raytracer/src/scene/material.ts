@@ -27,7 +27,7 @@
  *     w29-31  thin film (P2.27): weight, thickness in micrometres, ior, f32 each; all 0 when the weight is 0 (the decode then gives the defaults 0, 0.5, 1.4).
  *             Subsurface has no slot yet.
  */
-import { LUMA, TEXTURE_SLOT_NONE } from './constants.ts';
+import { EXT_TEXTURE_FIELDS, LUMA, TEXTURE_SLOT_NONE, type ExtTextureField } from './constants.ts';
 
 export type Rgb3 = [number, number, number];
 
@@ -134,6 +134,17 @@ export interface RtMaterial {
   roughnessMetalTexture: number;
   normalTexture: number;
   emissionTexture: number;
+  /**
+   * Extension texture slots (P1.4c5, `EXT_TEXTURE_FIELDS`; TEXTURE_SLOT_NONE = none). They do NOT live in the 128-byte record (it is full): `buildSceneCopy` writes them to the
+   * extension texture table, and `packMaterial` / `unpackMaterial` ignore them. glTF channels: transmission R, clearcoat R, clearcoat roughness G, specular A, specular colour RGB, sheen colour RGB, sheen roughness A.
+   */
+  transmissionTexture: number;
+  coatTexture: number;
+  coatRoughnessTexture: number;
+  specularWeightTexture: number;
+  specularColorTexture: number;
+  sheenColorTexture: number;
+  sheenRoughnessTexture: number;
   /** KHR_materials_dispersion (20 / Abbe number; P5): the IOR of the dielectric varies with wavelength (Cauchy law through `ior` at 587.56 nm); only the spectral mode reads it. 0 = none. */
   dispersion: number;
   /** OpenPBR `thin_film_weight` (coverage, [0, 1]); 0 = no film. */
@@ -188,6 +199,13 @@ export function defaultMaterial(): RtMaterial {
     roughnessMetalTexture: TEXTURE_SLOT_NONE,
     normalTexture: TEXTURE_SLOT_NONE,
     emissionTexture: TEXTURE_SLOT_NONE,
+    transmissionTexture: TEXTURE_SLOT_NONE,
+    coatTexture: TEXTURE_SLOT_NONE,
+    coatRoughnessTexture: TEXTURE_SLOT_NONE,
+    specularWeightTexture: TEXTURE_SLOT_NONE,
+    specularColorTexture: TEXTURE_SLOT_NONE,
+    sheenColorTexture: TEXTURE_SLOT_NONE,
+    sheenRoughnessTexture: TEXTURE_SLOT_NONE,
     dispersion: 0,
     thinFilmWeight: 0,
     thinFilmThickness: 0.5,
@@ -382,10 +400,42 @@ export function unpackMaterial(words: ArrayLike<number>, wordOffset = 0): RtMate
     roughnessMetalTexture: w(MATERIAL_WORD.texturesA) >>> 16,
     normalTexture: w(MATERIAL_WORD.texturesB) & 0xffff,
     emissionTexture: w(MATERIAL_WORD.texturesB) >>> 16,
+    transmissionTexture: TEXTURE_SLOT_NONE,
+    coatTexture: TEXTURE_SLOT_NONE,
+    coatRoughnessTexture: TEXTURE_SLOT_NONE,
+    specularWeightTexture: TEXTURE_SLOT_NONE,
+    specularColorTexture: TEXTURE_SLOT_NONE,
+    sheenColorTexture: TEXTURE_SLOT_NONE,
+    sheenRoughnessTexture: TEXTURE_SLOT_NONE,
     thinFilmWeight: film ? f(MATERIAL_THIN_FILM_WORDS.first) : 0,
     thinFilmThickness: film ? f(MATERIAL_THIN_FILM_WORDS.first + 1) : 0.5,
     thinFilmIor: film ? f(MATERIAL_THIN_FILM_WORDS.first + 2) : 1.4,
   };
+}
+
+/** Does the material name any extension texture (so the scene copy needs the extension table)? */
+export function usesExtTextures(m: Pick<RtMaterial, ExtTextureField>): boolean {
+  return EXT_TEXTURE_FIELDS.some((f) => m[f] !== TEXTURE_SLOT_NONE);
+}
+
+/** Writes the extension texture slots of one material as `EXT_TEXTURE_VEC4S` vec4u (4 words) at `words[wordOffset]`; lane 7 is spare (none). */
+export function packMaterialExt(material: Pick<RtMaterial, ExtTextureField>, words: Uint32Array, wordOffset = 0): void {
+  for (let i = 0; i < 4; i++) words[wordOffset + i] = 0xffffffff;
+  EXT_TEXTURE_FIELDS.forEach((field, lane) => {
+    const slot = textureSlot(material[field], field);
+    const at = wordOffset + (lane >> 1);
+    words[at] = lane & 1 ? ((words[at] as number) & 0xffff) | (slot << 16) : ((words[at] as number) & 0xffff0000) | slot;
+    words[at] = (words[at] as number) >>> 0;
+  });
+}
+
+/** Twin of the WGSL `rtMaterial` ext fetch. */
+export function unpackMaterialExt(words: ArrayLike<number>, wordOffset = 0): Record<ExtTextureField, number> {
+  const out = {} as Record<ExtTextureField, number>;
+  EXT_TEXTURE_FIELDS.forEach((field, lane) => {
+    out[field] = (((words[wordOffset + (lane >> 1)] as number) >>> 0) >>> ((lane & 1) * 16)) & 0xffff;
+  });
+  return out;
 }
 
 /** GGX alpha of a material's specular lobe (contract `roughnessToAlpha`: roughness^2). */

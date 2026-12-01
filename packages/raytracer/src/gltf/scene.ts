@@ -17,7 +17,7 @@
 import { compose, cross3, determinant3, multiply, transformPoint } from './math.ts';
 import { gltfMaterialToOpenPbr } from './material.ts';
 import type { GltfMaterialJson, GltfOpenPbrResult, GltfTextureInfo } from './material.ts';
-import type { OpenPbrParams } from './openpbr.ts';
+import type { OpenPbrExtTextureKey, OpenPbrParams } from './openpbr.ts';
 import { gltfLocalMatrix as localMatrix, gltfReadAccessor as readAccessor, gltfRootNodes as rootNodes } from './read.ts';
 import type { GltfJson } from './read.ts';
 
@@ -41,8 +41,14 @@ export interface GltfSceneOptions {
 /** The four texture slots the scene copy's materials have, in the order a material's uv set is chosen. */
 export const GLTF_TEXTURE_SLOTS = ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture'] as const;
 export type GltfTextureSlot = (typeof GLTF_TEXTURE_SLOTS)[number];
-type TextureSlot = GltfTextureSlot;
-const SRGB_SLOTS: ReadonlySet<TextureSlot> = new Set(['baseColorTexture', 'emissiveTexture']);
+/**
+ * The extension maps the scene copy has slots for (P1.4c5): the `OpenPbrParams` key, the glTF channel it reads and its colour space. Not here (a note says so): the clearcoat
+ * normal map, the volume thickness map (a thin-wall proxy, the path tracer traces the real interior), iridescence, anisotropy, diffuse transmission, occlusion (a path tracer computes it).
+ */
+export const GLTF_EXT_TEXTURE_SLOTS = ['transmissionTexture', 'clearcoatTexture', 'clearcoatRoughnessTexture', 'specularTexture', 'specularColorTexture', 'sheenColorTexture', 'sheenRoughnessTexture'] as const satisfies readonly OpenPbrExtTextureKey[];
+export type GltfExtTextureSlot = (typeof GLTF_EXT_TEXTURE_SLOTS)[number];
+type TextureSlot = GltfTextureSlot | GltfExtTextureSlot;
+const SRGB_SLOTS: ReadonlySet<TextureSlot> = new Set<TextureSlot>(['baseColorTexture', 'emissiveTexture', 'specularColorTexture', 'sheenColorTexture']);
 
 export interface GltfUvTransform { offset: readonly [number, number]; rotation: number; scale: readonly [number, number] }
 
@@ -216,6 +222,12 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
     const infos: [TextureSlot, GltfTextureInfo | undefined][] = [
       ['baseColorTexture', pmr.baseColorTexture], ['metallicRoughnessTexture', pmr.metallicRoughnessTexture], ['normalTexture', m.normalTexture], ['emissiveTexture', m.emissiveTexture],
     ];
+    const ext = m.extensions;
+    infos.push(
+      ['transmissionTexture', ext?.KHR_materials_transmission?.transmissionTexture], ['clearcoatTexture', ext?.KHR_materials_clearcoat?.clearcoatTexture], ['clearcoatRoughnessTexture', ext?.KHR_materials_clearcoat?.clearcoatRoughnessTexture],
+      ['specularTexture', ext?.KHR_materials_specular?.specularTexture], ['specularColorTexture', ext?.KHR_materials_specular?.specularColorTexture],
+      ['sheenColorTexture', ext?.KHR_materials_sheen?.sheenColorTexture], ['sheenRoughnessTexture', ext?.KHR_materials_sheen?.sheenRoughnessTexture],
+    );
     const slots: GltfSceneMaterial['slots'] = {};
     const used: { slot: TextureSlot; texCoord: number; transform: GltfUvTransform }[] = [];
     for (const [slot, info] of infos) {
@@ -229,7 +241,7 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
       used.push({ slot: target, ...uv });
     }
     const out: GltfSceneMaterial = { index, ...(m.name !== undefined ? { name: m.name } : {}), converted, params: { ...converted.params }, slots, notes: mNotes };
-    for (const slot of GLTF_TEXTURE_SLOTS) if (slots[slot]) out.params[slot] = slots[slot]!.key;
+    for (const slot of [...GLTF_TEXTURE_SLOTS, ...GLTF_EXT_TEXTURE_SLOTS]) if (slots[slot]) out.params[slot] = slots[slot]!.key;
     if (used.length > 0) {
       const first = used[0]!;
       out.texCoord = first.texCoord;
@@ -238,7 +250,7 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
       if (conflict) mNotes.push(`textures read different uv sets or transforms (${first.slot} vs ${conflict.slot}): the scene copy has one uv set per mesh, ${first.slot}'s is used`);
     }
     // Texture slots that have no scene-copy slot: report, never silently drop.
-    const mapped = new Set(['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture']);
+    const mapped = new Set<string>([...GLTF_TEXTURE_SLOTS, ...GLTF_EXT_TEXTURE_SLOTS]);
     const dropped = converted.textures.filter((t) => !mapped.has(t));
     if (dropped.length) mNotes.push(`texture slots not mapped (no scene-copy slot): ${dropped.join(', ')}`);
     return out;

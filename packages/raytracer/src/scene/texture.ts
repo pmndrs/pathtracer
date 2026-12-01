@@ -109,6 +109,8 @@ export interface TextureLayout {
   buckets: ReadonlyArray<Pick<TextureBucket, 'width' | 'height' | 'colorSpace' | 'wrap' | 'layers' | 'mipLevels'>>;
   /** `table`: the arrays live in a resource table (P1.4c2). Absent = `arrays` (the key is left out so `arrays` layouts keep their shape). */
   binding?: 'table';
+  /** P1.4c5: the scene copy has the extension texture table (`SCENE_FLAG.extTextures`); `rtMaterial` fills the extension slots and `rtApplyMaterialTextures` applies them. Absent = no such maps (the key is left out so every other layout and kernel keeps its text). */
+  ext?: true;
 }
 
 export const TEXTURE_RECORD_VEC4S = 1;
