@@ -1,5 +1,6 @@
 export * from './contract/conventions.ts';
 export * from './contract/ray.ts';
+export * from './contract/finite.ts';
 export * from './contract/frame.ts';
 export * from './caps/index.ts';
 export * from './noise/bluenoise.ts';
