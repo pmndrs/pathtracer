@@ -10,6 +10,8 @@
  * `ptAccum` / `ptCounters` that the scheduler declares.
  */
 
+import { rtFiniteWgsl, rtIsFiniteF32 } from '@pmndrs/raytracer';
+
 /** Interface of the L3 path hooks, typed by this struct, not by `@pmndrs/gi`'s types. */
 export interface PtHooksOptions {
   /**
@@ -68,6 +70,8 @@ export const PT_COUNTER = {
   nodeVisits: 3,
   /** First of the termination reasons (`PT_TERM`): word `reasons + reason`. Counts of paths per reason. */
   reasons: 4,
+  /** P2.16 policy events (`integrator.nonFinite` / `sampleClamp`): the low 16 bits count dropped non-finite contributions, the high 16 bits clamped ones (sums over samples; each wraps at 65535). */
+  policy: 11,
 } as const;
 /** Why a path ended. Words `PT_COUNTER.reasons + PT_TERM.x`; they sum to the sample count. */
 export const PT_TERM = { escaped: 0, absorbed: 1, maxDepth: 2, rr: 3, hook: 4, invalid: 5, maskOverflow: 6 } as const;
@@ -92,6 +96,10 @@ export interface PtOutputsFlags {
   aovs: boolean;
   frame?: boolean;
   materials?: { features: { layered?: boolean } } | null;
+  /** P2.16 (`ResolvedIntegratorOptions`): the helper `ptTame` is appended when either is on. */
+  nonFinite?: 'keep' | 'zero';
+  sampleClamp?: 'none' | 'all' | 'indirect';
+  sampleClampMax?: number;
 }
 
 /** `ptHookUpdateFlag` in TypeScript: is the path of pixel (x, y) in sample `sample` an update path? */
@@ -389,9 +397,64 @@ fn ptCountEnd(pixel: u32, depth: u32, reason: u32) {
 `;
 }
 
+/** A WGSL f32 literal for `x` (finite): `10` -> `10.0`, `1e30` stays an exponent form (`1e+30`). */
+function wgslF32(x: number): string {
+  const t = String(Math.fround(x));
+  return /[.e]/.test(t) ? t : `${t}.0`;
+}
+
+/**
+ * P2.16 policy helper: `ptTame(c, depth, pixel)` returns the contribution `c` (RGB, already multiplied by the path throughput) after the non-finite test and the luminance clamp.
+ * `depth` is the number of scattering vertices before the light's own connection (emission / sky: the path's depth when it is reached; next-event light: the shading vertex's
+ * index), so `depth >= 1` is indirect light. Both schedulers call it per contribution. With `counters` it also counts into word `PT_COUNTER.policy`.
+ */
+export function ptPolicyWgsl(flags: { nonFinite?: 'keep' | 'zero'; sampleClamp?: 'none' | 'all' | 'indirect'; sampleClampMax?: number; counters?: boolean }): string {
+  const zero = flags.nonFinite === 'zero';
+  const clamp = flags.sampleClamp === 'all' || flags.sampleClamp === 'indirect';
+  if (!zero && !clamp) return '';
+  const count = (inc: string): string => (flags.counters ? `\n        ptCounters[pixel * PT_COUNTER_WORDS + ${PT_COUNTER.policy}u] += ${inc};` : '');
+  const max = flags.sampleClampMax ?? 10;
+  return `${zero ? rtFiniteWgsl() : ''}${clamp ? `
+const PT_CLAMP_FROM: u32 = ${flags.sampleClamp === 'all' ? 0 : 1}u;
+const PT_CLAMP_MAX: f32 = ${wgslF32(max)};
+` : ''}
+fn ptTame(c: vec3f, depth: u32, pixel: u32) -> vec3f {
+    var r = c;${zero ? `
+    if (!rtIsFinite3(r)) {${count('1u')}
+        return vec3f(0.0);
+    }` : ''}${clamp ? `
+    if (depth >= PT_CLAMP_FROM) {
+        let l = dot(r, vec3f(0.2126, 0.7152, 0.0722));
+        if (l > PT_CLAMP_MAX) {
+            r = r * (PT_CLAMP_MAX / l);${count('65536u')}
+        }
+    }` : ''}
+    return r;
+}
+`;
+}
+
+/** TS twin of `ptTame` (tests, the CPU side of the A/B): the contribution after the policy, and what it did. */
+export function ptTameF32(c: readonly [number, number, number], depth: number, flags: { nonFinite?: 'keep' | 'zero'; sampleClamp?: 'none' | 'all' | 'indirect'; sampleClampMax?: number }): { value: [number, number, number]; zeroed: boolean; clamped: boolean } {
+  const f = (x: number): number => Math.fround(x);
+  let r: [number, number, number] = [f(c[0]), f(c[1]), f(c[2])];
+  if (flags.nonFinite === 'zero' && !r.every((x) => rtIsFiniteF32(x))) return { value: [0, 0, 0], zeroed: true, clamped: false };
+  const from = flags.sampleClamp === 'all' ? 0 : flags.sampleClamp === 'indirect' ? 1 : Infinity;
+  const max = f(flags.sampleClampMax ?? 10);
+  if (depth >= from) {
+    const l = f(f(f(0.2126 * r[0]) + f(0.7152 * r[1])) + f(0.0722 * r[2]));
+    if (l > max) {
+      const k = f(max / l);
+      r = [f(r[0] * k), f(r[1] * k), f(r[2] * k)];
+      return { value: r, zeroed: false, clamped: true };
+    }
+  }
+  return { value: r, zeroed: false, clamped: false };
+}
+
 /** Everything the enabled outputs add after the shading modules, or '' (then nothing at all is appended). */
 export function ptOutputsWgsl(flags: PtOutputsFlags, countersBinding: number | null, frameStore: PtFramePlaneStore = 'buffer'): string {
-  const parts = [ptAovWgsl({ aovs: flags.aovs, hooks: !!flags.hooks, frame: !!flags.frame }), flags.frame ? ptFrameWgsl(frameStore) : '', ptHooksWgsl(flags.hooks, { layered: !!flags.materials?.features.layered }), flags.counters && countersBinding !== null ? ptCountersWgsl(countersBinding) : ''].filter((p) => p !== '');
+  const parts = [ptAovWgsl({ aovs: flags.aovs, hooks: !!flags.hooks, frame: !!flags.frame }), flags.frame ? ptFrameWgsl(frameStore) : '', ptHooksWgsl(flags.hooks, { layered: !!flags.materials?.features.layered }), flags.counters && countersBinding !== null ? ptCountersWgsl(countersBinding) : '', ptPolicyWgsl({ ...flags, counters: flags.counters && countersBinding !== null })].filter((p) => p !== '');
   return parts.join('\n');
 }
 
@@ -452,6 +515,10 @@ export interface PtCounterSummary {
   extensionRays: number;
   shadowRays: number;
   nodeVisits: number;
+  /** P2.16: dropped non-finite contributions per path (sample), 0 without the policy. */
+  nonFinite: number;
+  /** P2.16: clamped contributions per path (sample), 0 without a clamp. */
+  clamped: number;
   /** Fraction of paths per termination reason (`PT_TERM_NAMES`); sums to 1. */
   reasons: Record<(typeof PT_TERM_NAMES)[number], number>;
 }
@@ -461,8 +528,15 @@ export function ptSummarizeCounters(raw: Uint32Array, width: number, height: num
   const total = Math.max(1, n * samples);
   const sum = new Float64Array(PT_COUNTER_WORDS);
   for (let p = 0; p < n; p++) for (let w = 0; w < PT_COUNTER_WORDS; w++) sum[w]! += raw[p * PT_COUNTER_WORDS + w] as number;
+  let nonFinite = 0;
+  let clamped = 0;
+  for (let p = 0; p < n; p++) {
+    const w = raw[p * PT_COUNTER_WORDS + PT_COUNTER.policy] as number;
+    nonFinite += w & 0xffff;
+    clamped += w >>> 16;
+  }
   const reasons = Object.fromEntries(PT_TERM_NAMES.map((name, i) => [name, (sum[PT_COUNTER.reasons + i] as number) / total])) as PtCounterSummary['reasons'];
-  return { depth: (sum[PT_COUNTER.depth] as number) / total, extensionRays: (sum[PT_COUNTER.extensionRays] as number) / total, shadowRays: (sum[PT_COUNTER.shadowRays] as number) / total, nodeVisits: (sum[PT_COUNTER.nodeVisits] as number) / total, reasons };
+  return { depth: (sum[PT_COUNTER.depth] as number) / total, extensionRays: (sum[PT_COUNTER.extensionRays] as number) / total, shadowRays: (sum[PT_COUNTER.shadowRays] as number) / total, nodeVisits: (sum[PT_COUNTER.nodeVisits] as number) / total, nonFinite: nonFinite / total, clamped: clamped / total, reasons };
 }
 
 /** One float per pixel of word `word` divided by `samples` (a heatmap / PFM image of a counter). */

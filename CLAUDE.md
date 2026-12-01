@@ -113,6 +113,8 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Non-finite pixels are excluded from every metric and counted; the viewer shows them magenta.
 - Metal fma contraction broke watertight triangle tests in bvh (fixed there as `bvhEdgeFunction`). Any new
   triangle/box test must pass the bvh watertight oracle on Apple.
+- Never test NaN / infinity with a float comparison in WGSL: on Apple/Metal `x != x` caught 0 of 6 NaN patterns and `x - x != 0.0` missed both infinities (`--page finite-check`). Use
+  `rtIsFinite` (`packages/raytracer/src/contract/finite.ts`, exponent bits through `bitcast<u32>`); append `rtFiniteWgsl()` to a module that needs it.
 - WGSL has no single-dispatch "last workgroup" handoff guarantee (downsampler learned this). Use separate dispatches.
 - Windows DXC compile time blows up with shader size; keep generated kernels under ~50 KB WGSL.
 - Bindless (`chromium-experimental-sampling-resource-table`) is textures-only and not on macOS yet.
@@ -463,6 +465,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Optional integrator outputs (R10 hooks, R4 counters, AOVs; `integrator/outputs-wgsl.ts`): their template text must emit nothing (no blank line, no `\n`) when off. Two traps hit while adding them: a gated block ending in a
   newline placed before the original newline adds a blank line (the megakernel stayed identical but the wavefront shade kernel grew by one `\n`), so put the leading `\n` inside the gate for end-of-line additions
   (`x;${on ? `\n    y;` : ''}`). `node bench/size-snapshot.ts` now writes the `wf-*` wavefront kernels too (`bench/kernel-variants.ts` `wavefrontKernelVariants`): `diff -r` two snapshot directories, ignore `Only in`.
+- Firefly / non-finite policy (P2.16, `integrator.nonFinite` / `sampleClamp`, `ptTame` in `outputs-wgsl.ts`, docs/internal/design/firefly-policy.md): every radiance add goes through `ptTame(value, depth, pixel)`; a NEW add site
+  in either scheduler must be wrapped too (`addRadiance` / `addPure` / `shadowQueue` do it) or it silently escapes the policy. To inject a NaN in a check (`--page policy-check`) the bit pattern must be a RUNTIME value
+  (`bitcast<f32>(select(0x7fc00000u, 0u, v.depth > 1000u))`): a constant `bitcast<f32>(0x7fc00000u)` fails to compile ("value nan cannot be represented as 'f32'"). `'all'` clamps visible emitters (Cornell lamp: -17% at limit 10): use `'indirect'`.
+  The counters pack both policy counts into word 11 (low 16 / high 16 bits), so `PT_COUNTER_WORDS` and every counters kernel stay unchanged.
 - AOVs live in the TAIL of the accumulation buffer (`width * height` radiance vec4s, then 2 vec4 per pixel), not in their own binding: the wavefront shade kernel is at 8 of the 10 storage buffers per stage on Apple
   (scene 2 + 6 io), so hooks can add 2 buffers there (1 with counters), 4 in the megakernel (`--page pt-outputs-check --args check=budget`); with the scene copy packed (P3.11) 3 (2) and 5 (4): the page prints both, `_packed` keys. `readImage` copies only the first `width * height * 16` bytes.
 - The Cornell red wall's four corners are not coplanar and its mesh has smooth vertex normals: test its AOV normal against the wall within ~0.02, never exactly. Minified kernel text has no spaces around `,` `)` `(` (`@group(2)@binding(3)var<storage,read_write> x`): regex tests need `\s*`.
@@ -752,6 +758,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   References for it are OUR OWN plain tracer at the chain's path length (maxDepth 2, no RR) rendered at the DISPLAY size; the pbrt / Mitsuba references are 8 vertices, a different expectation (sponza-white at maxDepth 2 has mean luma 0.173 against 0.241 at the scene's 8 vertices: 28% darker).
 - The upscaler's darkening (N11.5) depends on input noise: fed the noise-free reference it reads +0.2%; behind SVGF (residual noise) -7%; fed the raw 1-spp frame -90% (it clips the noisy highlights). Never feed it a raw 1-spp frame, and judge a chain
   bias only at the stage that has the input noise of the real chain. The `control` scenario of `realtime-pipeline` is the noise-free test.
+- Two kernels on one film (issue #40, `PtMegakernel.adoptFilm(primary)` + `adoptFrameState(from)`, `NrcCache.createRenderVariant` / `useRenderVariant`, `NrcPipelineSession.setMovingClamp`): the second kernel uses the first's accumulator / planes, so never `setFilm` either side
+  afterwards, and a switch must copy camera, previous camera, jitter, frame index, seed and limits (`adoptFrameState`) or the next frame restarts the sampler sequence. A clamp that no contribution reaches (`sampleClampMax` 1e30) still differs from the single kernel by a few ulp-level values per
+  clamped frame (different compiled text), so a bit-equality check of the switch needs `noop` against `off` on the RAW stage and a repeat of `off` as the floor (`--page moving-clamp-check`). Inline NRC training gathers through the same tamed value as the pixel: a clamped kernel trains on clamped light (V506).
+- The upscaler's `deltaTime` (pmndrs/upscaler 0.6.0, `PipelineArm.post({ deltaTime })`) only drives its pre-exposure adaptation; with that off or inside its dead band the output is bit-identical for any frame time (`moving-clamp-check scenarios=delta`, with the auto pre-exposure on-vs-off control).
 - An emitter seen directly by the primary ray breaks the demodulated chain: the albedo factor of an emissive black material is the floor (1e-3), so the diffuse plane holds emission / 1e-3 (4.8e5 for L = 480, f16 clamp 65000 in `pipePack`) and SVGF spreads it.
   `sponza-lamps` keeps its lamps at 1 m facing down (below eye level, only their black backs are visible) for that reason; a scene with visible lamps needs emission outside the demodulated planes (open, realtime.md section 5).
 - ReSTIR keeps the Owen-Sobol sampler in `mode: 'realtime'` (modes.ts, the passes do not bind the blue-noise texture yet), so with ReSTIR the frames are not blue-noise: the on/off comparison in `realtime-pipeline` also changes the sampler.

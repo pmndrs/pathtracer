@@ -147,6 +147,25 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
   /** First non-specular albedo + normal and the primary viewZ, accumulated like radiance in the tail of the accumulation buffer (`readAovs`). Default false: the kernel text is unchanged. */
   aovs?: boolean;
   /**
+   * Non-finite policy (P2.16, outside reference mode; docs/internal/design/firefly-policy.md). `'keep'` (default): a NaN or infinite sample contribution is added as it is,
+   * today's behaviour and the reference setting; one such value poisons its pixel's whole sum. `'zero'`: every contribution added to the radiance (emission, sky, next-event light,
+   * terminate hook, ReSTIR GI term) is tested by exponent bits (`rtIsFinite3`: Metal's fast-math may fold a float NaN test) and DROPPED as a whole when any lane is non-finite; the
+   * path continues, so a non-finite throughput still zeroes every later contribution of that path. Counted in `ptCounters` (low 16 bits of word `PT_COUNTER.policy`) with `counters`.
+   * Both schedulers; refused with `volumes` (the medium sites are not covered). Default `'keep'`: every kernel text is unchanged.
+   */
+  nonFinite?: 'keep' | 'zero';
+  /**
+   * Firefly clamp (P2.16, BIASED: it removes light, never for reference renders). `'none'` (default): the kernel text is unchanged. `'all'`: every contribution is limited to
+   * `sampleClampMax` in luminance (Rec. 709) by scaling its RGB, so hue is kept. `'indirect'`: the same for contributions that went through at least one scattering vertex
+   * (emission or sky seen at depth >= 1, next-event light at vertex >= 1); the first-vertex direct light and the emitters / sky seen directly are never clamped (the common
+   * real-time choice). Per contribution (beta times the light sample), not per path. A clamp does not repair a NaN: pair it with `nonFinite: 'zero'`. Both schedulers; the
+   * counted clamps are the high 16 bits of word `PT_COUNTER.policy`. Refused with `volumes`, `spectral` (the lanes are wavelengths), and with `frame` + `'all'` (the demodulated
+   * planes would no longer sum to the beauty).
+   */
+  sampleClamp?: 'none' | 'all' | 'indirect';
+  /** `sampleClamp`: the luminance limit of one contribution, scene-referred (default 10, the clamp three-gpu-pathtracer ships for indirect light). Must be positive and finite. */
+  sampleClampMax?: number;
+  /**
    * Where the primary hit comes from (P3.6). `'trace'` (default): a camera ray, traced; no V-buffer code at all (the kernel text is unchanged). `'vbuffer'`: the engine
    * rasterised a visibility buffer (`vbuffer.ts`: instance + triangle + material + barycentrics per pixel) and the kernel resolves the primary hit from it; the engine owns
    * the sub-pixel jitter (`setVbufferJitter`), the camera-ray sampler pair is not consumed, bounces trace as usual. Needs `layout.positions`; the wavefront scheduler needs
@@ -263,6 +282,11 @@ export interface ResolvedIntegratorOptions {
   hooks: PtHooksOptions | null;
   counters: boolean;
   aovs: boolean;
+  /** P2.16 non-finite policy. */
+  nonFinite: 'keep' | 'zero';
+  /** P2.16 firefly clamp ('none' = no clamp code). */
+  sampleClamp: 'none' | 'all' | 'indirect';
+  sampleClampMax: number;
   primary: PtPrimary;
   cameraJitter: 'sampler' | 'engine';
   /** R1: `'off'` (full material everywhere: no code changes), `'branch'` (megakernel and wavefront primary kernel: `depth >= lodDepth` at run time), `'always'` (wavefront secondary shade kernel). */
@@ -333,13 +357,22 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
     if (o.volumes.adaptive && !o.volumes.outputs) throw new Error('integrator.volumes.adaptive needs integrator.volumes.outputs (the done flag lives in its accumulator tail)');
     if (o.volumes.outputs && o.accumulate === false) throw new Error('integrator.volumes.outputs needs accumulate (the outputs are sums over samples)');
   }
+  const nonFinite = o.nonFinite ?? 'keep';
+  const sampleClamp = o.sampleClamp ?? 'none';
+  const sampleClampMax = o.sampleClampMax ?? 10;
+  if (nonFinite !== 'keep' && nonFinite !== 'zero') throw new RangeError(`integrator.nonFinite must be 'keep' or 'zero', got ${String(nonFinite)}`);
+  if (sampleClamp !== 'none' && sampleClamp !== 'all' && sampleClamp !== 'indirect') throw new RangeError(`integrator.sampleClamp must be 'none', 'all' or 'indirect', got ${String(sampleClamp)}`);
+  if (sampleClamp !== 'none' && !(sampleClampMax > 0 && Number.isFinite(sampleClampMax))) throw new RangeError(`integrator.sampleClampMax must be positive and finite, got ${sampleClampMax}`);
+  if ((nonFinite === 'zero' || sampleClamp !== 'none') && o.volumes) throw new Error('integrator.nonFinite / sampleClamp cannot be combined with integrator.volumes yet (the medium radiance sites are not covered)');
+  if (sampleClamp !== 'none' && o.spectral) throw new Error('integrator.sampleClamp cannot be combined with integrator.spectral (the lanes are wavelengths, not RGB: a luminance clamp has no meaning there)');
+  if (sampleClamp === 'all' && o.frame) throw new Error("integrator.sampleClamp 'all' cannot be combined with integrator.frame (the demodulated planes would no longer sum to the beauty); use 'indirect'");
   const alphaMixedMask = o.alphaMixedMask ?? 0x04;
   const alphaTransmit = o.alphaTransmit ?? 0.5;
   if (alphaShadow === 'transmit' && !(alphaTransmit >= 0 && alphaTransmit <= 1)) throw new RangeError(`integrator.alphaTransmit must be in [0, 1], got ${alphaTransmit}`);
   const spectral = resolveSpectralOptions(o.spectral);
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, aovs: o.aovs ?? false, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -632,8 +665,13 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const hooks = o.hooks;
   // The optional radiance callback (`ptOnRadiance`): call sites only when the hook text defines it, so every other kernel keeps its exact text.
   const onRadiance = ptHookWantsRadiance(o.hooks);
-  const addRadiance = (value: string, index: string, indent: string): string =>
-    onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(pxIndex, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
+  // P2.16: with a non-finite policy or a clamp every contribution goes through `ptTame(value, vertex depth, pixel)` first (the kernel text is unchanged without one)
+  const policy = o.nonFinite === 'zero' || o.sampleClamp !== 'none';
+  const tame = (value: string, d: string): string => (policy ? `ptTame(${value}, ${d}, pxIndex)` : value);
+  const addRadiance = (value0: string, index: string, indent: string, d = 'depth'): string => {
+    const value = tame(value0, d);
+    return onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(pxIndex, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
+  };
   const counters = o.counters;
   const aovs = o.aovs;
   const restir = o.restir;
@@ -644,12 +682,14 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const emitMirror = o.frameEmission === 'mirror';
   const fm = o.frameMedia; // V7.4: the camera ray's single scattering goes to the emission plane
   const pureCond = emitMirror ? 'fPure' : 'depth == 0u';
-  const addPure = (value: string, index: string, indent: string): string =>
-    !emit
-      ? addRadiance(value, index, indent)
+  const addPure = (value0: string, index: string, indent: string): string => {
+    const value = tame(value0, 'depth');
+    return !emit
+      ? addRadiance(value0, index, indent)
       : onRadiance
         ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    if (${pureCond}) {\n${indent}        fEmit += ptAdded;\n${indent}    } else {\n${indent}        radiance += ptAdded;\n${indent}    }\n${indent}    ptOnRadiance(pxIndex, sampleIndex, ${index}, ptHookFlags${o.hooks?.radianceEmissionFlag ? ` | select(0u, PT_HOOK_RADIANCE_EMISSION, ${pureCond})` : ''}, ptAdded);\n${indent}}\n`
         : `${indent}if (${pureCond}) {\n${indent}    fEmit += ${value};\n${indent}} else {\n${indent}    radiance += ${value};\n${indent}}\n`;
+  };
   const bn = o.sampler === 'bluenoise';
   const vb = o.primary === 'vbuffer';
   // The hit comes from a V-buffer texel: the engine's texture (`vb`) or the one the ReSTIR G-buffer pass wrote (`restir.sharedHit`).
@@ -907,7 +947,7 @@ ${spec ? `    ptSpecBegin(ptSample2D(pixelSeed, sampleIndex, 1u).x);
     let origin = ptParams.origin.xyz;
     var ray = RtRay(origin, 0.0, normalize(ptParams.forward.xyz + ptParams.right.xyz * ndc.x + ptParams.up.xyz * ndc.y), PT_FAR);
 
-${counters || aovs || hooks || restir || frame || vspg ? `    let pxIndex = px.y * dims.x + px.x;
+${counters || aovs || hooks || restir || frame || vspg || policy ? `    let pxIndex = px.y * dims.x + px.x;
 ` : ''}${counters ? `    var termReason = 0u;
 ` : ''}${aovs ? `    var aovDone = false;
 ` : ''}${frame ? `${emit ? `    var fEmit = vec3f(0.0);
@@ -1109,18 +1149,18 @@ ${aniso ? `        var frame = ptFrameFromNormal(${shadingNormal});
 ` : `        let frame = ptFrameFromNormal(${shadingNormal});
 `}        let wo = ptToLocal(frame, -ray.direction);
         if (PT_NEE && ${fuzz ? '(!ptBsdfIsDelta(bp) || ptFuzzActive(wo.z))' : '!ptBsdfIsDelta(bp)'}) {
-${addRadiance(`beta * ptSampleLd(surf.position, surf.positionError, hit.normal, frame, wo, bp, pixelSeed, sampleIndex, vertex${counters || restir ? ', pxIndex' : ''}${vol ? ', medIn, medOut' : ''})`, 'vertex', '            ')}        }
+${addRadiance(`beta * ptSampleLd(surf.position, surf.positionError, hit.normal, frame, wo, bp, pixelSeed, sampleIndex, vertex${counters || restir ? ', pxIndex' : ''}${vol ? ', medIn, medOut' : ''})`, 'vertex', '            ', 'vertex')}        }
 
 ${gi ? `        if (vertex == 0u && !ptBsdfIsDelta(bp)) {
             // ReSTIR GI: the final reservoir stands for everything after this vertex (the 2-bounce estimate); the DI term above is the direct light.
-            radiance += beta * ptRestirGiLi(surf.position, frame, wo, bp, pxIndex);
+            radiance += ${tame('beta * ptRestirGiLi(surf.position, frame, wo, bp, pxIndex)', '1u')};
 ${frame ? `            fBounce = ptGiDist;
 ` : ''}${term(7)}            break;
         }
 
 ` : ''}${hooks ? `        let hv = ${ptHookVertexExpr({ x: 'px.x', y: 'px.y', pixel: 'pxIndex', sampleIndex: 'sampleIndex' }, hooks)};
         if (ptOnVertex(hv) == PT_HOOK_TERMINATE) {
-${addRadiance('beta * ptTerminate(hv)', 'vertex + 1u', '            ')}${term(4)}            break;
+${addRadiance('beta * ptTerminate(hv)', 'vertex + 1u', '            ', 'vertex')}${term(4)}            break;
         }
 
 ` : ''}        let dirU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_BSDF_DIRECTION));

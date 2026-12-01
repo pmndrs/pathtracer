@@ -689,7 +689,11 @@ type Stage = 'trainingPaths' | 'trainSteps' | 'renderPass' | 'inference';
 
 export class NrcCache {
   readonly device!: GPUDevice;
-  readonly render!: PtMegakernel;
+  /** The kernel that renders (and trains inline) now: the base kernel, or the variant while `useRenderVariant(true)` (issue #40). */
+  render!: PtMegakernel;
+  private renderBase!: PtMegakernel;
+  private renderVariant: PtMegakernel | null = null;
+  private makeRenderVariant!: ((integrator: NonNullable<PtMegakernelOptions['integrator']>) => Promise<PtMegakernel>) | null;
   /** Replay training only. */
   readonly trainer!: PtMegakernel | null;
   /** The network (`model: 'mlp'`), null for the hash grid. */
@@ -913,10 +917,48 @@ export class NrcCache {
       hash.setCameraPosition(film.camera.position);
     }
 
+    // Issue #40: a second render kernel of different text (a firefly clamp) on the same film, accumulator, hook buffers and training state.
+    const makeRenderVariant = inline
+      ? async (integrator: NonNullable<PtMegakernelOptions['integrator']>): Promise<PtMegakernel> => {
+          const v = await PtMegakernel.create(device, caps, { ...hooked('nrc render variant'), integrator: { ...plain.options.integrator, hooks, ...integrator } });
+          v.setScene(...sceneBuffers);
+          v.adoptFilm(render);
+          v.setHookBindGroup(device.createBindGroup({
+            layout: v.hookBindGroupLayout as GPUBindGroupLayout,
+            entries: [paramsEntry(M + 1), ...[queries, queryCount, trainVerts].map((buffer, i) => ({ binding: i + 1, resource: { buffer } })), ...(displayHook?.entries ?? [])],
+          }));
+          return v;
+        }
+      : null;
     return new NrcCache({
+      renderBase: render, makeRenderVariant,
       device, render, trainer, mlp, hash, spatial, settings: s, width: film.width, height: film.height, trainPaths, hookParams, trainGroups, trainVerts, trainRadiance, tailPred, trainSet, trainCount, tailCount, queries, preds, queryCount, box, normalizedBox, recordVec4,
       targetsPipeline, finishPipeline, resolvePipeline, targetsGroup, finishGroup, resolveGroup, tailInferGroup, renderInferGroup, trainHookGroup, targetParams, resolveParams, fixupPipeline, fixupGroup, fixupParams, queryCapacity,
     });
+  }
+
+  /**
+   * Builds a second render kernel from the same options with `integrator` merged over them (e.g. `sampleClamp: 'indirect'`), on the base kernel's film (`PtMegakernel.adoptFilm`),
+   * hook bindings and training buffers. Inline training only. `useRenderVariant` switches between the two; the switch resets nothing (the network, the hash grid, the
+   * accumulator and the frame counter are shared, the camera / frame state is copied across). The hook sees the variant's own radiance: a clamp therefore also clamps what
+   * the inline training paths gather (their targets and the fix-up read the same values), see TASKS N11.13.
+   */
+  async createRenderVariant(integrator: NonNullable<PtMegakernelOptions['integrator']>): Promise<void> {
+    if (!this.makeRenderVariant) throw new Error('NrcCache.createRenderVariant: inline training only');
+    this.renderVariant?.destroy();
+    this.renderVariant = await this.makeRenderVariant(integrator);
+  }
+
+  /** Switch the render pass to the variant (true) or the base kernel (false); a no-op without a variant. */
+  useRenderVariant(on: boolean): void {
+    const next = on && this.renderVariant ? this.renderVariant : this.renderBase;
+    if (next === this.render) return;
+    next.adoptFrameState(this.render);
+    this.render = next;
+  }
+
+  get renderVariantActive(): boolean {
+    return this.renderVariant !== null && this.render === this.renderVariant;
   }
 
   /** What stores the cache, for logs: the network's inference backend and precision, or the hash grid's size. */
@@ -1229,7 +1271,8 @@ export class NrcCache {
   }
 
   destroy(): void {
-    this.render.destroy();
+    this.renderBase.destroy();
+    this.renderVariant?.destroy();
     this.trainer?.destroy();
     this.mlp?.destroy();
     this.spatial?.destroy();
