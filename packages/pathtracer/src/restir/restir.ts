@@ -10,7 +10,7 @@
  * ray), the blue-noise texture (`sampler: 'bluenoise'`: the G-buffer pass draws the same jitter pair as the shade pass) and the layered-albedo correction texture.
  * `setInputs` hands the views over; the megakernel does it before every encode.
  */
-import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtPackSceneAccess, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, type Caps, type RtTripLog, type RtWgslBuild } from '@pmndrs/raytracer';
+import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, type Caps, type RtTripLog, type RtWgslBuild } from '@pmndrs/raytracer';
 import { PT_TRIP_LOG_BYTES, ptCheckStorageBuffers, ptDecodeTripLog, ptTripFlushWgsl, ptTripLogDeclWgsl } from '../integrator/trip-log.ts';
 import { ptCameraBasis, type PtCameraBasis, type PtLookAtCamera } from '../integrator/camera.ts';
 import { PT_BLUENOISE_BINDING } from '../integrator/dimensions.ts';
@@ -76,8 +76,7 @@ export function ptRestirBuild(caps: Caps, options: BuildOptions, part: 'di' | 'g
   // P1.13a: with `walkTripBudget` every entry flushes its invocation's walk trips once, after the body (the log is one more storage binding of the passes' group 2).
   const trip = resolved.walkTripBudget !== null;
   const ours = [...parts, ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : []), trip ? ptRestirTripWgsl(passes, entries) : passes].join('\n');
-  const packed = (options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed';
-  const { code, map } = rtTransformWgsl(`${raytracer}\n${packed ? rtPackSceneAccess(ours) : ours}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: part === 'gi' ? [...PT_RESTIR_GI_ENTRIES] : [...PT_RESTIR_ENTRIES] });
+  const { code, map } = rtTransformWgsl(`${raytracer}\n${rtApplyScenePacking(ours, options.scenePacking ?? DEFAULT_SCENE_PACKING)}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: part === 'gi' ? [...PT_RESTIR_GI_ENTRIES] : [...PT_RESTIR_ENTRIES] });
   return { code, map };
 }
 

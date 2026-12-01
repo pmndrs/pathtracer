@@ -13,8 +13,8 @@ import type { RtTraceValidateOptions } from '../trace/validate.ts';
 import { rtSceneStorageBuffers, sceneFormatOf } from '../trace/modules.ts';
 import { DEFAULT_WALK_PACKING, rtPackWalk, type RtPackedWalk, type WalkPacking } from '../trace/walk-packing.ts';
 import type { ResolvedSceneFormat } from '../trace/modules.ts';
-import { uploadSceneCopy } from './gpu.ts';
-import type { RtMipGenerator, SceneCopyBuffers } from './gpu.ts';
+import { chooseSceneCopyPacking, uploadSceneCopy } from './gpu.ts';
+import type { ChooseScenePackingOptions, RtMipGenerator, SceneCopyBuffers } from './gpu.ts';
 import { buildSceneCopy } from './scene-copy.ts';
 import type { SceneCopy, SceneCopyInput } from './scene-copy.ts';
 import type { SceneCopyPacking } from './constants.ts';
@@ -33,6 +33,12 @@ export interface GpuSceneOptions {
    * The packed buffer is a copy (`trace` stays for the batch tracers), and must fit one storage binding: see `rtPackWalk`.
    */
   walkPacking?: WalkPacking;
+  /**
+   * Opt in to chunked data (P1.4e): when the scene copy does not fit one storage binding, split the data over K bindings (`chooseSceneCopyPacking`, base = `packing`'s table placement).
+   * `true` = defaults; an object passes `chunkWordsLog2` / `otherStorageBuffers` / `stageLimit` / `bindingLimit`. Kernels then must be built with `scene.packing` (they are, through `ptSceneOptions`).
+   * Without it a scene over the binding limit throws as before. Ignored with an explicit chunked `packing`.
+   */
+  chunkData?: boolean | Omit<ChooseScenePackingOptions, 'base'>;
   /** Hit positions from the triangle's vertices (default true) or from `origin + t * direction` (false: a smaller scene copy). */
   positions?: boolean;
   /**
@@ -88,7 +94,11 @@ export async function buildGpuScene(device: GPUDevice, input: SceneCopyInput, op
   const copy = buildSceneCopy({ ...input, options: { ...input.options, surface: { ...input.options?.surface, positions: options.positions ?? true } } });
   const walkPacking = options.walkPacking ?? DEFAULT_WALK_PACKING;
   const walk = walkPacking === 'packed' ? rtPackWalk(device, trace, { label }) : null;
-  const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(options.packing ? { packing: options.packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });
+  const chunk = options.chunkData
+    ? chooseSceneCopyPacking(device, copy, { ...(options.chunkData === true ? {} : options.chunkData), ...(options.packing === 'split' || options.packing === 'packed' ? { base: options.packing } : {}) })
+    : undefined;
+  const packing = options.packing && options.packing !== 'split' && options.packing !== 'packed' ? options.packing : chunk ?? options.packing;
+  const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(packing ? { packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });
   const format = sceneFormatOf({ nodeFormat: trace.nodeFormat, triangleLeaves: trace.triangleLeaves, positionLayout: trace.positionLayout });
   const total = rtSceneStorageBuffers({ format, scenePacking: buffers.packing, walkPacking });
   const copyBuffers = total - rtSceneStorageBuffers({ format, walkPacking, copy: false });
