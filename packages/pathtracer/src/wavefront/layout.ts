@@ -49,6 +49,12 @@ export const PTWF_INIT = 0xffffffff;
 /** Words of the counter array: `[Q0, Q1, shadow0, shadow1, idle]` (idle = slots that finished a path and wait for a refill, batch mode only). */
 export const PTWF_COUNTERS = 5;
 export const PTWF_COUNT_IDLE = 4;
+/**
+ * P1.13a (`integrator.walkTripBudget`): the walk trip log is the TAIL of the counter array, four words at `PTWF_TRIP_WORD` (`trip-log.ts`: trips, invocations, ~first id, spare).
+ * Both kernels with a walk (intersect, shadow) already bind the counters, so the log costs no storage binding. Zero = empty.
+ */
+export const PTWF_TRIP_WORD = 8;
+export const PTWF_TRIP_WORDS = 4;
 /** Bytes of the indirect args buffer: main dispatch at 0, shadow dispatch at 16, refill dispatch at 32 (batch refill). */
 export const PTWF_ARGS_BYTES = 48;
 export const PTWF_ARGS_MAIN = 0;
@@ -68,6 +74,8 @@ export interface PtwfStateOptions {
   textures: boolean;
   /** P5 media (V270): the path carries its volume random stream, medium id and interface skip count in section 4 (16 B, shared with the medium / cone slot); shadow rays get a 4th section. */
   volumes?: boolean;
+  /** P1.13a: the counter buffer carries the walk trip log in its tail (`integrator.walkTripBudget`). */
+  tripLog?: boolean;
 }
 
 /** vec4s per path in the state buffer. */
@@ -86,7 +94,7 @@ export function ptwfBufferBytes(paths: number, o: PtwfStateOptions): { state: nu
   const hit = paths * PTWF_HIT_VEC4 * 16;
   const shadow = paths * (o.volumes ? PTWF_SHADOW_VEC4 + 1 : PTWF_SHADOW_VEC4) * 16;
   const queue = paths * 3 * 4;
-  const counters = PTWF_COUNTERS * 4;
+  const counters = (o.tripLog ? PTWF_TRIP_WORD + PTWF_TRIP_WORDS : PTWF_COUNTERS) * 4;
   return { state, hit, shadow, queue, counters, total: state + hit + shadow + queue + counters };
 }
 
