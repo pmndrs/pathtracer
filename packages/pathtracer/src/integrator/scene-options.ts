@@ -10,7 +10,7 @@
  * metalness per texel, so a textured metal compiles both lobes and the stochastic mix whatever its factor says.
  */
 import { ALPHA_MODE, createMaterial } from '@pmndrs/raytracer';
-import type { GpuScene, RtMaterialInput } from '@pmndrs/raytracer';
+import type { GpuScene, RtMaterialInput, SceneCopyPacking } from '@pmndrs/raytracer';
 import { ptMaterialFeatures } from '../bsdf/adapter.ts';
 import type { PtLayeredOptions } from '../bsdf/layered.ts';
 import type { PtIntegratorOptions } from './integrator-wgsl.ts';
@@ -23,6 +23,11 @@ export interface PtSceneOptionsOverrides extends Partial<Omit<PtMegakernelOption
   layered?: PtLayeredOptions;
   /** Extra material records that count for the compiled lobes only (e.g. `mtlxKernelOptions`' probes: a generated MaterialX program can switch a lobe on). */
   materialProbes?: readonly RtMaterialInput[];
+}
+
+function ptScenePacking(packing: GpuScene['packing']): SceneCopyPacking {
+  if (packing === 'shared') throw new Error("ptSceneOptions: the path tracers read a scene copy of their own; a scene built with walkPacking 'shared' keeps it in the shared buffer (issue #36, inline modules only)");
+  return packing;
 }
 
 /** Kernel options for `PtMegakernel.create` / `PtWavefront.create` that match `scene`, with `overrides` merged in. */
@@ -40,5 +45,5 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
     ...extra,
     materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
   };
-  return { ...rest, format: scene.format, layout: scene.copy.layout, textures: scene.copy.textureLayout ?? null, scenePacking: scene.packing, integrator };
+  return { ...rest, format: scene.format, layout: scene.copy.layout, textures: scene.copy.textureLayout ?? null, scenePacking: ptScenePacking(scene.packing), integrator };
 }

@@ -228,6 +228,41 @@ mask for the whole batch. Per-ray masks would need a 4 B field, and the 32 B ray
 - **Speed/quality:** none (one negation). **Setting:** no; an API name, decided once.
 - **Settle it:** naming only. If it confuses, rename to `rtUnoccluded` rather than flip the polarity.
 
+## Packed walk (issue #36, `walkPacking: 'packed'`, V365)
+
+Host kernels (reflections, G-buffer consumers, probe bakers) paste `rtModuleWgsl` into a pass that already binds its own storage buffers, and a default
+device allows 8 per stage. The walk costs 3 (4 with indexed leaves), the packed scene copy 1. Packed walk: 1, so walk + scene copy = 2.
+
+**What is built (our side only, bvh unchanged).** bvh's walk declares `bvhTraceNodes: array<vec4u>` (`array<vec4f>` for `f32` nodes),
+`bvhTraceTriangles: array<vec4f>` (`array<vec4u>` with indexed leaves), `bvhTraceTopLevel: array<vec4u>`, `bvhTracePositions: array<vec4f>` (indexed only), all
+read through `name[expr]`, with no `arrayLength` and no array passed to a function (`walk-packing.test.ts` checks every node format and both leaf formats, and
+`rtPackWalkAccess` throws when a name appears outside an index). So the text is rewritten the way `rtPackSceneAccess` does it: `name[e]` ->
+`rtWalk[rtWalk[0].k + e]`, floats through `bitcast<vec4f>`. The header vec4u holds the first vec4 index of each part. The buffer is made by `rtPackWalk`,
+a compute pass that copies the four source buffers (it only needs STORAGE usage, which they have because the walk binds them) into `rtWalk`; `update(encoder)`
+repacks after a `SceneTrees` update or refit. Because the copy is a compute pass, `SceneTrees.traceBuffers` (GPU built, not COPY_SRC) packs as well as `uploadTraceScene`'s buffers.
+
+**What bvh would need to make it cheaper** (not done; bvh is read-only here): (1) a single-binding walk text (`traceModuleWgsl({ packed: true })`) so the rewrite is not
+ours to keep in step with its WGSL; (2) a packed upload (`uploadTraceScene(device, scene, label, { packed: true })`) that writes one buffer straight from the CPU
+data, no second copy; (3) `SceneTrees` building into one packed buffer (or giving its buffers COPY_SRC), so a dynamic scene needs no repack pass each update.
+The header trick needs no bvh support. Until then the packed walk keeps the sources alive (twice the walk memory) and must fit one storage binding.
+
+**Option 2 of the issue: the walk AND the scene copy in ONE buffer (`walkPacking: 'shared'`, V595).** `rtShared: array<vec4u>` = [H0 | H1 | table | data |
+nodes | triangles | top level | positions]. H0 is the walk's four offsets (what `rtWalk`'s header holds), H1 the packed scene header's words with absolute offsets
+(`dataBase`, `tableBase`, `dataWords`, `totalVec4s`). The scene copy's table keeps a COMPILE-TIME base (`SHARED_TABLE_BASE_VEC4S` = 2, `rtShared[e + 2u]`, exactly the
+packed scene copy's `rtScene[e + 1u]` shifted by the header), its data is reached through `rtShared[1].x` (the packed `rtSceneWord`), the walk through
+`rtShared[0].k`; so a scene read costs what a packed one does and a walk read what a packed walk does. Order table, data, walk (not walk first) is what keeps the table
+base constant. The generated scene text is unchanged (it is still written against `rtSceneTable` / `rtSceneData`); `rtPackSceneAccess(source, 'shared')` and
+`rtPackWalkAccess(walk, 'rtShared')` do the two rewrites, and the scene's own declaration is left out (`rtSceneBindingsWgsl` with `packing: 'shared'`). The default,
+`split` and `packed` kernels are byte-identical to before (80 module texts, `node bench/size-snapshot.ts`, 355 files). Textures: a shared scene copy has NO buffer
+bindings, so `rtSceneBufferBindings('shared')` = 0 and the texture arrays start at the scene slot's `firstBinding` (the walk's binding is at `traceSlot`).
+`uploadSceneCopy(..., { packing: 'shared' })` uploads the textures only; `rtPackShared(device, trace, copy)` writes table and data from the CPU and copies the walk with the
+`rtPackWalk` compute pass. The 128 MiB binding cap now applies to the SUM (error with every part's size, suggests the two-buffer layout). `writeScene(device, copy)` rewrites
+the scene part in place if the table length is unchanged and the data fits its region (the walk sits behind both: it cannot grow in place). Not supported: `PtMegakernel`,
+`PtWavefront` (they read a scene copy of their own; `ptSceneOptions` throws), the batch tracers (walk only).
+
+**Open:** the cost of the extra index add and header load per walk read (quiet-pass row P1.14), and the flaky `bvh4-single-instanced` row of `trace-core`, which
+fails the same way on the split walk (see TASKS P1.14).
+
 ## Not in this slice
 
 L2 `rtShade`, the material/light scene copy (D4) replacing the surface table, L3, reflections moving onto the core

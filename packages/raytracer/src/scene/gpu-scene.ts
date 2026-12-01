@@ -8,13 +8,15 @@
  */
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene } from '@pmndrs/bvh';
 import type { NodeFormat, TraceSceneBuffers } from '@pmndrs/bvh';
-import { sceneFormatOf } from '../trace/modules.ts';
+import { rtSceneStorageBuffers, sceneFormatOf } from '../trace/modules.ts';
+import { DEFAULT_WALK_PACKING, rtPackShared, rtPackWalk, type RtPackedWalk, type RtSharedBuffer, type WalkPacking } from '../trace/walk-packing.ts';
 import type { ResolvedSceneFormat } from '../trace/modules.ts';
 import { uploadSceneCopy } from './gpu.ts';
 import type { RtMipGenerator, SceneCopyBuffers } from './gpu.ts';
 import { buildSceneCopy } from './scene-copy.ts';
 import type { SceneCopy, SceneCopyInput } from './scene-copy.ts';
-import type { SceneCopyPacking } from './constants.ts';
+import type { SceneCopyBinding, SceneCopyPacking } from './constants.ts';
+import { rtSceneBindGroupEntries } from '../trace/batch.ts';
 
 export interface GpuSceneOptions {
   /** Buffer labels. Default `'scene'`. */
@@ -23,6 +25,16 @@ export interface GpuSceneOptions {
   nodeFormat?: NodeFormat;
   /** Scene copy binding (`DEFAULT_SCENE_PACKING` when omitted). Kernels must be compiled with the same `scenePacking`. */
   packing?: SceneCopyPacking;
+  /**
+   * `'split'` (default): the walk binds bvh's three buffers (four with indexed leaves). `'packed'` (issue #36): also makes ONE packed walk buffer
+   * (`GpuScene.walk`) for host kernels that must stay under a storage-buffer budget; compile with `walkPacking: 'packed'` and bind `rtWalkBindGroupEntries(scene)`.
+   * The packed buffer is a copy (`trace` stays for the batch tracers), and must fit one storage binding: see `rtPackWalk`.
+   * `'shared'` (issue #36 option 2): ONE buffer (`GpuScene.shared`) holds the walk AND the scene copy, `packing` is then `'shared'` (no scene copy buffer; only the
+   * textures are uploaded separately) and a host kernel needs 1 storage buffer in all; compile with `walkPacking: 'shared'`, bind `rtWalkBindGroupEntries(scene)` at
+   * the walk's slot and `rtSceneCopyBindGroupEntries(scene.buffers)` (textures only) at the scene slot. `packing` must be left out or `'packed'`. The path tracers
+   * (`PtMegakernel`, `PtWavefront`) do not read it. The sum must fit one storage binding: see `rtPackShared`.
+   */
+  walkPacking?: WalkPacking;
   /** Hit positions from the triangle's vertices (default true) or from `origin + t * direction` (false: a smaller scene copy). */
   positions?: boolean;
   /** Fills texture mip levels 1+ (default: a per-device `@pmndrs/downsampler`). */
@@ -40,7 +52,20 @@ export interface GpuScene {
   readonly buffers: SceneCopyBuffers;
   /** The formats a kernel walking this scene is compiled for (`format` of `PtMegakernel`, `RtBatchTracer`, `rtModuleWgsl`). */
   readonly format: ResolvedSceneFormat;
-  readonly packing: SceneCopyPacking;
+  /** `'shared'` with `walkPacking: 'shared'` (the scene copy is in `shared`), else the scene copy's packing. */
+  readonly packing: SceneCopyBinding;
+  /** `'packed'` / `'shared'` when the walk was packed (`walk` / `shared` is set): pass it as `walkPacking` to `rtModuleWgsl` / `rtWalkEntries`. */
+  readonly walkPacking: WalkPacking;
+  /** The packed walk (`walkPacking: 'packed'`), else null. */
+  readonly walk: RtPackedWalk | null;
+  /** The shared walk + scene copy buffer (`walkPacking: 'shared'`), else null. */
+  readonly shared: RtSharedBuffer | null;
+  /**
+   * Storage buffers this scene adds to a host kernel's compute stage (walk + scene copy), known before any kernel is compiled; equals
+   * `rtModuleStorageBuffers({ ...format, walkPacking, scene: { packing, ... } })`. An indexed-leaf scene (`format.triangleLeaves`) counts its positions binding.
+   * `walk` and `copy` give the two parts.
+   */
+  readonly storageBuffers: { readonly walk: number; readonly copy: number; readonly total: number };
   destroy(): void;
 }
 
@@ -60,13 +85,29 @@ export async function buildGpuScene(device: GPUDevice, input: SceneCopyInput, op
   }
   const trace = uploadTraceScene(device, data, label);
   const copy = buildSceneCopy({ ...input, options: { ...input.options, surface: { ...input.options?.surface, positions: options.positions ?? true } } });
-  const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(options.packing ? { packing: options.packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });
+  const walkPacking = options.walkPacking ?? DEFAULT_WALK_PACKING;
+  if (walkPacking === 'shared' && options.packing && options.packing !== 'packed') throw new Error(`buildGpuScene: walkPacking 'shared' puts the scene copy in the walk's buffer; packing '${options.packing}' does not apply (leave it out)`);
+  const walk = walkPacking === 'packed' ? rtPackWalk(device, trace, { label }) : null;
+  const shared = walkPacking === 'shared' ? rtPackShared(device, trace, copy, { label }) : null;
+  const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(walkPacking === 'shared' ? { packing: 'shared' as const } : options.packing ? { packing: options.packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });
+  const format = sceneFormatOf({ nodeFormat: trace.nodeFormat, triangleLeaves: trace.triangleLeaves, positionLayout: trace.positionLayout });
+  const total = rtSceneStorageBuffers({ format, scenePacking: buffers.packing, walkPacking });
+  const copyBuffers = total - rtSceneStorageBuffers({ format, walkPacking, copy: false });
   return {
-    input, copy, trace, buffers, packing: buffers.packing,
-    format: sceneFormatOf({ nodeFormat: trace.nodeFormat, triangleLeaves: trace.triangleLeaves, positionLayout: trace.positionLayout }),
+    input, copy, trace, buffers, packing: buffers.packing, walkPacking, walk, shared,
+    format,
+    storageBuffers: { walk: total - copyBuffers, copy: copyBuffers, total },
     destroy() {
+      walk?.destroy();
+      shared?.destroy();
       trace.destroy();
       buffers.destroy();
     },
   };
+}
+
+/** The walk's bind group entries for a built scene, packed, shared or split (`rtWalkEntries({ ...scene.format, walkPacking: scene.walkPacking })` is the layout). */
+export function rtWalkBindGroupEntries(scene: Pick<GpuScene, 'trace' | 'walk' | 'shared'>, firstBinding = 0): GPUBindGroupEntry[] {
+  if (scene.shared) return scene.shared.entries(firstBinding);
+  return scene.walk ? scene.walk.entries(firstBinding) : rtSceneBindGroupEntries(scene.trace, firstBinding);
 }

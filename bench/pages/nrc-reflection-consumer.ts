@@ -132,7 +132,7 @@ async function main() {
   };
   const [cachePipeline, envPipeline] = await Promise.all([renderer(false), renderer(true)]);
   const pt = await PtMegakernel.create(device, caps, {
-    format: sceneFormatOf(provider.traceBuffers), layout: provider.sceneCopy.layout, scenePacking: provider.sceneCopyBuffers.packing,
+    format: sceneFormatOf(provider.traceBuffers), layout: provider.sceneCopy.layout, scenePacking: provider.sceneCopyBuffers.packing as 'split' | 'packed',
     integrator: { counters: true },
   });
   pt.setFilm(width, height);
