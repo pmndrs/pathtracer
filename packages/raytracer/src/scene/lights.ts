@@ -79,7 +79,50 @@ export interface RtEnvironmentLight {
   power: number;
 }
 
-export type RtLight = RtTriangleLight | RtSunLight | RtEnvironmentLight;
+/** A point light (`KHR_lights_punctual` `point`): a delta light, `intensity` in W/sr (candela taken 1:1), radiance at distance r = intensity / r^2. */
+export interface RtPointLight {
+  kind: 'point';
+  position: Vec3Tuple;
+  intensity: Rgb3;
+  /** 4 pi Y(I). */
+  power: number;
+}
+
+/**
+ * A spot light (`KHR_lights_punctual` `spot`): a point light times glTF's cone attenuation `saturate(cos * angleScale + angleOffset)^2`
+ * (`angleScale = 1 / max(0.001, cos inner - cos outer)`, `angleOffset = -cos outer * angleScale`), `cos` = dot(axis, direction from the light to the point).
+ */
+export interface RtSpotLight {
+  kind: 'spot';
+  position: Vec3Tuple;
+  /** Unit vector the spot points along (the way its light travels). */
+  axis: Vec3Tuple;
+  intensity: Rgb3;
+  cosOuter: number;
+  cosInner: number;
+  angleScale: number;
+  angleOffset: number;
+  /** Y(I) times the integral of the attenuation over the sphere. */
+  power: number;
+}
+
+export type RtLight = RtTriangleLight | RtSunLight | RtEnvironmentLight | RtPointLight | RtSpotLight;
+
+/** A point or spot light as the caller gives it (world space). `KHR_lights_punctual` defaults: inner 0, outer pi/4 (radians). */
+export type PunctualLightInput =
+  | { type: 'point'; position: readonly [number, number, number]; intensity: readonly [number, number, number] }
+  | {
+      type: 'spot';
+      position: readonly [number, number, number];
+      /** The way the spot points; normalised here. */
+      direction: readonly [number, number, number];
+      intensity: readonly [number, number, number];
+      innerConeAngle?: number;
+      outerConeAngle?: number;
+    };
+
+/** Delta lights at infinity; everything else (triangles, point and spot lights) is a bounded light in the `pbrt` selection. */
+export const isInfiniteLight = (l: RtLight): boolean => l.kind === 'sun' || l.kind === 'environment';
 
 export interface SunInput {
   /** The way the light travels (the bench `LightDesc.direction`); normalised here. */
@@ -192,7 +235,7 @@ export function lightSelectionWeights(lights: readonly RtLight[], selection: Lig
     power.map((p, i) => (pred(lights[i] as RtLight) && groupTotal > 0 ? (p / groupTotal) * share : 0));
   if (selection === 'power') return power.map((p) => p / total);
   if (selection === 'pbrt') {
-    const isInfinite = (l: RtLight) => l.kind !== 'triangle';
+    const isInfinite = isInfiniteLight;
     const nInfinite = lights.filter((l, i) => isInfinite(l) && (power[i] as number) > 0).length;
     const pArea = group((l) => !isInfinite(l));
     const slots = nInfinite + (pArea > 0 ? 1 : 0);
@@ -202,7 +245,7 @@ export function lightSelectionWeights(lights: readonly RtLight[], selection: Lig
     });
   }
   if (selection === 'kind') {
-    const kinds = ['triangle', 'sun', 'environment'] as const;
+    const kinds = ['triangle', 'sun', 'environment', 'point', 'spot'] as const;
     const present = kinds.filter((k) => group((l) => l.kind === k) > 0);
     const out = new Array<number>(lights.length).fill(0);
     for (const k of present) {
@@ -213,7 +256,7 @@ export function lightSelectionWeights(lights: readonly RtLight[], selection: Lig
   }
   const cap = selection.capped;
   if (!(cap >= 0 && cap <= 1)) throw new RangeError(`light selection: cap ${cap} must be in [0, 1]`);
-  const infinite = (l: RtLight) => l.kind !== 'triangle';
+  const infinite = isInfiniteLight;
   const pInf = group(infinite);
   const pArea = total - pInf;
   const share = pInf / total;
@@ -503,6 +546,63 @@ export function makeEnvironment(input: EnvironmentInput, sceneRadius: number, po
   };
 }
 
+/** glTF's spot cone terms from the inner and outer angles (radians): `[angleScale, angleOffset]`. */
+export function spotAngleTerms(innerConeAngle: number, outerConeAngle: number): [number, number] {
+  const scale = 1 / Math.max(0.001, Math.cos(innerConeAngle) - Math.cos(outerConeAngle));
+  return [scale, -Math.cos(outerConeAngle) * scale];
+}
+
+/** glTF's spot attenuation for `cosTheta` = dot(axis, direction from the light to the shaded point): `saturate(cos * scale + offset)^2`. */
+export function spotAttenuation(cosTheta: number, angleScale: number, angleOffset: number): number {
+  const a = Math.min(Math.max(cosTheta * angleScale + angleOffset, 0), 1);
+  return a * a;
+}
+
+/**
+ * Integral of the spot attenuation over the sphere, steradians: `2 pi` times the integral over cos in [cos outer, 1] of the squared ramp. The ramp
+ * rises over `w = 1 / angleScale`; when it has not reached 1 at the axis (inner = outer within 0.001) the cone is cut at cos = 1.
+ */
+export function spotSolidAngle(cosOuter: number, angleScale: number): number {
+  const w = 1 / angleScale;
+  const top = cosOuter + w;
+  const integral = top >= 1 ? (1 - cosOuter) ** 3 / (3 * w * w) : w / 3 + (1 - top);
+  return 2 * Math.PI * integral;
+}
+
+export function makePunctualLight(input: PunctualLightInput): RtPointLight | RtSpotLight {
+  const f = Math.fround;
+  const finite = (v: readonly number[], what: string) => {
+    if (v.length !== 3 || !v.every(Number.isFinite)) throw new RangeError(`punctual light: ${what} must be 3 finite numbers`);
+  };
+  finite(input.position, 'position');
+  finite(input.intensity, 'intensity');
+  if (input.intensity.some((c) => c < 0)) throw new RangeError('punctual light: intensity must be >= 0');
+  const position: Vec3Tuple = [f(input.position[0]), f(input.position[1]), f(input.position[2])];
+  const intensity: Rgb3 = [f(input.intensity[0]), f(input.intensity[1]), f(input.intensity[2])];
+  if (input.type === 'point') return { kind: 'point', position, intensity, power: 4 * Math.PI * luminance(intensity) };
+  finite(input.direction, 'direction');
+  const d = input.direction;
+  const len = Math.hypot(d[0], d[1], d[2]);
+  if (!(len > 0)) throw new RangeError('spot light: direction has zero length');
+  const inner = input.innerConeAngle ?? 0;
+  const outer = input.outerConeAngle ?? Math.PI / 4;
+  if (!(outer > 0 && outer <= Math.PI / 2)) throw new RangeError(`spot light: outerConeAngle ${outer} must be in (0, pi/2]`);
+  if (!(inner >= 0 && inner < outer)) throw new RangeError(`spot light: innerConeAngle ${inner} must be in [0, outerConeAngle)`);
+  const [scale, offset] = spotAngleTerms(inner, outer);
+  const cosOuter = f(Math.cos(outer));
+  return {
+    kind: 'spot',
+    position,
+    axis: [f(d[0] / len) + 0, f(d[1] / len) + 0, f(d[2] / len) + 0],
+    intensity,
+    cosOuter,
+    cosInner: f(Math.cos(inner)),
+    angleScale: f(scale),
+    angleOffset: f(offset),
+    power: luminance(intensity) * spotSolidAngle(cosOuter, f(scale)),
+  };
+}
+
 /** Writes one 6-vec4 light record (24 words). `pmf`, `aliasProb`, `alias` come from the alias table. */
 export function packLight(light: RtLight, pmf: number, aliasProb: number, alias: number, words: Uint32Array, wordOffset: number): void {
   const w = (i: number, v: number) => {
@@ -539,6 +639,19 @@ export function packLight(light: RtLight, pmf: number, aliasProb: number, alias:
     w(LIGHT_WORD.sunSolidAngle, f32Bits(light.solidAngle));
     w(LIGHT_WORD.material, SCENE_NONE);
     put3(LIGHT_WORD.radiance, light.irradiance);
+    w(LIGHT_WORD.instance, SCENE_NONE);
+    w(LIGHT_WORD.triangle, SCENE_NONE);
+  } else if (light.kind === 'point' || light.kind === 'spot') {
+    w(LIGHT_WORD.kind, light.kind === 'point' ? LIGHT_KIND.point : LIGHT_KIND.spot);
+    put3(LIGHT_WORD.position, light.position);
+    if (light.kind === 'spot') {
+      put3(LIGHT_WORD.edge1, light.axis);
+      w(LIGHT_WORD.edge2, f32Bits(light.angleScale));
+      w(LIGHT_WORD.edge2 + 1, f32Bits(light.angleOffset));
+      w(LIGHT_WORD.edge2 + 2, f32Bits(light.cosOuter));
+    }
+    w(LIGHT_WORD.material, SCENE_NONE);
+    put3(LIGHT_WORD.radiance, light.intensity);
     w(LIGHT_WORD.instance, SCENE_NONE);
     w(LIGHT_WORD.triangle, SCENE_NONE);
   } else {
@@ -614,6 +727,17 @@ export function unpackLight(words: ArrayLike<number>, wordOffset = 0): UnpackedL
         mapSlot: w(LIGHT_WORD.envMapSlot),
         power: 0,
       },
+    };
+  }
+  if (kind === LIGHT_KIND.point || kind === LIGHT_KIND.spot) {
+    const intensity = f3(LIGHT_WORD.radiance);
+    const position = f3(LIGHT_WORD.position);
+    if (kind === LIGHT_KIND.point) return { ...common, light: { kind: 'point', position, intensity, power: 4 * Math.PI * luminance(intensity) } };
+    const angleScale = f(LIGHT_WORD.edge2);
+    const cosOuter = f(LIGHT_WORD.edge2 + 2);
+    return {
+      ...common,
+      light: { kind: 'spot', position, axis: f3(LIGHT_WORD.edge1), intensity, cosOuter, cosInner: cosOuter + 1 / angleScale, angleScale, angleOffset: f(LIGHT_WORD.edge2 + 1), power: luminance(intensity) * spotSolidAngle(cosOuter, angleScale) },
     };
   }
   throw new RangeError(`light record: unknown kind ${kind}`);

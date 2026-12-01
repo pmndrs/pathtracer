@@ -44,6 +44,7 @@ export function ptRestirUnsupported(options: Pick<PtMegakernelOptions, 'integrat
   if (!o.nee) return 'ReSTIR DI replaces next-event estimation at the first vertex: integrator.nee must be on';
   if (o.hooks) return 'path hooks are not supported with ReSTIR yet';
   if (o.texturedEmitters) return 'textured emitters (integrator.texturedEmitters) are not supported with ReSTIR (the target reads a constant light radiance)';
+  if (o.punctual) return 'point and spot lights (integrator.punctual) are not supported with ReSTIR: a reservoir sample is (light, u) and a delta light has no u to reuse (use next-event estimation, or drop the lights)';
   const m = o.materials;
   if (m) {
     if (m.features.aniso) return 'anisotropic materials are not supported with ReSTIR yet (the target would need the tangent frame of the first vertex)';

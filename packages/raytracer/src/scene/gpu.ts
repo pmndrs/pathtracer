@@ -64,6 +64,8 @@ export interface SceneCopyBuffers {
   readonly storageBytes: number;
   readonly layout: SceneCopy['layout'];
   readonly byteLength: number;
+  /** The light table has point or spot lights: the kernel must be built with `integrator.punctual`. Absent otherwise. */
+  readonly punctual?: boolean;
   /** Present when the scene copy has textures (bindings `firstBinding + 2` onward, see `rtSceneCopyLayoutEntries`). */
   readonly textures?: SceneTextureBuffers;
   /** The scene copy has textured emitters (`SceneCopyOptions.texturedEmitters`): a kernel must be built with `integrator.texturedEmitters` to render it. */
@@ -192,6 +194,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
       storageBytes: packedCopy.byteLength,
       layout: copy.layout,
       byteLength,
+      ...(copy.punctual ? { punctual: true } : {}),
       ...(textures ? { textures } : {}),
       ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
       destroy() {
@@ -218,6 +221,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     storageBytes: table.size + data.size,
     layout: copy.layout,
     byteLength,
+    ...(copy.punctual ? { punctual: true } : {}),
     ...(textures ? { textures } : {}),
     ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
     destroy() {

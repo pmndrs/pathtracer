@@ -8,6 +8,9 @@
  *  - **Sun**: a direction uniform inside the cone of its angular radius (pdf `1 / solidAngle`, radiance = irradiance / solidAngle).
  *    A sun of radius 0 is a delta direction: radiance = irradiance, `delta = true`, `pdf = 1` (the integrator takes no MIS
  *    weight for it). The pbrt/Mitsuba references treat every sun as delta (DIVERGES V35).
+ *  - **Point and spot lights** (KHR_lights_punctual, `punctual` kernels only): delta lights, `delta = true`, `pdf = 1`, radiance = intensity * attenuation / distance^2
+ *    (a spot's attenuation is glTF's squared saturated cone ramp, lights.ts `spotAttenuation`). `normal` is the direction toward the shading point so the
+ *    shadow ray ends just before the light. A ray can never hit them: no MIS, no `lightPdfLi`.
  *  - **Environment (constant radiance)**: a uniform direction on the sphere, `pdf = 1 / (4 pi)`. Radiance = `radiance * scale`.
  *    Cosine sampling would need the surface normal; it is not implemented (an open question in the integrator design).
  *
@@ -18,9 +21,9 @@
  * This is the TypeScript twin (f64) of the WGSL in `rtLightSampleWgsl()`; the unit tests check pdf consistency and Monte
  * Carlo estimates against closed forms, the `pt-check` page compares the GPU against it.
  */
-import type { RtEnvironmentLight, RtLight, RtSunLight, RtTriangleLight, Vec3Tuple } from './lights.ts';
+import { spotAttenuation, type RtEnvironmentLight, type RtLight, type RtPointLight, type RtSpotLight, type RtSunLight, type RtTriangleLight, type Vec3Tuple } from './lights.ts';
 import { ENV_TEXEL_WORDS, type EnvSampler } from './env-map.ts';
-import { LUMA } from './constants.ts';
+import { LIGHT_KIND, LUMA } from './constants.ts';
 import { rtTexturedEmitterWgsl } from './textured-emitter.ts';
 
 export type Rgb = [number, number, number];
@@ -150,6 +153,22 @@ export function sampleEnvironmentLi(env: RtEnvironmentLight, u0: number, u1: num
   return { valid: true, wi, distance: Infinity, point: [NaN, NaN, NaN], normal: [0, 0, 0], radiance: environmentRadiance(env), pdf: ENV_UNIFORM_PDF, delta: false };
 }
 
+/** A point or spot light seen from `p`: radiance toward `p` is `intensity * attenuation / distance^2`. */
+export function samplePunctualLi(light: RtPointLight | RtSpotLight, p: Vec3Tuple): LightLi {
+  const d = sub(light.position, p);
+  const dist2 = dot(d, d);
+  if (!(dist2 > 0)) return INVALID;
+  const distance = Math.sqrt(dist2);
+  const wi = scale(d, 1 / distance);
+  let atten = 1;
+  if (light.kind === 'spot') {
+    atten = spotAttenuation(-dot(light.axis, wi), light.angleScale, light.angleOffset);
+    if (!(atten > 0)) return INVALID;
+  }
+  const k = atten / dist2;
+  return { valid: true, wi, distance, point: [...light.position], normal: scale(wi, -1), radiance: [light.intensity[0] * k, light.intensity[1] * k, light.intensity[2] * k], pdf: 1, delta: true };
+}
+
 /** Samples a light seen from `p`. `u` = two uniform numbers in [0, 1). */
 export function sampleLightLi(light: RtLight, p: Vec3Tuple, u0: number, u1: number): LightLi {
   switch (light.kind) {
@@ -159,6 +178,9 @@ export function sampleLightLi(light: RtLight, p: Vec3Tuple, u0: number, u1: numb
       return sampleSunLi(light, u0, u1);
     case 'environment':
       return sampleEnvironmentLi(light, u0, u1);
+    case 'point':
+    case 'spot':
+      return samplePunctualLi(light, p);
   }
 }
 
@@ -175,6 +197,9 @@ export function lightPdfLi(light: RtLight, wi: Vec3Tuple, hitDistance = 0, cosLi
       return sunContains(light, wi) ? 1 / light.solidAngle : 0;
     case 'environment':
       return ENV_UNIFORM_PDF;
+    case 'point':
+    case 'spot':
+      return 0;
   }
 }
 
@@ -215,6 +240,8 @@ export interface LightSampleWgslOptions {
    * Default false: the text is unchanged.
    */
   texturedEmitters?: boolean;
+  /** Compile point and spot lights (`SCENE_FLAG.punctual` scenes). Default false: the kernel text is the one without them. */
+  punctual?: boolean;
 }
 
 /** The `rtSampleEnvMap` part of `rtEnvMapWgsl`; the `cdf` text is the original one (default kernels stay byte-identical). */
@@ -304,6 +331,30 @@ const ENV_ALIAS_2D_WGSL = ENV_ALIAS_PICK_WGSL + /* wgsl */ `fn rtSampleEnvMap(e:
     return rtEnvSampleAt(e, pick.index % e.mapW, pick.index / e.mapW, pick.frac, clamp(t - f32(k), 0.0, 0.99999994));
 }
 
+`;
+
+/** WGSL of the punctual lights (needs `punctual`; the dispatch in `rtSampleLightLi` calls it). Twin: `samplePunctualLi`. */
+const PUNCTUAL_WGSL = /* wgsl */ `
+const RT_LIGHT_POINT: u32 = ${LIGHT_KIND.point}u;
+
+fn rtSamplePunctualLi(l: RtLight, p: vec3f) -> RtLightLi {
+    let d = l.position - p;
+    let dist2 = dot(d, d);
+    if (!(dist2 > 0.0)) {
+        return rtLightLiNone();
+    }
+    let distance = sqrt(dist2);
+    let wi = d / distance;
+    var atten = 1.0;
+    if (l.kind != RT_LIGHT_POINT) {
+        let a = clamp(-dot(l.edge1, wi) * l.edge2.x + l.edge2.y, 0.0, 1.0);
+        atten = a * a;
+        if (!(atten > 0.0)) {
+            return rtLightLiNone();
+        }
+    }
+    return RtLightLi(wi, distance, l.position, 1.0, -wi, true, l.radiance * (atten / dist2), true);
+}
 `;
 
 /** WGSL of the environment map (needs `envMap`): bilinear lookup, solid-angle pdf and importance sampling; twins in env-map.ts. */
@@ -413,7 +464,7 @@ fn rtSampleEnvironmentLi(e: RtEnvironment, u: vec2f) -> RtLightLi {
 `;
 
 export function rtLightSampleWgsl(options: LightSampleWgslOptions = {}): string {
-  const base = /* wgsl */ `
+  const base = (options.punctual ? PUNCTUAL_WGSL : '') + /* wgsl */ `
 const RT_TWO_PI: f32 = ${f32(2 * Math.PI)};
 const RT_ENV_UNIFORM_PDF: f32 = ${f32(ENV_UNIFORM_PDF)};
 
@@ -529,7 +580,10 @@ fn rtSampleLightLi(index: u32, p: vec3f, u: vec2f) -> RtLightLi {
     if (l.kind == RT_LIGHT_SUN) {
         return rtSampleSunLi(rtSun(), u);
     }
-    return rtSampleEnvironmentLi(rtEnvironment(), u);
+${options.punctual ? `    if (l.kind != RT_LIGHT_ENVIRONMENT) {
+        return rtSamplePunctualLi(l, p);
+    }
+` : ''}    return rtSampleEnvironmentLi(rtEnvironment(), u);
 }
 ` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true, options.envSampler ?? 'cdf') : ENV_CONSTANT_WGSL);
   if (!options.texturedEmitters) return base;

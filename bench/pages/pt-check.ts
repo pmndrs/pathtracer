@@ -270,7 +270,7 @@ fn materials(@builtin(global_invocation_id) id: vec3u) {
   let bad = 0;
   let maxRel = 0;
   let invalidMismatch = 0;
-  const kindCounts = { triangle: 0, sun: 0, environment: 0 };
+  const kindCounts = { triangle: 0, sun: 0, environment: 0, point: 0, spot: 0 };
   cases.forEach((c, i) => {
     const light = copy.lights[c.index]!;
     kindCounts[light.kind]++;

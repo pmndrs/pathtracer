@@ -88,7 +88,7 @@ export interface RtModuleOptions extends RtWalkOptions {
    * Include the scene copy (D4): `rtSurface` (unless `surface: false`), `rtMaterial` and the light functions, over the scene
    * copy's two bindings at `slot` (`rtSceneEntries`). `layout` is `SceneCopy.layout`. Default: no scene, no `rtSurface`.
    */
-  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean | LightSampleWgslOptions; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
+  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean | LightSampleWgslOptions; /** Compile point and spot lights (`SceneCopy.punctual`); default false. */ punctual?: boolean; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
   /**
    * Add L2 `rtShade` (P1.3, `shade/`): one-bounce shading with a hook for the indirect term. Needs `scene` with surface, materials and lights;
    * it adds the light point sampling (`rtSampleLightLi`, as `scene.sampling`), so do not append `rtLightSampleWgsl()` yourself (to compile the environment map lookup, pass `scene.sampling: { envMap: true }` too; with `shade` alone the sampling is the constant-radiance default). `true` = defaults.
@@ -349,7 +349,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
   if (options.shade) source += rtShadeWgsl(options.shade === true ? {} : options.shade);
   // The light sampling goes LAST (WGSL declarations are order free): a kernel that used to append `rtLightSampleWgsl()` to the module keeps its text byte for byte.
   const sampling = options.scene && (options.scene.lights ?? true) ? options.scene.sampling || !!options.shade : false;
-  if (sampling) source += `\n${rtLightSampleWgsl(typeof sampling === 'object' ? sampling : {})}`;
+  if (sampling) source += `\n${rtLightSampleWgsl({ ...(typeof sampling === 'object' ? sampling : {}), ...(options.scene && options.scene.punctual ? { punctual: true } : {}) })}`;
   // The surface and shade text is written against the split bindings: point it at the packed buffer (the scene part already is).
   if (options.scene) source = rtApplyScenePacking(source, options.scene.packing ?? DEFAULT_SCENE_PACKING);
   return source;

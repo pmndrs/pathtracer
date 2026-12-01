@@ -182,7 +182,7 @@ export function ptRaytracerModuleOptions(options: Pick<PtMegakernelOptions, 'for
     rayMasks: ptNeedsRayMasks(options),
     ...(options.integrator?.walkTripBudget != null ? { walkTripBudget: options.integrator.walkTripBudget } : {}),
     traceSlot: { group: 0, firstBinding: 0 },
-    scene: { slot: { group: 1, firstBinding: 0 }, layout: options.layout, sampling: { envMap: integrator.envMap, envImportance: integrator.envSampling !== 'uniform', envSampler: integrator.envSampler, ...(integrator.texturedEmitters ? { texturedEmitters: true } : {}) }, ...(options.textures ? { textures: options.textures } : {}), ...(options.scenePacking ? { packing: options.scenePacking } : {}) },
+    scene: { slot: { group: 1, firstBinding: 0 }, layout: options.layout, sampling: { envMap: integrator.envMap, envImportance: integrator.envSampling !== 'uniform', envSampler: integrator.envSampler, ...(integrator.texturedEmitters ? { texturedEmitters: true } : {}), ...(integrator.punctual ? { punctual: true } : {}) }, ...(options.textures ? { textures: options.textures } : {}), ...(options.scenePacking ? { packing: options.scenePacking } : {}) },
   };
 }
 
@@ -480,6 +480,7 @@ export class PtMegakernel {
     if (trace.nodeFormat !== sceneFormatOf(this.options.format).nodeFormat) throw new Error(`PtMegakernel.setScene: the kernel walks '${sceneFormatOf(this.options.format).nodeFormat}' nodes but the scene is '${trace.nodeFormat}'`);
     if ((this.options.scenePacking ?? DEFAULT_SCENE_PACKING) !== scene.packing) throw new Error(`PtMegakernel.setScene: the kernel was built for scene packing '${this.options.scenePacking ?? DEFAULT_SCENE_PACKING}' but the scene copy is '${scene.packing}' (build both with the same packing)`);
     this.checkEnvSampler(scene);
+    if (!!this.options.integrator?.punctual !== !!scene.punctual) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.integrator?.punctual ? 'with' : 'without'} integrator.punctual but the scene copy has ${scene.punctual ? 'point or spot lights' : 'none'} (ptSceneOptions sets it from the scene)`);
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     if (scene.texturedEmitters && !resolveIntegratorOptions({ ...this.options.integrator, ...(this.options.textures ? { textures: true } : {}) }).texturedEmitters) throw new Error('PtMegakernel.setScene: the scene copy has textured emitters but the kernel was built without integrator.texturedEmitters (it would read their light radiance as a constant)');
     if (rtUsesResourceTable(this.options.textures) !== rtUsesResourceTable(scene.textures?.layout)) throw new Error(`PtMegakernel.setScene: the kernel reads textures through ${rtUsesResourceTable(this.options.textures) ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${scene.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
