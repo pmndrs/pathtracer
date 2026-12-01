@@ -25,6 +25,21 @@ The kernel, its layout and the upload must agree on the packing. `buildGpuScene`
 
 `writeSceneCopy(device, buffers, copy)` rewrites a rebuilt copy into existing buffers when it fits (for example after lights changed), and returns `false` when you need to upload again.
 
+## Moving instances
+
+Moving instances does not need a rebuild. `updateSceneCopyInstances(copy, { meshes, instances, changed })` rewrites the instance records in place (`changed` lists the `instanceIndex` of every instance whose `objectToWorld` or `visible` changed; `instances` is the list in its new state), and `writeSceneCopyUpdate(device, buffers, copy, update)` uploads only the table words that changed. Packed and split buffers both work.
+
+```ts
+const update = updateSceneCopyInstances(copy, { meshes, instances, changed: [movedIndex] });
+writeSceneCopyUpdate(device, buffers, copy, update);
+```
+
+What it keeps consistent, so that the result equals `buildSceneCopy` of the moved scene word for word: the transform and normal matrix of the instance, the scene bounds (they set the sun's and the environment's power and the header's scene radius), the world-space records of an emissive instance, and the light selection (alias table, total power). The data buffer, which is most of the bytes, is never touched. The bounding trees are separate: `SceneTrees` refits or rebuilds them as before.
+
+It throws, leaving the copy as it was, when the change is not instance-only: another mesh on an instance, an instance that was not in the copy, or a different set of emissive triangles (an emissive instance shown or hidden, or squashed flat). Rebuild and `writeSceneCopy` for those. Hiding or showing a non-emissive instance is fine.
+
+The fingerprint is recomputed by default, which hashes the whole data buffer (about 6 ms for Sponza, nearly all of the update). Pass `{ fingerprint: false }` when you do not read it; it then keeps its old value and no longer names the content.
+
 ## Materials
 
 ```wgsl
@@ -65,6 +80,8 @@ The light table lists every emissive triangle (each triangle with an emissive ma
 | `rtLightIndexOfHit(instance, triangle)` | The light index of an emissive triangle you hit, `RT_NONE` otherwise. |
 | `rtLightPmfOfHit(instance, triangle)` | Its pick probability (0 for a plain triangle): the light side of an MIS weight at a BSDF-sampled hit. |
 | `rtSceneInfo()` | Counts, total power and scene radius. |
+
+Two triangles with the same three vertices (a front and a back face of one sheet) count as two lights and double the power. `options.dedupeEmitters: true` makes an emissive triangle that repeats an earlier one of the same instance (same vertices, material and winding; a two-sided emitter also matches its reversed twin) share that light: it counts once, and a ray that hits either copy reads the same light and probability. Duplicates across instances are not detected. The glTF loader of the bench has the matching `dedupe` option for the geometry itself.
 
 The table's weights follow `options.lightSelection` of the scene copy input (`'pbrt'` by default; also `'power'`, `'kind'`, `{ capped: share }`). The choice changes noise, never the mean.
 

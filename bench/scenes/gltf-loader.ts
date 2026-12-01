@@ -24,6 +24,8 @@ export interface GltfLoadStats {
   /** Triangles in the file (before dropping degenerates). */
   fileTriangles: number;
   degenerateDropped: number;
+  /** Triangles dropped as exact duplicates (same three vertices, same winding as an earlier one); 0 unless `dedupe` was asked for. */
+  duplicatesDropped: number;
   /** Triangles in the returned mesh. */
   triangles: number;
   primitives: number;
@@ -51,14 +53,35 @@ export function parseGlbContainer(buf: Buffer): { json: GltfJson; bin?: Buffer }
 }
 
 /** Parse already-split glTF content. `buffers[i]` is the bytes of `json.buffers[i]`. */
-export function triangulateGltf(json: GltfJson, buffers: readonly Uint8Array[]): GltfLoadResult {
+export interface GltfLoadOptions {
+  /**
+   * Drop a triangle whose three world-space (float32) vertices equal those of an earlier kept triangle (the FIRST copy stays). P1.10: Sponza has 70
+   * such pairs, all with OPPOSITE winding (a sheet modelled as a front and a back face): both are hit by rays and both would count in an area sum.
+   *  - `'same-winding'`: only copies with the same winding (up to a cyclic rotation). Sponza has none, so it changes nothing there.
+   *  - `'any'`: also the reversed-winding twin. This removes a face: a ray from the other side now meets the remaining one, whose normal faces away
+   *    from it, so a one-sided material or emitter changes. Right for a sheet that is really one surface; check the scene.
+   * Default off: the default output (and the hashes and goldens pinned on it) is byte-stable.
+   */
+  dedupe?: 'same-winding' | 'any';
+}
+
+/** Key of a world triangle's three vertices: rotated so the lexicographically smallest comes first (the winding is kept), or just sorted when `ignoreWinding`. */
+export function triangleKey(f: readonly (readonly number[])[], ignoreWinding = false): string {
+  const s = f.map((q) => `${q[0]},${q[1]},${q[2]}`);
+  if (ignoreWinding) return s.sort().join('|');
+  const at = s.indexOf([...s].sort()[0]!);
+  return `${s[at]}|${s[(at + 1) % 3]}|${s[(at + 2) % 3]}`;
+}
+
+export function triangulateGltf(json: GltfJson, buffers: readonly Uint8Array[], options: GltfLoadOptions = {}): GltfLoadResult {
   const meshes = json.meshes ?? [], nodes = json.nodes ?? [];
 
   const readAcc = (index: number): Float64Array => readAccessor(json, buffers, index);
 
   const roots = rootNodes(json);
   const pos: number[] = [], nor: number[] = [];
-  let fileTriangles = 0, degenerate = 0, primitives = 0;
+  let fileTriangles = 0, degenerate = 0, duplicates = 0, primitives = 0;
+  const seen = options.dedupe ? new Set<string>() : null;
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
 
   const visit = (ni: number, parent: Mat4, depth: number): void => {
@@ -85,6 +108,11 @@ export function triangulateGltf(json: GltfJson, buffers: readonly Uint8Array[]):
           const c = cross3(e1, e2);
           const len = Math.hypot(c[0], c[1], c[2]);
           if (!(len > 0)) { degenerate++; continue; }
+          if (seen) {
+            const key = triangleKey(f, options.dedupe === 'any');
+            if (seen.has(key)) { duplicates++; continue; }
+            seen.add(key);
+          }
           for (const q of f) {
             pos.push(q[0], q[1], q[2]);
             nor.push(c[0] / len, c[1] / len, c[2] / len);
@@ -102,7 +130,7 @@ export function triangulateGltf(json: GltfJson, buffers: readonly Uint8Array[]):
   for (let i = 0; i < nv; i++) indices[i] = i;
   return {
     mesh: { positions: Float32Array.from(pos), normals: Float32Array.from(nor), indices },
-    stats: { fileTriangles, degenerateDropped: degenerate, triangles: nv / 3, primitives, bounds: { min, max } },
+    stats: { fileTriangles, degenerateDropped: degenerate, duplicatesDropped: duplicates, triangles: nv / 3, primitives, bounds: { min, max } },
   };
 }
 
@@ -129,7 +157,7 @@ export function readGltfFile(path: string, opts: { sha256?: string } = {}): { js
 }
 
 /** Load a .glb or .gltf (with external .bin or data: URIs). `sha256` (hex of the main file) is verified when given. */
-export function loadGltfTriangles(path: string, opts: { sha256?: string } = {}): GltfLoadResult {
+export function loadGltfTriangles(path: string, opts: { sha256?: string } & GltfLoadOptions = {}): GltfLoadResult {
   const { json, buffers } = readGltfFile(path, opts);
-  return triangulateGltf(json, buffers);
+  return triangulateGltf(json, buffers, opts);
 }

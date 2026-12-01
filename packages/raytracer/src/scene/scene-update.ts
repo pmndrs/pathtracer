@@ -96,9 +96,9 @@ export function updateSceneCopyInstances(copy: SceneCopy, input: SceneCopyInstan
     }
     let lights: Planned['lights'] = null;
     if (entry.emitterCandidate) {
-      const built = buildTriangleLights(input.meshes, [instance], copy.materials);
+      const built = buildTriangleLights(input.meshes, [instance], copy.materials, { dedupe: state.dedupeEmitters });
       const per = built.perInstance[0]!;
-      const same = per.triangles.length === entry.triangles.length && per.triangles.every((t, k) => t === entry.triangles[k]);
+      const same = per.triangles.length === entry.triangles.length && per.triangles.every((t, k) => t === entry.triangles[k]) && per.duplicates.length === entry.duplicates.length;
       if (!same) throw new RangeError(`updateSceneCopyInstances: the emissive triangles of instance ${index} changed (${entry.triangles.length} -> ${per.triangles.length}: shown/hidden, or a triangle became degenerate); that needs buildSceneCopy`);
       lights = built.lights;
     }

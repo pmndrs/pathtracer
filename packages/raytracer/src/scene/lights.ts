@@ -312,14 +312,31 @@ export function triangleCountOfMesh(mesh: LightMeshInput): number {
 export interface TriangleLightResult {
   lights: RtTriangleLight[];
   /** Per input instance (same order as `instances`): how its triangles map to lights. */
-  perInstance: { instanceIndex: number; firstLight: number; count: number; triangleCount: number; triangles: number[] }[];
+  perInstance: { instanceIndex: number; firstLight: number; count: number; triangleCount: number; triangles: number[]; /** `dedupe` only: [triangle, k] = this triangle is an exact duplicate of the one behind this instance's k-th light and shares that light. */ duplicates: Array<[number, number]> }[];
+}
+
+export interface TriangleLightOptions {
+  /** Emissive triangles that repeat an earlier one of the same instance (same three mesh vertices, same material, same winding; a two-sided emitter also matches the reversed winding) share its light instead of adding one. Default false. */
+  dedupe?: boolean;
+}
+
+/** The three mesh-space vertices of triangle `t`, rotated so the smallest comes first (the winding is kept): equal keys = the same oriented triangle. */
+function meshTriangleKey(mesh: LightMeshInput, t: number, reversed: boolean): string {
+  const v: string[] = [];
+  for (let k = 0; k < 3; k++) {
+    const corner = reversed && k > 0 ? 3 - k : k;
+    const i = mesh.indices ? (mesh.indices[t * 3 + corner] as number) : t * 3 + corner;
+    v.push(`${mesh.positions[i * 3]},${mesh.positions[i * 3 + 1]},${mesh.positions[i * 3 + 2]}`);
+  }
+  const at = v.indexOf([...v].sort()[0] as string);
+  return `${v[at]}|${v[(at + 1) % 3]}|${v[(at + 2) % 3]}`;
 }
 
 /**
  * Emissive triangles of every visible instance, in instance order then triangle order. A triangle is emissive when its
  * resolved material has emission luminance above zero; a degenerate triangle (zero or non-finite area) is not a light.
  */
-export function buildTriangleLights(meshes: readonly LightMeshInput[], instances: readonly LightInstanceInput[], materials: readonly RtMaterial[]): TriangleLightResult {
+export function buildTriangleLights(meshes: readonly LightMeshInput[], instances: readonly LightInstanceInput[], materials: readonly RtMaterial[], options: TriangleLightOptions = {}): TriangleLightResult {
   const lights: RtTriangleLight[] = [];
   const perInstance: TriangleLightResult['perInstance'] = [];
   for (const instance of instances) {
@@ -327,6 +344,8 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
     if (!mesh) throw new RangeError(`lights: instance ${instance.instanceIndex} uses mesh ${instance.meshIndex}, which does not exist`);
     const first = lights.length;
     const triangleIds: number[] = [];
+    const duplicates: Array<[number, number]> = [];
+    const seen = options.dedupe ? new Map<string, number>() : null;
     const triangleCount = triangleCountOfMesh(mesh);
     if (instance.visible !== false) {
       const sign = det3(instance.objectToWorld) < 0 ? -1 : 1;
@@ -341,6 +360,18 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
         const cross: Vec3Tuple = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
         const len = Math.hypot(cross[0], cross[1], cross[2]);
         if (!(len > 0) || !Number.isFinite(len)) continue;
+        if (seen) {
+          // An exact duplicate of an earlier emissive triangle of this instance (same three mesh vertices, same winding) shares its light: a ray hits
+          // only one of the two copies, so counting both would double the power and the NEE estimate (P1.10).
+          // A two-sided emitter is the same light seen from either face, so its reversed-winding twin shares it too; a one-sided twin emits to the other side and stays.
+          const key = `${id}:${meshTriangleKey(mesh, t, false)}`;
+          const first = seen.get(key) ?? (material.emissionTwoSided ? seen.get(`${id}:${meshTriangleKey(mesh, t, true)}`) : undefined);
+          if (first !== undefined) {
+            duplicates.push([t, first]);
+            continue;
+          }
+          seen.set(key, triangleIds.length);
+        }
         const area = 0.5 * len;
         const f = Math.fround;
         // Cross of the world edges flips with a mirror; the authored front side does not (it moves with the normal matrix).
@@ -363,7 +394,7 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
         triangleIds.push(t);
       }
     }
-    perInstance.push({ instanceIndex: instance.instanceIndex, firstLight: first, count: lights.length - first, triangleCount, triangles: triangleIds });
+    perInstance.push({ instanceIndex: instance.instanceIndex, firstLight: first, count: lights.length - first, triangleCount, triangles: triangleIds, duplicates });
   }
   return { lights, perInstance };
 }
