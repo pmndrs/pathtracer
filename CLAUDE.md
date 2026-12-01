@@ -724,6 +724,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   with `warmupStepsPerFrame` set divide the budget by it (`autoGateFrames` in `nrc-pipeline.ts`). `cache.warming` is read before the frame;
   the gated frame is plain path tracing at 1 spp. The demo's headless `step()` must apply the controls too (`applyCacheSettings`), or it
   silently runs with the settings of the last rAF frame (a hidden pane runs none).
+- NRC warm-up modes (N11.8 / N11.10, `NrcSettings.warmupMode`): `share` / `depth` / `local` exist only in a cache created with `warmupKernel: true` (the study does it when `gates=` names a mode); the kernel text differs, so a mode that is switched at run time still needs
+  the code compiled in (`NrcCache.warmKernel`). Study arms: `gates=G:steps:mode:x[:rewarm]` (`rewarm` calls `cache.rewarm()` at the cut into the corridor). A plain arm at equal time has N = 5 spp at 320 x 180: pass `plainSpp=1` for the ratios of N11.7. OIDN's still
+  mode HOLDS its frame after 8 still frames, so corridor frames 8, 16, 32 read the same number (use `denoiser=oidn-std` to see later frames). The `local` familiarity grid is stamped by every training vertex (depth < trainDepth), so after 300 ground-floor frames
+  100% of the Sponza corridor's cells were "familiar" and it never re-closed: a region-novelty signal needs a per-cell count, a direction or a normal, not first-visit age.
 - A reference's own noise is a relMSE floor of about (raw 1-spp relMSE) / spp: the dim upper corridor at 2048 spp sits near 7e-3, the size of
   a 4-frame OIDN mean's error there, so ratios against it are pulled toward 1. Estimate the floor before quoting a small-error ratio.
 - `NrcCache.readLoss()` is the last step's loss on ONE frame's noisy targets (relative L2: 30-190 on sponza-white, frame to frame): check it

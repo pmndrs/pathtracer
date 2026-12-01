@@ -31,6 +31,9 @@
  *     the last step is read every `lossEvery` (10) frames. `gateUnseen=1` (default): after the timeline, a cut into the upper gallery's corridor
  *     (nrc-study's view C, never seen by the timeline) and frames 1 and 4 against our own `refCSpp` (2048) reference there (`refCFile=<url>` loads
  *     a saved one): is the gate per network, or does an unseen view need another one?
+ *     Warm-up modes (N11.8 / N11.10): `gates=G:steps:mode:x[:rewarm]`, mode = gate | share | depth | local (see `parseGateArms`), `gateStages=denoised`,
+ *     `unseenFrames=1,2,4,8,...` (frames measured after the cut into the corridor), `plainSpp=1` for the N11.7 ratios, `refCFile=<url>` to reuse a saved 16k corridor
+ *     reference; per-frame `<tag>_f<N>_query_share` = queries / pixels (the cost proxy: 1 - share of the paths ran past the cache vertex).
  * Timing rows are wall clock per submit (best effort); the quality numbers do not depend on timing once N is fixed.
  */
 import type { PtLookAtCamera, PtMegakernel } from '@pmndrs/pathtracer';
@@ -68,6 +71,26 @@ function denoiserOptions(args: Record<string, string>): { denoise: DenoiserKind;
   throw new Error(`denoiser must be svgf, oidn, oidn-fast, oidn-std or none, got ${d}`);
 }
 let deviceErrors: string[] = [];
+
+type WarmMode = 'gate' | 'share' | 'depth' | 'local';
+interface GateArm { G: number; steps: number | undefined; mode: WarmMode; x: number | undefined; rewarm: boolean; tag: string }
+
+/**
+ * `gates=` entries: `G[:steps[:mode[:x[:rewarm]]]]`. G = warm-up frames (the gate / ramp window / boosted-step window), steps = training steps per
+ * frame in the window, mode = gate | share | depth | local (N11.8 / N11.10), x = `rampStartFrames` (share, depth) or `localFrames` (local),
+ * `rewarm` = restart the window at the cut into the unseen corridor (re-gate / re-ramp on a cut). Example:
+ * `gates=0,38:16,38:16:share:8,38:16:depth:8,38:16:local:38,38:16:gate:0:rewarm`.
+ */
+function parseGateArms(spec: string): GateArm[] {
+  return spec.split(',').map((a) => {
+    const [g, st, mode = 'gate', x, rw] = a.split(':');
+    if (!['gate', 'share', 'depth', 'local'].includes(mode)) throw new Error(`gates: unknown mode ${mode} in ${a}`);
+    const G = Number(g);
+    const steps = st ? Number(st) : undefined;
+    const tag = `gate-g${G}${steps ? `s${steps}` : ''}${mode === 'gate' ? '' : `-${mode}${x ?? ''}`}${rw === 'rewarm' ? '-rewarm' : ''}`;
+    return { G, steps, mode: mode as WarmMode, x: x ? Number(x) : undefined, rewarm: rw === 'rewarm', tag };
+  });
+}
 
 type Img = { width: number; height: number; channels: number; data: Float32Array };
 
@@ -168,7 +191,7 @@ try {
     displayHeight,
     infer: args.infer ?? 'tiled',
     precision: args.precision === 'f32' ? 'f32' : 'f16',
-    cache: { stepsPerFrame: steps, network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
+    cache: { stepsPerFrame: steps, ...(scenarios.includes('gate') && parseGateArms(args.gates ?? '0,150').some((a) => a.mode !== 'gate') ? { warmupKernel: true } : {}), network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
     ...denoiserOptions(args),
     // Upscaler A/B knobs (defaults: the upscaler's own: sharpness 0.8, auto exposure, 24 frames).
     upscaler: {
@@ -199,10 +222,11 @@ try {
   metrics.plain_spp = session.plainSpp;
   notes.timing = 'wall clock per submit + onSubmittedWorkDone, median of 20 after 3 warm-up: BEST EFFORT (queue for the quiet pass)';
 
-  const measure = async (scenario: string, frame: number, upload: boolean): Promise<void> => {
+  const gateStages = (args.gateStages ?? 'raw,denoised,final').split(',') as PipelineStage[];
+  const measure = async (scenario: string, frame: number, upload: boolean, only?: readonly PipelineStage[]): Promise<void> => {
     await device.queue.onSubmittedWorkDone();
     for (const arm of ['plain', 'nrc'] as const)
-      for (const stage of ['raw', 'denoised', 'final'] as const) {
+      for (const stage of (only ?? ['raw', 'denoised', 'final']) as readonly PipelineStage[]) {
         const img = await readTextureRgba16f(device, session.arms[arm].stage(stage));
         const r = refFor(stage);
         const m = compareImages(img as unknown as Image, r as unknown as Image);
@@ -328,7 +352,8 @@ try {
 
   // 6. Warm-up gate (N11.7): start-up timelines from a fresh network, gated or not.
   if (scenarios.includes('gate')) {
-    const gateArms = (args.gates ?? '0,150').split(',').map((a) => a.split(':').map(Number) as [number, number?]);
+    const gateArms = parseGateArms(args.gates ?? '0,150');
+    const unseenFrames = (args.unseenFrames ?? '1,4').split(',').map(Number);
     const T = numberArg(args, 'gateFrames', 300);
     const cps = (args.gateCheckpoints ?? '1,10,30,60,100,150,151,155,200,300').split(',').map(Number).filter((f) => f <= T);
     const lossEvery = numberArg(args, 'lossEvery', 10);
@@ -363,9 +388,10 @@ try {
     const refCRender = refC ? resample(refC, width, height) : null;
     const refCDisplay = refC ? resample(refC, displayWidth, displayHeight) : null;
     const lossCurves: Record<string, [number, number, number][]> = {};
-    for (const [G, gs] of gateArms) {
-      const tag = `gate-g${G}${gs ? `s${gs}` : ''}`;
-      session.setGate(G, gs ?? 0);
+    for (const arm of gateArms) {
+      const { G, tag } = arm;
+      session.setGate(G, arm.steps ?? 0);
+      session.setWarmup({ mode: arm.mode, ...(arm.mode === 'local' ? { localFrames: arm.x ?? 40 } : { rampStart: arm.x ?? 0 }) });
       session.cache.resetNetwork();
       session.cutNext();
       const curve: [number, number, number][] = [];
@@ -376,7 +402,8 @@ try {
           await session.frame(refCam, { train: true });
           metrics[`${tag}_f${t}_warming`] = warming ? 1 : 0;
           metrics[`${tag}_f${t}_trained_steps`] = session.cache.trained.steps;
-          await measure(tag, t, false);
+          await measure(tag, t, false, gateStages);
+          metrics[`${tag}_f${t}_query_share`] = (await session.cache.readQueryCount()) / (width * height);
           session.cutNext();
         } else {
           await session.frame(look(t), { train: true });
@@ -393,27 +420,30 @@ try {
       if (refCRender && refCDisplay) {
         const scenario = `${tag}-unseen`;
         session.cutNext();
-        for (let f = 1; f <= 4; f++) {
+        if (arm.rewarm) session.cache.rewarm();
+        for (let f = 1; f <= Math.max(...unseenFrames); f++) {
           await session.frame(viewC, { train: true });
           await device.queue.onSubmittedWorkDone();
-          if (f !== 1 && f !== 4) continue;
-          for (const arm of ['plain', 'nrc'] as const)
-            for (const stage of ['raw', 'denoised', 'final'] as const) {
-              const img = await readTextureRgba16f(device, session.arms[arm].stage(stage));
+          if (!unseenFrames.includes(f)) continue;
+          metrics[`${scenario}_f${f}_query_share`] = (await session.cache.readQueryCount()) / (width * height);
+          for (const armName of ['plain', 'nrc'] as const)
+            for (const stage of gateStages) {
+              const img = await readTextureRgba16f(device, session.arms[armName].stage(stage));
               const r = stage === 'final' ? refCDisplay : refCRender;
               const m = compareImages(img as unknown as Image, r as unknown as Image);
               const flip = doFlip ? flipLdr(img as unknown as Image, r as unknown as Image).mean : null;
-              rows.push({ scenario, frame: f, arm, stage, relMse: m.relMse, relBias: m.relBias, flip });
-              const key = `${scenario}_f${f}_${arm}_${stage}`;
+              rows.push({ scenario, frame: f, arm: armName, stage, relMse: m.relMse, relBias: m.relBias, flip });
+              const key = `${scenario}_f${f}_${armName}_${stage}`;
               metrics[`${key}_relmse`] = m.relMse;
               metrics[`${key}_relbias`] = m.relBias;
               if (flip !== null) metrics[`${key}_flip`] = flip;
-              if (f === 1 && doUpload && stage !== 'raw') await uploadImage(`${scenario}-f${f}-${arm}-${stage}`, img);
+              if (f === 1 && doUpload && stage !== 'raw') await uploadImage(`${scenario}-f${f}-${armName}-${stage}`, img);
             }
         }
       }
     }
     session.setGate(0);
+    session.setWarmup({ mode: 'gate' });
     notes.lossCurves = lossCurves;
   }
 

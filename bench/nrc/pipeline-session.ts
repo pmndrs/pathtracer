@@ -154,6 +154,22 @@ export class NrcPipelineSession {
     this.cache.settings.warmupStepsPerFrame = Math.max(0, Math.round(steps));
   }
 
+  /**
+   * What the cache arm shows while the cache is young (N11.8 / N11.10; `NrcSettings.warmupMode`): 'gate' (default), 'share' / 'depth' ramps over the
+   * gate's `warmupFrames`, or 'local' per-cell familiarity. Needs a cache created with `warmupKernel` (or any non-'gate' mode) for anything but 'gate'.
+   * Takes effect on the next frame. `cutNext()` does not re-open the window: call `cache.rewarm()` after it to re-gate / re-ramp on a cut.
+   */
+  setWarmup(o: { mode?: NrcSettings['warmupMode']; rampStart?: number; depthStart?: number; localFrames?: number }): void {
+    const s = this.cache.settings;
+    if (o.mode !== undefined) {
+      if (o.mode !== 'gate' && !this.cache.warmKernel) throw new Error("setWarmup: create the cache with `warmupKernel: true` to switch to " + o.mode);
+      s.warmupMode = o.mode;
+    }
+    if (o.rampStart !== undefined) s.rampStartFrames = Math.max(0, Math.round(o.rampStart));
+    if (o.depthStart !== undefined) s.rampDepthStart = Math.max(0, Math.round(o.depthStart));
+    if (o.localFrames !== undefined) s.localFrames = Math.max(1, Math.round(o.localFrames));
+  }
+
   /** Both arms switch denoiser (the comparison needs the same chain). */
   setDenoiser(kind: DenoiserKind, oidn: Partial<OidnArmSettings> = {}): void {
     this.arms.plain.setDenoiser(kind, oidn);

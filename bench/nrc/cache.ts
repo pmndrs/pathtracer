@@ -28,6 +28,7 @@ import { PtMegakernel, type PtHooksOptions, type PtLookAtCamera, type PtMegakern
 import type { Caps } from '@pmndrs/raytracer';
 import { candidateWgsl, type NrcTerminationOptions } from './termination.ts';
 import { HashGrid, type HashGridSettings } from './hash-grid.ts';
+import { nrcWarmFrame, type NrcWarmFrame, type NrcWarmupMode } from './warmup.ts';
 import { SpatialFeatures, spatialCollisions, spatialEncodingWgsl, type SpatialFeatureSettings } from './spatial-features.ts';
 
 const STORAGE = GPUBufferUsage.STORAGE;
@@ -92,7 +93,44 @@ fn ptTerminate(v: PtPathVertex) -> vec3f {
  * vertex index, and at vertex M they end in an ordinary query (its prediction goes into the image and into the targets).
  * target_k = (Σ_{j>k} gathered_j + β_M · cache(x_M)) / β_k: the same quantity as the replays, with no extra pass.
  */
-function inlineHookWgsl(hashLookup?: string, policy?: NrcSettings, mirrorEmission = false, evaluated = false, fuzz = false): string {
+/** Cells per axis of the 'local' warm-up familiarity grid, and the word of the query-count buffer where it starts. */
+export const NRC_WARM_GRID = 32;
+export const NRC_WARM_GRID_WORD = 64;
+
+/**
+ * The ramp / local-familiarity WGSL (N11.8 / N11.10), only in a kernel built with `warmupKernel`: `nrcWarmOk` decides whether a display
+ * candidate may end in the cache (the 'share' hash and the 'local' cell age, each bypassed by its neutral word), `nrcWarmMark` stamps the cell
+ * of a training vertex with the frame it was first trained. The grid lives in the query-count buffer after word `NRC_WARM_GRID_WORD`.
+ */
+function warmWgsl(box: { min: readonly number[]; max: readonly number[] }): string {
+  const lo = box.min.map((v) => v.toExponential(9));
+  const inv = box.max.map((h, i) => (1 / Math.max(h - (box.min[i] as number), 1e-6)).toExponential(9));
+  return /* wgsl */ `
+fn nrcWarmCell(p: vec3f) -> u32 {
+    let g = clamp((p - vec3f(${lo.join(', ')})) * vec3f(${inv.join(', ')}), vec3f(0.0), vec3f(0.99999)) * ${NRC_WARM_GRID}.0;
+    let c = vec3u(g);
+    return ${NRC_WARM_GRID_WORD}u + (c.x * ${NRC_WARM_GRID}u + c.y) * ${NRC_WARM_GRID}u + c.z;
+}
+fn nrcWarmMark(p: vec3f) {
+    let i = nrcWarmCell(p);
+    if (atomicLoad(&nrcCount[i]) == 0u) {
+        _ = atomicCompareExchangeWeak(&nrcCount[i], 0u, atomicLoad(&nrcCount[1]) + 1u);
+    }
+}
+fn nrcWarmOk(v: PtPathVertex) -> bool {
+    let frame = atomicLoad(&nrcCount[1]);
+    if (nrcHook.localFrames != 0u) {
+        let stamp = atomicLoad(&nrcCount[nrcWarmCell(v.position)]);
+        if (stamp == 0u || frame + 1u - stamp < nrcHook.localFrames) { return false; }
+    }
+    let s = (v.pixel ^ (frame * 0x9e3779b9u)) * 747796405u + 2891336453u;
+    let h = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (((h >> 22u) ^ h) >> 8u) < nrcHook.rampP;
+}
+`;
+}
+
+function inlineHookWgsl(hashLookup?: string, policy?: NrcSettings, mirrorEmission = false, evaluated = false, fuzz = false, warmBox?: { min: readonly number[]; max: readonly number[] }): string {
   const extended = evaluated && policy?.model !== 'hash';
   const recordVec4 = extended ? NRC_RECORD_VEC4 + 1 : NRC_RECORD_VEC4;
   const direction = policy?.directionInput === 'reflected' ? 'reflect(-v.wo, v.shadingNormal)' : 'v.wo';
@@ -102,7 +140,7 @@ function inlineHookWgsl(hashLookup?: string, policy?: NrcSettings, mirrorEmissio
   const materialClass = factorized ? 'nrcRecordedClass(v)' : 'f32(v.materialClass)';
   return /* wgsl */ `
 ${hashLookup ?? ''}
-struct NrcHookParams { mode: u32, stopDepth: u32, layerOffset: u32, capacity: u32, trainDepth: u32, width: u32, block: u32, slotsX: u32, slots: u32, tileEvery: u32, tilesX: u32, sumsOffset: u32 }
+struct NrcHookParams { mode: u32, stopDepth: u32, layerOffset: u32, capacity: u32, trainDepth: u32, width: u32, block: u32, slotsX: u32, slots: u32, tileEvery: u32, tilesX: u32, sumsOffset: u32${warmBox ? ', rampP: u32, localFrames: u32' : ''} }
 @group(3) @binding(0) var<uniform> nrcHook: NrcHookParams;
 @group(3) @binding(1) var<storage, read_write> nrcRecords: array<vec4f>;
 @group(3) @binding(2) var<storage, read_write> nrcCount: array<atomic<u32>>;
@@ -172,7 +210,7 @@ fn nrcQuery(v: PtPathVertex, flag: f32) -> u32 {
     return q + 1u;
 }
 
-${candidateWgsl(policy)}
+${candidateWgsl(policy)}${warmBox ? warmWgsl(warmBox) : ''}
 
 // Inline hash display queries carry their resolved RGB and level in the otherwise unused angle word.
 // A missing/undertrained cell has level -1; a valid black cell is still a hit.
@@ -203,7 +241,7 @@ fn nrcChooseFull(pixel: u32, frame: u32) -> bool {
     return ((h >> 22u) ^ h) % ${fullEvery}u == 0u;
 }` : ''}
 fn ptOnVertex(v: PtPathVertex) -> u32 {
-    let display = nrcDisplayCandidate(v);
+    let display = nrcDisplayCandidate(v)${warmBox ? ' && nrcWarmOk(v)' : ''};
     let train = nrcTrainSlot(v.pixel, v.sampleIndex);
     if (train != 0u) {
         let slot = train - 1u;
@@ -216,7 +254,7 @@ fn ptOnVertex(v: PtPathVertex) -> u32 {
             if (display && nrcAcceptDisplay(v, nrcQuery(v, 1.0))) { nrcTrain[s0 + 1u].w = f32(v.depth + 1u); }
             return PT_HOOK_CONTINUE;
         }` : ''}
-        if (v.depth < nrcHook.trainDepth) {
+        if (v.depth < nrcHook.trainDepth) {${warmBox ? '\n            nrcWarmMark(v.position);' : ''}
             let b = (v.depth * nrcHook.slots + slot) * ${recordVec4}u;
             nrcTrain[b] = vec4f(v.position, f32(v.pixel));
             nrcTrain[b + 1u] = ${angles};
@@ -644,6 +682,29 @@ export interface NrcSettings extends NrcTerminationOptions {
    * budget, so 16 steps open a 600-step OIDN gate after 38 frames instead of 150, with the same first cache frame and no instability (N11.7).
    */
   warmupStepsPerFrame: number;
+  /**
+   * What the image shows while the cache is young (N11.8 / N11.10; every mode but 'gate' needs the kernel built with `warmupKernel`, which
+   * `warmupMode !== 'gate'` at create turns on; the mode can then change at run time):
+   *  - 'gate' (default, D30): plain path tracing until `warmupFrames` frames are trained, then the cache.
+   *  - 'share': a growing share p of the paths ends in the cache (a per-path hash of pixel and frame), the others run full length;
+   *    p is 0 until `rampStartFrames` trained frames and rises linearly to 1 at `warmupFrames`.
+   *  - 'depth': every path ends in the cache, at a vertex that moves from `rampDepthStart` (deep: the path's throughput dims the
+   *    young cache's error) to `queryDepth` over the same window.
+   *  - 'local': a query vertex ends in the cache only if the training paths have visited its cell (a 32^3 grid over the scene box) at
+   *    least `localFrames` frames ago (the cell's age counts from its first training vertex); anything else runs full length. Needs no
+   *    host signal and re-closes by itself for a region the network has not seen (a cut into new space). `warmupFrames` still
+   *    controls the boosted training steps (`warmupStepsPerFrame`), nothing else.
+   * `rewarm()` restarts the `warmupFrames` window (the host calls it on a cut to re-gate or re-ramp).
+   */
+  warmupMode: NrcWarmupMode;
+  /** Compile the ramp / local-familiarity code even while `warmupMode` is 'gate' (so a study can switch modes at run time). */
+  warmupKernel: boolean;
+  /** 'share' / 'depth': trained frames of the window before the ramp starts (p = 0 / the deep vertex until then). */
+  rampStartFrames: number;
+  /** 'depth': the query vertex at the start of the ramp (0 = primary hit; at most `trainDepth`). */
+  rampDepthStart: number;
+  /** 'local': frames a cell must have been trained before a query ending in it may use the cache. */
+  localFrames: number;
   /** Learning rate ramps linearly from 1/n to full over this many training frames. */
   lrWarmupFrames: number;
   /** Inference weights: 'warmup' EMA (default; min(0.99, (1 + t) / (10 + t))), 'plain' EMA, or 'off' (the trained weights). */
@@ -681,6 +742,11 @@ export const DEFAULT_NRC_SETTINGS: NrcSettings = {
   outputInit: 'zero',
   warmupFrames: 0,
   warmupStepsPerFrame: 16,
+  warmupMode: 'gate',
+  warmupKernel: false,
+  rampStartFrames: 0,
+  rampDepthStart: 3,
+  localFrames: 40,
   lrWarmupFrames: 0,
   ema: 'warmup',
 };
@@ -728,6 +794,8 @@ export class NrcCache {
   private readonly targetParams!: GPUBuffer;
   private readonly resolveParams!: GPUBuffer;
   private readonly queryCapacity!: number;
+  /** The kernel carries the ramp / local-familiarity code (`warmupKernel` or a non-'gate' `warmupMode` at create). */
+  readonly warmKernel!: boolean;
   private readonly fixupPipeline!: GPUComputePipeline | null;
   private readonly fixupGroup!: GPUBindGroup | null;
   private readonly fixupParams!: GPUBuffer | null;
@@ -784,7 +852,10 @@ export class NrcCache {
     const trainPaths = !inline ? s.trainWidth * s.trainHeight : tileEvery ? Math.ceil(film.height / 8) * Math.ceil(tilesX / tileEvery) * 64 : slotsX * Math.ceil(film.height / B);
     const hash = useHash ? await HashGrid.create(device, s.hash, { yFovDeg: film.camera.yFovDeg, filmHeight: film.height }) : null;
     const displayHook = hash?.settings.continueOnMiss ? hash.displayHook : null;
-    const hookCode = inline ? inlineHookWgsl(displayHook?.wgsl, s, mirrorEmission, evaluated, plain.options.integrator?.materials?.features.fuzz) : NRC_HOOK_WGSL;
+    const warmKernel = s.warmupKernel || s.warmupMode !== 'gate';
+    if (warmKernel && (!inline || s.termination !== 'fixed' || s.fullSuffixEvery > 0)) throw new Error("NrcCache: warmupMode share / depth / local need inline training, termination 'fixed' and no full suffixes");
+    if (!['gate', 'share', 'depth', 'local'].includes(s.warmupMode)) throw new Error('warmupMode must be gate, share, depth or local');
+    const hookCode = inline ? inlineHookWgsl(displayHook?.wgsl, s, mirrorEmission, evaluated, plain.options.integrator?.materials?.features.fuzz, warmKernel ? bounds : undefined) : NRC_HOOK_WGSL;
     const hooks: PtHooksOptions = inline ? { wgsl: hookCode, pathSegment: s.factorization !== 'off' || s.termination === 'spread' || s.terminationStats, bindings: [...NRC_HOOK_INLINE_BINDINGS, ...(displayHook?.bindings ?? [])], ...(mirrorEmission ? { radianceEmissionFlag: true } : {}), ...(evaluated ? { evaluatedMaterial: true } : {}) } : { wgsl: hookCode, bindings: NRC_HOOK_BINDINGS };
     const hooked = (label: string): PtMegakernelOptions => ({ ...plain.options, integrator: { ...plain.options.integrator, hooks }, label });
     const [render, trainer] = await Promise.all([PtMegakernel.create(device, caps, hooked('nrc render')), inline ? Promise.resolve(null) : PtMegakernel.create(device, caps, hooked('nrc trainer'))]);
@@ -822,7 +893,7 @@ export class NrcCache {
     const queryCapacity = pixels + (inline ? trainPaths : 0);
     const queries = buf('nrc queries', queryCapacity * recordBytes);
     const preds = buf('nrc predictions', queryCapacity * 16);
-    const queryCount = buf('nrc query count', s.terminationStats ? 44 : 16);
+    const queryCount = buf('nrc query count', warmKernel ? (NRC_WARM_GRID_WORD + NRC_WARM_GRID ** 3) * 4 : s.terminationStats ? 44 : 16);
     const box = buf('nrc box', 32, UNIFORM | COPY_DST);
     const lo = bounds.min;
     const scale = bounds.max.map((h, i) => 2 / Math.max(h - (lo[i] as number), 1e-6));
@@ -832,9 +903,9 @@ export class NrcCache {
     // Hook params: replay slots 0..M (trainer run k), slot M+1 the render kernel; inline uses slot M+1 only.
     const hookParams = buf('nrc hook params', (M + 2) * HOOK_SLOT, UNIFORM | COPY_DST);
     for (let k = 0; k <= M; k++) device.queue.writeBuffer(hookParams, k * HOOK_SLOT, new Uint32Array([1, k, k * trainPaths, 0]));
-    const renderParams = new Uint32Array([0, s.queryDepth, 0, queryCapacity, M, film.width, B, slotsX, trainPaths, tileEvery, tilesX, sumsOffset / 16]);
+    const renderParams = new Uint32Array([0, s.queryDepth, 0, queryCapacity, M, film.width, B, slotsX, trainPaths, tileEvery, tilesX, sumsOffset / 16, 1 << 24, 0]);
     device.queue.writeBuffer(hookParams, (M + 1) * HOOK_SLOT, renderParams);
-    const paramsEntry = (k: number) => ({ binding: 0, resource: { buffer: hookParams, offset: k * HOOK_SLOT, size: inline ? 48 : 16 } });
+    const paramsEntry = (k: number) => ({ binding: 0, resource: { buffer: hookParams, offset: k * HOOK_SLOT, size: inline ? (warmKernel ? 56 : 48) : 16 } });
     let trainGroups: GPUBindGroup[] = [];
     if (inline) {
       render.setHookBindGroup(device.createBindGroup({
@@ -915,7 +986,7 @@ export class NrcCache {
 
     return new NrcCache({
       device, render, trainer, mlp, hash, spatial, settings: s, width: film.width, height: film.height, trainPaths, hookParams, trainGroups, trainVerts, trainRadiance, tailPred, trainSet, trainCount, tailCount, queries, preds, queryCount, box, normalizedBox, recordVec4,
-      targetsPipeline, finishPipeline, resolvePipeline, targetsGroup, finishGroup, resolveGroup, tailInferGroup, renderInferGroup, trainHookGroup, targetParams, resolveParams, fixupPipeline, fixupGroup, fixupParams, queryCapacity,
+      targetsPipeline, finishPipeline, resolvePipeline, targetsGroup, finishGroup, resolveGroup, tailInferGroup, renderInferGroup, trainHookGroup, targetParams, resolveParams, fixupPipeline, fixupGroup, fixupParams, queryCapacity, warmKernel,
     });
   }
 
@@ -941,11 +1012,19 @@ export class NrcCache {
   resetNetwork(): void {
     if (this.mlp) {
       this.loadWeights(NrcCache.freshWeights(this.settings, this.settings.seed + this.frame));
+      this.clearWarmGrid();
       return;
     }
     this.hash?.clear();
     this.trainedFrames = 0;
     this.trainedSteps = 0;
+    this.warmFrom = 0;
+    this.clearWarmGrid();
+  }
+
+  /** Forget which cells the training has visited ('local' warm-up). */
+  private clearWarmGrid(): void {
+    if (this.warmKernel) this.device.queue.writeBuffer(this.queryCount, NRC_WARM_GRID_WORD * 4, new Uint32Array(NRC_WARM_GRID ** 3));
   }
 
   /** Loads master weights for this network shape and starts a new optimizer and warm-up schedule. */
@@ -956,6 +1035,7 @@ export class NrcCache {
     // A network that arrives trained (N11.9) keeps its counts, so the warm-up gate and the learning-rate ramp do not start over.
     this.trainedFrames = trained.frames;
     this.trainedSteps = trained.steps;
+    this.warmFrom = 0;
   }
 
   /** Number of f32 weights of the MLP (0 for the hash grid). */
@@ -989,16 +1069,34 @@ export class NrcCache {
   /** Frames trained since the network was (re)initialised. */
   private trainedFrames = 0;
   private trainedSteps = 0;
+  private warmFrom = 0;
+  private warmWritten: [number, number] = [-1, -1];
 
   /** Training frames and steps since the network was (re)initialised. */
   get trained(): { frames: number; steps: number } {
     return { frames: this.trainedFrames, steps: this.trainedSteps };
   }
 
-  /** The warm-up gate is closed: the image is plain path tracing while the network trains (`warmupFrames`). */
+  /** The warm-up window is open: with 'gate' the image is plain path tracing while the network trains, the ramps and `warmupStepsPerFrame` follow it too. */
   get warming(): boolean {
-    return this.trainedFrames < this.settings.warmupFrames;
+    return this.trainedFrames - this.warmFrom < this.settings.warmupFrames;
   }
+
+  /** Restart the warm-up window now (a cut into new space): 'gate' shows plain again, 'share' / 'depth' ramp again, training steps are boosted again. */
+  rewarm(): void {
+    this.warmFrom = this.trainedFrames;
+  }
+
+  /** The warm-up schedule for the next frame (`warmup.ts`). */
+  private warmFrame(): NrcWarmFrame {
+    return nrcWarmFrame(this.settings, this.trainedFrames - this.warmFrom);
+  }
+
+  /** Progress through the ramp window, 0 until `rampStartFrames`, 1 from `warmupFrames` on. */
+  get rampProgress(): number {
+    return this.warmFrame().progress;
+  }
+
   private stopWritten = -1;
   private fixupStopWritten = -1;
   private displayOnlyWritten = false;
@@ -1008,18 +1106,13 @@ export class NrcCache {
   /** The hook's stop depth for this frame: no cache (0xffffffff) during warm-up frames, else the query depth. */
   private applyStopDepth(encoder: GPUCommandEncoder, displayOnly: boolean): void {
     const s = this.settings;
-    const stop = this.warming ? 0xffffffff : s.queryDepth;
+    const stop = this.warmFrame().stopDepth;
     const updateHook = stop !== this.stopWritten;
     const updateFixup = this.fixupParams && !displayOnly && stop !== this.fixupStopWritten;
+    if (this.warmKernel) this.applyWarmWords(encoder);
     if (!updateHook && !updateFixup) return;
     // A gate can open between two frames in one command buffer. Queue writes would change both frames before either runs.
-    let word = this.depthWords.get(stop);
-    if (!word) {
-      word = this.device.createBuffer({ label: 'nrc stop depth', size: 4, usage: COPY_SRC, mappedAtCreation: true });
-      new Uint32Array(word.getMappedRange())[0] = stop;
-      word.unmap();
-      this.depthWords.set(stop, word);
-    }
+    const word = this.valueWord(stop);
     if (updateHook) {
       encoder.copyBufferToBuffer(word, 0, this.hookParams, (s.trainDepth + 1) * HOOK_SLOT + 4, 4);
       this.stopWritten = stop;
@@ -1027,6 +1120,29 @@ export class NrcCache {
     if (this.fixupParams && updateFixup) {
       encoder.copyBufferToBuffer(word, 0, this.fixupParams, 4, 4);
       this.fixupStopWritten = stop;
+    }
+  }
+
+  /** A 4-byte copy source holding `value` (one per distinct value; copies keep two frames of one command buffer apart). */
+  private valueWord(value: number): GPUBuffer {
+    let word = this.depthWords.get(value);
+    if (!word) {
+      word = this.device.createBuffer({ label: 'nrc hook word', size: 4, usage: COPY_SRC, mappedAtCreation: true });
+      new Uint32Array(word.getMappedRange())[0] = value;
+      word.unmap();
+      this.depthWords.set(value, word);
+    }
+    return word;
+  }
+
+  /** The ramp share and the local cell age into the render hook's params (words 12 and 13), when they changed. */
+  private applyWarmWords(encoder: GPUCommandEncoder): void {
+    const w = this.warmFrame();
+    const values: [number, number] = [w.rampShare, w.localFrames];
+    for (let i = 0; i < 2; i++) {
+      if (values[i] === this.warmWritten[i]) continue;
+      encoder.copyBufferToBuffer(this.valueWord(values[i] as number), 0, this.hookParams, (this.settings.trainDepth + 1) * HOOK_SLOT + 48 + 4 * i, 4);
+      this.warmWritten[i] = values[i] as number;
     }
   }
 
@@ -1126,7 +1242,7 @@ export class NrcCache {
     } else if (stage === 'renderPass') {
       this.applyStopDepth(encoder, displayOnly);
       if (inline) this.applyDisplayOnly(encoder, displayOnly);
-      if (s.terminationStats) encoder.clearBuffer(this.queryCount, 16);
+      if (s.terminationStats) encoder.clearBuffer(this.queryCount, 16, 28);
       encoder.clearBuffer(this.queryCount, 0, 4); // word 1 is the frame counter
       if (inline && !displayOnly) {
         encoder.clearBuffer(this.trainVerts);
