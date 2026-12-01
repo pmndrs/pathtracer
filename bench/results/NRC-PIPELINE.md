@@ -227,6 +227,53 @@ scratchpad, metrics `gate-g<G>[s<s>]_f<t>_*` in the run JSON.)
   agrees on the direction. Follow-up N11.10: how many frames in the new region until the cache wins again, against a 16k spp reference. Then
   either re-gate on a cut into poorly trained space, or use the ramp (N11.8).
 
+## Warm-up ramps and re-gate (N11.8, N11.10, 2026-12-02)
+
+**Question:** instead of the gate's switch, can the cache ease in (N11.8), and what should a cut into a poorly trained region do (N11.10)?
+**Built** (`NrcSettings.warmupMode`; the code is in a kernel only with `warmupKernel`): `gate` (default, D30), `share` (a growing share p of the paths ends in the
+cache, p linear in trained frames; the others run full length), `depth` (every path ends in the cache, at a vertex that moves from 3 to 1), `local` (a display
+query ends in the cache only in a 32^3 cell that training vertices first visited `localFrames` ago), and `NrcCache.rewarm()` (restart the window on a cut).
+**Setup:** `scenarios=gate gates=G:steps:mode:x[:rewarm]`, plain N = 1, 960 x 540, fresh network per arm, 300-frame look-around timeline, a cut to the reference
+view at each checkpoint (single frame, denoiser history reset), then a cut into the corridor against a 16384 spp reference. SVGF window 8 frames x 16 steps, OIDN 38 x 16.
+Runs `20261201T165755Z` (SVGF), `20261201T173340Z` (OIDN), `20261201T175115Z` (`oidn-std`, no hold). Machine load 30-140 the whole time: quality only, no timing.
+
+Denoised stage, plain/NRC relMSE (geometric mean over the checkpoints of the band; > 1: cache better) | mean FLIP of NRC against plain (plain 0.177-0.199):
+
+| SVGF, frames | 1-4 | 5-8 | 9-16 | 20-60 |
+|---|---|---|---|---|
+| ungated | 0.52x, 0.378 | 1.21x, 0.236 | 1.29x, 0.215 | 1.62x, 0.184 |
+| gate | 1.06x, 0.195 | 0.96x, 0.198 | 1.47x, 0.194 | 1.60x, 0.178 |
+| share 0 -> 1 | 1.16x, 0.199 | 1.43x, 0.195 | 1.63x, 0.188 | 1.64x, 0.180 |
+| depth 3 -> 1 | 1.46x, 0.196 | 1.53x, 0.187 | 1.60x, 0.184 | 1.59x, 0.169 |
+
+| OIDN, frames | 1-2 | 4-8 | 12-16 | 20-32 | 36-44 | 50-80 |
+|---|---|---|---|---|---|---|
+| ungated | 0.16x, 0.422 | 0.23x, 0.294 | 0.44x, 0.233 | 0.61x, 0.204 | 0.72x, 0.192 | 0.81x, 0.185 |
+| gate | 0.99x, 0.175 | 1.03x, 0.176 | 1.02x, 0.179 | 1.01x, 0.177 | 1.08x, 0.163 | 1.22x, 0.153 |
+| share 0 -> 1 | 0.99x, 0.176 | 0.98x, 0.173 | 0.99x, 0.171 | 1.05x, 0.163 | 1.18x, 0.154 | 1.12x, 0.153 |
+| share 19 -> 1 | 1.04x, 0.176 | 1.02x, 0.177 | 1.04x, 0.178 | 1.01x, 0.166 | 1.20x, 0.155 | 1.21x, 0.152 |
+| depth 3 -> 1 | 0.88x, 0.204 | 0.99x, 0.178 | 0.95x, 0.179 | 1.01x, 0.166 | 1.13x, 0.150 | 1.16x, 0.152 |
+| local (38 frames) | 1.00x, 0.175 | 1.01x, 0.177 | 0.96x, 0.177 | 1.04x, 0.176 | 1.16x, 0.160 | 1.28x, 0.149 |
+
+* **The ramps keep the gate's guarantee and remove the switch.** None is worse than plain on any band (a single OIDN frame spread is +-5%) except the depth
+  ramp's first 1-2 OIDN frames (0.88x, FLIP 0.204 vs 0.177, bias -9%: a query three bounces deep from a cache that predicts nothing yet is mostly wrong).
+  While the gate is still closed the share ramp is 0.014 better on FLIP with OIDN (0.163 vs 0.177 at frames 20-32) and the depth ramp 0.011; with SVGF the
+  depth ramp is at 1.46x already at frames 1-4 (the gate: 1.06x). After the window all arms read the same within the spread (OIDN 1.08-1.28x). Single SVGF
+  frames spread +-30% here: read the bands, not one frame.
+* **Cost (by construction, not measured):** the gate traces plain paths until it opens; `share` traces full paths for 1 - p of them (query share 0.00 -> 0.97);
+  `depth` ends every path at vertex 3 -> 1 instead of 1. Both ramps are cheaper than the gate only in the second half of the window, so the
+  quality gain is small and the cost unmeasured: **the default stays the gate.** Quiet-pass row N11.8.
+* **The corridor (N11.10), 16384 spp reference.** After 300 frames elsewhere, the gate-open cache in the corridor through OIDN: 1.09x / 0.74x / 0.73x /
+  0.53x at frames 1 / 2 / 4 / 8 (still mode, the frame is held after 8). With `oidn-std` (progressive mean) it stays at 0.30-0.33x from frame 16 to 128
+  (4.3e-3 vs 1.4e-3 at 128): **the cache does not win back within 128 frames** (network error, not noise: the mean over frames does not remove it).
+  SVGF: 1.25-1.5x better than plain, every arm. The 2048 spp reference of N11.7 was floor-limited as suspected: the true gap is larger.
+* **Re-gate on a cut** (`rewarm()`, 38-frame window, plain + 16 steps per frame): the cache arm is plain (0.93-1.12x), at the price of the cache's SVGF
+  benefit (0.97x instead of 1.3-1.5x for 8 frames). When the window ends the open cache reads 0.96x (frame 64) and 0.81x (128): one window is not enough
+  for this corridor. A ramp after the cut (`share:0:rewarm`) sits between (0.89-1.05x). **`local` never re-closed**: every corridor cell had been stamped by
+  an indirect training vertex (query share 1.00), so first-visit age cannot see this cut (DIVERGES V416). The training loss is no signal either (30-190 per frame, N11.7).
+* **Suggestion:** keep the gate; accept the OIDN corridor limit and document it, or re-gate per region with a count / direction signal and a longer window
+  (needs more than this A/B). Not checked: the while-moving training cut (N11.13) in the corridor; the demo (`?warmup=share|depth|local`) was type-checked, not opened.
+
 ## Setup
 
 * Scene `sponza-white` (sun + sky, grey Lambert, maxDepth 8, RR from vertex 4, NEE), the scene camera. Both arms: the frame-mode megakernel

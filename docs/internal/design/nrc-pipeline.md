@@ -144,8 +144,10 @@ trained on is level with plain at frame 1 and worse at frame 4, even after 300 f
 
 * Upscaler-owned jitter vs sampler-owned (§4): needs a uniform camera-offset option in the frame kernel (byte-identical when off).
 * Start-up: the warm-up gate is built (N11.7, D30: 120 / 600 steps for SVGF / OIDN). 16 training steps per gated frame are the default
-  (2026-11-18, a setting; the OIDN gate opens after 38 frames instead of 150). Still open: a ramp instead of a switch (N11.8), a saved network per scene in IndexedDB
-  (N11.9), and a cut into an unseen region through OIDN (N11.10: re-gate, ramp, or accept).
+  (2026-11-18, a setting; the OIDN gate opens after 38 frames instead of 150). Ramps instead of a switch are built (N11.8: `warmupMode` `share` / `depth`, 2026-12-02;
+  quality at parity with the gate and better on FLIP before it opens, cost unmeasured, default stays the gate; NRC-PIPELINE.md "Warm-up ramps"). A cut into an unseen
+  region through OIDN (N11.10) stays worse than plain for 128+ frames; `rewarm()` (re-gate on a cut) restores parity at the cost of the SVGF benefit, the `local` per-cell
+  signal did not trigger. Still open: a saved network per scene in IndexedDB (N11.9) and the choice among accept / re-gate per region.
 * SVGF vs OIDN as the default (§3): built and A/B'd for quality; needs quiet-pass cost and motion with the realtime preset. The Denoiser's
   `recurrent` filter (memory-lean) as a third arm.
 * Plain N spp vs plain at the same frame rate with a lower `maxDepth` (the realtime preset uses 2): equal time can be spent either way.
