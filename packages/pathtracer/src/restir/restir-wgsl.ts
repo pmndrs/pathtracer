@@ -26,7 +26,7 @@
  * one vec4u per pixel, four regions (A init, B temporal, F0 / F1 final, ping-pong by frame parity). Reservoir words: light index, u (2 x unorm16),
  * bits(W), M. Needs `integrator.nee`, no textures, legacy materials (`materials: null`), no alpha mask.
  */
-import { PT_ESCAPED_WGSL, PT_MIS_WGSL, PT_VISIBLE_MASKED_WGSL, ptCommonHeadWgsl, resolveIntegratorOptions, type PtIntegratorOptions } from '../integrator/integrator-wgsl.ts';
+import { PT_ESCAPED_WGSL, PT_MIS_WGSL, ptCommonHeadWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions } from '../integrator/integrator-wgsl.ts';
 import { ptRestirGiWgsl, resolveRestirGiOptions, type PtRestirGiOptions, type ResolvedRestirGiOptions } from './restir-gi-wgsl.ts';
 
 export interface PtRestirOptions {
@@ -348,7 +348,7 @@ fn ptRsLum(v: vec3f) -> f32 {
     return select(0.0, l, l > 0.0 && l < 3.0e38);
 }
 
-${maskShadow ? PT_VISIBLE_MASKED_WGSL : ''}fn ptRsVisible(g: PtRsGeom, light: u32, u: vec2f) -> bool {
+${maskShadow ? ptVisibleMaskedWgsl(o) : ''}fn ptRsVisible(g: PtRsGeom, light: u32, u: vec2f) -> bool {
     let li = rtSampleLightLi(light, g.p, u);
     if (!li.valid) {
         return false;

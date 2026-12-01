@@ -31,12 +31,15 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   const inputs = scene.input.materials;
   const records = inputs.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m));
   const features = ptMaterialFeatures([...records, ...materialProbes.map((m) => createMaterial(m))]);
-  const alphaMask = !!scene.copy.textureLayout && records.some((m) => m.alphaMode === ALPHA_MODE.mask);
+  // S12: a MASK material is cut out with or without textures (a constant opacity decides then); a BLEND one with opacity below 1 (or any texture, whose alpha may dip) passes stochastically.
+  const alphaMask = records.some((m) => m.alphaMode === ALPHA_MODE.mask);
+  const alphaBlend = records.some((m) => m.alphaMode === ALPHA_MODE.blend && (m.opacity < 1 || !!scene.copy.textureLayout));
   const envMap = !!scene.input.environment?.map;
   const integrator: PtIntegratorOptions = {
     envMap,
     envSampling: envMap ? 'importance' : 'uniform',
     ...(alphaMask ? { alphaMask } : {}),
+    ...(alphaBlend ? { alphaBlend } : {}),
     ...extra,
     materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
   };

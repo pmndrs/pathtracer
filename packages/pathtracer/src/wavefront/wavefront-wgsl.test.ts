@@ -133,6 +133,20 @@ describe('wavefront WGSL (P3.1)', () => {
     expect(() => ptWavefrontBuild(caps, { ...tex, integrator: { alphaMask: true, counters: true } })).toThrow(/counters/);
   });
 
+  it('alpha MASK without textures and alpha BLEND (S12): the cutout loop reads no texture; blend adds the stochastic pass-through', () => {
+    const plain = { format: {}, layout: texLayout, prune: false, shortenNames: false, minify: false };
+    const mask = ptWavefrontBuild(caps, { ...plain, integrator: { alphaMask: true } });
+    expect(mask.intersect.code).toContain('PT_MASK_SKIPS');
+    expect(mask.intersect.code).not.toMatch(/rtApplyMaterialTextures|\bconeW\b|ptBlend/);
+    expect(mask.shadow.code).toContain('return m.alphaMode == RT_ALPHA_MASK && m.opacity < m.alphaCutoff;');
+    const blend = ptWavefrontBuild(caps, { ...plain, integrator: { alphaBlend: true } });
+    expect(blend.intersect.code).toContain('m.alphaMode == RT_ALPHA_BLEND && ptBlendRand(vec2u(path % ptParams.dims.x, path / ptParams.dims.x), ptParams.dims.z, ptParams.dims.w, st.depth * 65u + skips) >= a.opacity');
+    expect(blend.shadow.code).toContain('ptBlendRay(ray) >= a.opacity');
+    const refill = ptWavefrontBuild(caps, { ...plain, refill: 'batch', integrator: { alphaBlend: true } });
+    expect(refill.intersect.code).toContain('bitcast<u32>(st.origin.x)');
+    expect(ptwfUnsupported({ alphaBlend: true })).toBeNull();
+  });
+
   it('the shade kernel carries the same estimator constants and sampler pairs as the megakernel', () => {
     const wf = ptWavefrontBuild(caps, { ...variants.plain!, prune: false, shortenNames: false, minify: false }).shade.code;
     const mk = ptMegakernelBuild(caps, { ...variants.plain!, prune: false, shortenNames: false, minify: false }).code;

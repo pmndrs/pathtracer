@@ -14,7 +14,7 @@ function declared(wgsl: string): string[] {
 
 describe('integrator WGSL', () => {
   it('resolves defaults: Owen-Sobol, NEE on, uniform env sampling, sun invisible to camera', () => {
-    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, aovs: false, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
+    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaBlend: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, aovs: false, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
   });
 
   it('bakes the settings in as module constants', () => {
@@ -133,9 +133,27 @@ describe('integrator WGSL', () => {
       expect(masked).toContain('ptVisibleMasked(ray, RT_MASK_ALL)');
       expect(masked).toContain('mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff');
       expect(build({ minify: false, shortenNames: false, integrator: { alphaMask: false } })).toBe(plain);
-      // without textures there is no base colour alpha to read: the option is ignored and the kernel text is the plain one
+    });
+
+    it('alpha mask without textures (S12): a constant opacity is cut out; the shader reads no texture', () => {
       const untex = ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false });
-      expect(ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false, integrator: { alphaMask: true } })).toBe(untex);
+      const masked = ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false, integrator: { alphaMask: true } });
+      expect(masked).not.toBe(untex);
+      expect(masked).toContain('mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff');
+      expect(masked).toContain('return m.alphaMode == RT_ALPHA_MASK && m.opacity < m.alphaCutoff;');
+      expect(masked).not.toMatch(/rtTex|rtApplyMaterialTextures|RtCone\(|ptBlend/);
+    });
+
+    it('alpha blend (S12): stochastic pass-through behind `alphaBlend`; implies the cutout loop; the text without it is unchanged', () => {
+      const mask = ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false, integrator: { alphaMask: true } });
+      const blend = ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false, integrator: { alphaBlend: true } });
+      expect(mask).not.toMatch(/ptBlend|RT_ALPHA_BLEND/);
+      expect(blend).toContain('mat.alphaMode == RT_ALPHA_BLEND && ptBlendRand(px, sampleIndex, dims.w, depth * 65u + alphaOrd) >= mat.opacity');
+      expect(blend).toContain('return ptBlendRay(ray) >= a.opacity;');
+      expect(blend).not.toMatch(/rtTex|rtApplyMaterialTextures/);
+      const tblend = build({ minify: false, shortenNames: false, integrator: { alphaBlend: true } });
+      expect(tblend).toContain('rtApplyMaterialTextures(m, s.uv, 0.0)');
+      expect(tblend).toContain('cone = RtCone(coneW, cone.spread);');
     });
 
     it('alpha policy (R2): exact is the default text; the opaque policies drop the shadow loop and / or the indirect cutout test', () => {

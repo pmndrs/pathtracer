@@ -206,6 +206,10 @@ export function mitsubaOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx
   else xml = d.metal >= 1 ? metalLeaf() : d.metal <= 0 ? dielectric() : blend(dielectric(), metalLeaf(), d.metal);
   // alpha mask: `mask` BSDF over the shading BSDF. Its opacity is a bitmap that is 0 or 1: opacity x alpha >= cutoff on an f-times finer grid, read with `nearest`.
   let masked = false;
+  if (d.blend !== undefined) {
+    xml = `<bsdf type="mask"><float name="opacity" value="${num(d.blend)}"/>${xml}</bsdf>`;
+    masked = true;
+  }
   if (d.mask) {
     const { opacity, cutoff, texture } = d.mask;
     let op: string | undefined;
