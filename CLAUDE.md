@@ -260,6 +260,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   stays in `copy.totalPower` (the table's own `total` is 1 for a non-power strategy). Cornell, quad-light, env-sphere and Sponza have
   one light kind or no area light, so strategies tie or `cap` equals `power` there: use the `lights-mix` / `lights-mix-lamps` scenes
   (`bench/scenes/ab/`, no pbrt/Mitsuba reference: compare to our own 2 x 32768 spp renders; the 1024 spp cells take 0.1-0.3 s).
+- Light tree (P2.35, `lightSelection: 'tree'` + `integrator.lightTree`): the scene copy and the kernel must both say tree (`setScene` throws on a mismatch; `ptSceneOptions` sets the kernel side from the copy). The pmf a tree pick reports depends on the shading
+  point, so NEE and the MIS weight of a BSDF-sampled emitter hit must be evaluated at the SAME point (`surf.position` / `prevP`): a different point (an offset origin) silently biases the MIS weights. The tree's section sits after the light records (`LIGHT_TREE`), so
+  the texture slots move by its size (`textureBase` is read from the header: never assume `lightBase + lightCount * 6`). Tree pmf of a one-sided light behind a point is 0 and the pick can fail ("none", 13% of random points on `many-lights-64`): that is mass lost,
+  not bias. `matrix.ts` cells wait on the shared GPU lock behind other agents' multi-minute `nrc-study` pages (a 32768 spp cell sat 11 min with nothing wrong); `--no-lock --load-wait 0` is for correctness-only studies (`bench/light-tree-study.sh`), a killed `matrix.ts` leaves its `run.ts` child running (kill that pid too).
 - Never `pkill -f` another job's name from an agent shell (auto-mode blocks it, and it could hit other agents' runs). A background
   sweep started with `nohup sh script &` can only be waited for; plan sweeps short (3 seeds x 4 strategies x 4 scenes took ~50 min
   with Sponza at 51 s per 1024 spp cell).

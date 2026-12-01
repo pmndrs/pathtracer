@@ -10,6 +10,12 @@ describe('P5 feature combinations', () => {
   it('spectral + volumes throws (media sigma is RGB)', () => {
     expect(() => resolveIntegratorOptions({ spectral: true, volumes })).toThrow(/spectral.*volumes/);
   });
+  it('lightTree (P2.35) runs with the plain integrator and refuses restir and volumes', () => {
+    expect(resolveIntegratorOptions({ lightTree: true }).lightTree).toBe(true);
+    expect(resolveIntegratorOptions({ spectral: true, lightTree: true }).lightTree).toBe(true);
+    expect(() => resolveIntegratorOptions({ lightTree: true, restir })).toThrow(/lightTree/);
+    expect(() => resolveIntegratorOptions({ lightTree: true, volumes: { media: [] } as never })).toThrow(/lightTree/);
+  });
   it('spectral + restir (DI or GI) throws', () => {
     expect(() => resolveIntegratorOptions({ spectral: true, restir })).toThrow(/spectral/);
     expect(() => resolveIntegratorOptions({ spectral: true, restir: { ...(restir as object), gi: {} } as never })).toThrow(/spectral/);

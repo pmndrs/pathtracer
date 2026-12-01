@@ -95,6 +95,9 @@ Step 1 uses an alias table, so picking a light costs the same for one light or a
 | `'power'` | Proportional to power. |
 | `'kind'` | Each kind of light gets an equal share; within a kind, by power. |
 | `{ capped: c }` | Proportional to power, but the sun and the environment together get at most share `c`. |
+| `'tree'` | The `'pbrt'` rule, with a light tree (a BVH over the emissive triangles with power and orientation bounds, pbrt-v4's `BVHLightSampler`) choosing the triangle by importance at the shading point instead of by power. Opt in on both sides: build the scene copy with `lightSelection: 'tree'` and the kernel with `integrator: { lightTree: true }` (`PtMegakernel` / `PtWavefront` check that they agree). Not available with ReSTIR or volumes. |
+
+With many emitters the tree lowers noise where most lights are far, dim or facing away from a point; for a handful of lights the alias table is cheaper and just as good. The tree gives the same mean.
 
 `options.sunPowerScale` and `options.envPowerScale` multiply the power the sun and the environment are given in these weights (default 1).
 

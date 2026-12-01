@@ -55,6 +55,7 @@ import {
   type UnpackedLight,
 } from './lights.ts';
 import { buildEnvMapTable, envMapMean } from './env-map.ts';
+import { buildLightTree, lightTreeVec4s, packLightTree, type LightTree } from './light-tree.ts';
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialTable, unpackMaterial, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { TEXTURE_RECORD_VEC4S, buildSceneTextures, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 
@@ -80,7 +81,7 @@ export interface SceneCopyOptions {
   sunPowerScale?: number;
   /** Multiplies the environment's power in the light-selection weights. Default 1. */
   envPowerScale?: number;
-  /** Which weights the light alias table is built from (P1.4f): `pbrt` (default, D22), `power`, `kind`, `{ capped: share }`. Changes noise only. */
+  /** Which weights the light alias table is built from (P1.4f): `pbrt` (default, D22), `power`, `kind`, `{ capped: share }`; `tree` (P2.35) adds a light tree for the area lights (needs `integrator.lightTree` in the kernel). Changes noise only. */
   lightSelection?: LightSelection;
   /** Texture storage options (size cap, rounding, arrays, mips; texture.ts). */
   textures?: TextureOptions;
@@ -127,6 +128,8 @@ export interface SceneCopy {
   sunLight: number;
   environmentLight: number;
   alias: AliasTable;
+  /** The light tree of `lightSelection: 'tree'` (P2.35), null otherwise. Its section sits after the light records (constants.ts `LIGHT_TREE`). */
+  lightTree: LightTree | null;
   totalPower: number;
   bounds: SceneBounds;
   /** vec4u offsets of the sections inside `table`. */
@@ -281,6 +284,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     lights.push(makeEnvironment(input.environment, bounds.radius, options.envPowerScale ?? 1, envMapTable && envMapMeanRadiance ? { base: 0, width: envMapTable.width, height: envMapTable.height, pdfNorm: envMapTable.pdfNorm, mean: envMapMeanRadiance } : undefined));
   }
   const alias = buildAliasTable(lightSelectionWeights(lights, options.lightSelection ?? DEFAULT_LIGHT_SELECTION));
+  const lightTree = options.lightSelection === 'tree' ? buildLightTree(lights) : null;
   // The real total power, whatever the selection weights are (the alias table's own total is 1 for a non-power selection).
   const totalPower = lights.reduce((sum, l) => sum + l.power, 0);
 
@@ -289,7 +293,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const meshBase = (surface.table[1] as number) - SURFACE_TABLE.HEADER_VEC4S + SCENE_HEADER_VEC4S;
   const materialBase = SCENE_HEADER_VEC4S + surfaceBodyVec4s;
   const lightBase = materialBase + (materials.length + 1) * MATERIAL_RECORD_VEC4S;
-  const textureBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
+  const treeBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
+  const textureBase = treeBase + (lightTree ? lightTreeVec4s(lightTree) : 0);
   const totalVec4s = textureBase + (textures ? textures.slots.length * TEXTURE_RECORD_VEC4S : 0);
   const table = new Uint32Array(Math.max(totalVec4s, 1) * 4);
   table.set(surface.table.subarray(SURFACE_TABLE.HEADER_VEC4S * 4), SCENE_HEADER_VEC4S * 4);
@@ -332,6 +337,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   table.set(materialWords, materialBase * 4);
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
 
+  if (lightTree) packLightTree(lightTree, table, treeBase);
   textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * TEXTURE_RECORD_VEC4S) * 4));
 
   // Header.
@@ -349,7 +355,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   h(SCENE_HEADER.triangleLightCount, triangleLightCount);
   h(SCENE_HEADER.sunLight, sunLight);
   h(SCENE_HEADER.envLight, environmentLight);
-  h(SCENE_HEADER.flags, surface.layout.positions ? SCENE_FLAG.positions : 0);
+  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (lightTree ? SCENE_FLAG.lightTree : 0));
   h(SCENE_HEADER.totalPower, f32Bits(totalPower));
   h(SCENE_HEADER.sceneRadius, f32Bits(bounds.radius));
   if (textures) {
@@ -382,6 +388,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     sunLight,
     environmentLight,
     alias,
+    lightTree,
     totalPower,
     bounds,
     sections: { meshes: meshBase, materials: materialBase, lights: lightBase, vec4s: totalVec4s },

@@ -37,7 +37,7 @@ function sceneOptions(): RtModuleOptions[] {
 describe('scene copy WGSL', () => {
   it('declares no identifier that WGSL reserves', () => {
     const code = rtModuleWgsl(allFeatures, { triangleLeaves: 'indexed', scene: { slot, packing: 'split', layout: { normals: true, uvs: true, positions: true } } });
-    const bad = [...declaredIdentifiers(rtSceneWgsl({ group: 0, firstBinding: 0, packing: 'split' })), ...declaredIdentifiers(code)].filter((name) => RESERVED.has(name));
+    const bad = [...declaredIdentifiers(rtSceneWgsl({ group: 0, firstBinding: 0, packing: 'split', lightTree: true })), ...declaredIdentifiers(code)].filter((name) => RESERVED.has(name));
     expect(bad).toEqual([]);
     // The detector does catch the keyword that failed on the GPU.
     expect([...declaredIdentifiers('let meta = 1u;')].filter((n) => RESERVED.has(n))).toEqual(['meta']);

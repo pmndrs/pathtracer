@@ -158,16 +158,19 @@ export const DEFAULT_LIGHT_SELECTION: LightSelection = 'pbrt';
  *    share follows power (so triangles stay area/radiance weighted);
  *  - `{ capped: c }`: power-proportional, except the infinite lights (sun + environment together) are capped at share `c`
  *    (their weights are scaled down when their power share exceeds `c`; never scaled up). With no area power they take everything.
+ *  - `tree` (P2.35): the `pbrt` rule with pbrt's light BVH for the area share: a tree over the emissive triangles is walked per shading point
+ *    (light-tree.ts). The alias table still holds the `pbrt` weights (infinite lights and fallbacks read them); the tree needs a kernel built with
+ *    `integrator.lightTree` and refuses ReSTIR and volumes.
  * A light with no power gets weight 0 under every strategy.
  */
-export type LightSelection = 'pbrt' | 'power' | 'kind' | { capped: number };
+export type LightSelection = 'pbrt' | 'power' | 'kind' | 'tree' | { capped: number };
 
 /** Parses the bench/page spelling: `pbrt`, `power`, `kind`, `cap:0.25`. */
 export function parseLightSelection(text: string): LightSelection {
-  if (text === 'pbrt' || text === 'power' || text === 'kind') return text;
+  if (text === 'pbrt' || text === 'power' || text === 'kind' || text === 'tree') return text;
   const m = /^cap:(\d*\.?\d+)$/.exec(text);
   if (m) return { capped: Number(m[1]) };
-  throw new RangeError(`light selection '${text}': expected pbrt, power, kind or cap:<share>`);
+  throw new RangeError(`light selection '${text}': expected pbrt, power, kind, tree or cap:<share>`);
 }
 
 export function lightSelectionName(selection: LightSelection): string {
@@ -183,7 +186,7 @@ export function lightSelectionWeights(lights: readonly RtLight[], selection: Lig
   const scaleGroup = (pred: (l: RtLight) => boolean, share: number, groupTotal: number) =>
     power.map((p, i) => (pred(lights[i] as RtLight) && groupTotal > 0 ? (p / groupTotal) * share : 0));
   if (selection === 'power') return power.map((p) => p / total);
-  if (selection === 'pbrt') {
+  if (selection === 'pbrt' || selection === 'tree') {
     const isInfinite = (l: RtLight) => l.kind !== 'triangle';
     const nInfinite = lights.filter((l, i) => isInfinite(l) && (power[i] as number) > 0).length;
     const pArea = group((l) => !isInfinite(l));

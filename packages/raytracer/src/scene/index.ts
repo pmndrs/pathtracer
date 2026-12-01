@@ -5,6 +5,7 @@ export * from './scene-copy.ts';
 export * from './scene-wgsl.ts';
 export * from './gpu.ts';
 export * from './light-sample.ts';
+export * from './light-tree.ts';
 export * from './env-map.ts';
 export * from './texture.ts';
 export * from './gpu-scene.ts';
