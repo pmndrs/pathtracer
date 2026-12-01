@@ -14,6 +14,7 @@
 import { buildGpuScene, type GpuScene, type SceneCopyInput, type RtMaterialInput } from '@pmndrs/raytracer';
 import { ptMediumFrom, type PtIntegratorOptions } from '@pmndrs/pathtracer';
 import { box, mesh } from '../../shared/cornell.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample, type ExampleContext } from '../../shared/example.ts';
 import { sunFrom } from '../../shared/models.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
@@ -118,20 +119,12 @@ defineExample(async (ctx) => {
     };
   };
   const note = document.createElement('div');
-  note.style.cssText = 'position:fixed;left:50%;top:56px;transform:translateX(-50%);max-width:min(760px,92vw);padding:8px 14px;border-radius:8px;background:rgba(0,0,0,.6);color:#eee;font:13px/1.4 system-ui,sans-serif;text-align:center;pointer-events:none';
+  note.style.cssText = 'position:fixed;left:50%;top:112px;transform:translateX(-50%);max-width:min(760px,92vw);padding:8px 14px;border-radius:8px;background:rgba(0,0,0,.6);color:#eee;font:13px/1.4 system-ui,sans-serif;text-align:center;pointer-events:none';
   note.textContent = NOTE;
   document.body.append(note);
-  const labels = [0, 1].map((i) => {
-    const el = document.createElement('div');
-    el.style.cssText = `position:fixed;top:12px;${i === 0 ? 'left:14px' : 'right:14px'};padding:4px 10px;border-radius:6px;background:rgba(0,0,0,.6);color:#fff;font:600 13px system-ui,sans-serif;pointer-events:none`;
-    document.body.append(el);
-    return el;
-  });
+  const labels = canvasLabels(ctx.pane);
   const updateLabels = () => {
-    labels[0]!.textContent = NAMES[params.left];
-    labels[1]!.textContent = NAMES[params.right];
-    labels[0]!.style.left = '14px';
-    labels[1]!.style.display = params.split < 0.95 ? '' : 'none';
+    labels.set(params.split < 0.95 ? [{ text: NAMES[params.left], side: 'left' }, { text: NAMES[params.right], side: 'right' }] : [{ text: NAMES[params.left] }], { split: params.split });
     ctx.stats.set('optical depth across the room', (params.density * 6).toFixed(2));
   };
   let presentDirty = true;

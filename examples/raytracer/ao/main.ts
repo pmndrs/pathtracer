@@ -9,6 +9,7 @@
  */
 import type { GpuScene } from '@pmndrs/raytracer';
 import { Accumulation, exposeForChecks } from '../../shared/accumulation.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { scenePicker } from '../../shared/scene-picker.ts';
 import { ioEntries, TraceKernel } from '../../shared/trace-kernel.ts';
@@ -108,6 +109,7 @@ defineExample(async (ctx) => {
   // The baseline: the same rays through the closest-hit walk. Same image; watch the frame time.
   aoFolder.addBinding(params, 'query', { label: 'Query', options: QUERIES }).on('change', () => accumulation.reset());
 
+  const labels = canvasLabels(pane);
   ctx.loop((encoder) => {
     if (!kernel) return false;
     const k = kernel;
@@ -117,6 +119,7 @@ defineExample(async (ctx) => {
         bound = accumulation.buffer;
       }
       stats.set('query', params.query === 'closest' ? 'rtClosest (closest hit)' : 'rtVisible (any hit)');
+      labels.set([{ text: params.query === 'closest' ? 'Query: rtClosest (closest hit)' : 'Query: rtVisible (any hit)' }]);
       writeView(device, viewBuffer, picker.orbit.camera, accumulation.width, accumulation.height, frame, params.raysPerFrame | (params.query === 'closest' ? 0x100 : 0), [params.radius, 0]);
       k.dispatch(enc, 'ao', group!, Math.ceil(accumulation.width / 8), Math.ceil(accumulation.height / 8));
     });

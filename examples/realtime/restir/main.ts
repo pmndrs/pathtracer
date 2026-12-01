@@ -14,6 +14,7 @@
  */
 import { PtMegakernel, ptSceneOptions, type PtRestirOptions } from '@pmndrs/pathtracer';
 import { buildGpuScene } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { FrameView } from '../../shared/frame-view.ts';
 import { LAMPS_CAMERA, lampsScene } from '../../shared/lamps.ts';
@@ -25,15 +26,6 @@ type ViewMode = 'split' | 'nee' | 'restir';
 const REFERENCE_MIN = 64;
 /** The reference stops growing here (f32 running sums; the error is already dominated by the single frames). */
 const REFERENCE_MAX = 4096;
-
-const LABEL_CSS = `
-.rs-label { position: fixed; top: 60px; z-index: 50; padding: 4px 10px; border-radius: 8px; background: rgba(14, 14, 12, 0.72);
-  border: 1px solid var(--border); font: 12px/1.45 var(--mono); color: var(--text); pointer-events: none; white-space: nowrap; }
-.rs-label[hidden] { display: none; }
-.rs-label.left { right: calc(50% + 12px); }
-.rs-label.right { left: calc(50% + 12px); }
-.rs-label.full { left: 12px; }
-`;
 
 /** Rec. 709 luminance relMSE of `x` against `ref` (both rgba per pixel): mean of (x - r)^2 / (r^2 + 0.01). */
 function relMse(x: Float32Array, ref: Float32Array): number {
@@ -73,23 +65,11 @@ defineExample(async (ctx) => {
   const scene = await buildGpuScene(device, lampsScene(), { label: 'lamps' });
   stats.set('lights', '64 lamps, sun, sky');
 
-  const style = document.createElement('style');
-  style.textContent = LABEL_CSS;
-  document.head.append(style);
-  const label = (text: string) => {
-    const el = document.createElement('div');
-    el.className = 'rs-label';
-    el.textContent = text;
-    document.body.append(el);
-    return el;
-  };
-  const neeLabel = label('Plain NEE · 1 light per pixel');
-  const restirLabel = label('ReSTIR DI · same 1 sample');
+  const labels = canvasLabels(pane);
   const placeLabels = () => {
-    neeLabel.hidden = params.view === 'restir';
-    restirLabel.hidden = params.view === 'nee';
-    neeLabel.className = `rs-label ${params.view === 'split' ? 'left' : 'full'}`;
-    restirLabel.className = `rs-label ${params.view === 'split' ? 'right' : 'full'}`;
+    const nee = { text: 'Plain NEE · 1 light per pixel' }, restir = { text: 'ReSTIR DI · same 1 sample' };
+    if (params.view === 'split') labels.set([{ ...nee, side: 'left' }, { ...restir, side: 'right' }]);
+    else labels.set([params.view === 'nee' ? nee : restir]);
   };
   placeLabels();
 
