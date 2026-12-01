@@ -9,6 +9,7 @@ on:
     paths:
       - 'packages/raytracer/**'
       - 'packages/pathtracer/**'
+      - 'packages/mlp/**' # built into @pmndrs/pathtracer/mlp
       - '.github/workflows/publish.yml'
   workflow_dispatch:
 

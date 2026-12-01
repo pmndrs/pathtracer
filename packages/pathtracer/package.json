@@ -11,7 +11,8 @@
     "directory": "packages/pathtracer"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./mlp": "./src/mlp.ts"
   },
   "files": [
     "dist"
@@ -23,11 +24,16 @@
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js",
         "default": "./dist/index.js"
+      },
+      "./mlp": {
+        "types": "./dist/mlp/index.d.ts",
+        "import": "./dist/mlp/index.js",
+        "default": "./dist/mlp/index.js"
       }
     }
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.mlp.build.json",
     "prepublishOnly": "pnpm run build"
   },
   "dependencies": {
