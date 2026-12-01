@@ -372,6 +372,16 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
 // Sun and environment, record pack / unpack
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Luminance-weighted power of the sun: the flux through the bounding sphere's cross section. Shared by `makeSun` and the in-place instance update. */
+export function sunPower(irradiance: readonly number[], sceneRadius: number, powerScale = 1): number {
+  return luminance(irradiance) * Math.PI * sceneRadius * sceneRadius * powerScale;
+}
+
+/** Luminance-weighted power of the environment (pbrt's convention for infinite lights). */
+export function environmentPower(radiance: readonly number[], scale: number, sceneRadius: number, powerScale = 1): number {
+  return luminance(radiance) * scale * 4 * Math.PI * Math.PI * sceneRadius * sceneRadius * powerScale;
+}
+
 export function makeSun(input: SunInput, sceneRadius: number, powerScale = 1): RtSunLight {
   const d = input.direction;
   const len = Math.hypot(d[0], d[1], d[2]);
@@ -386,7 +396,7 @@ export function makeSun(input: SunInput, sceneRadius: number, powerScale = 1): R
     angularRadius: f(angularRadius),
     solidAngle: f(2 * Math.PI * (1 - Math.cos(angularRadius))),
     irradiance,
-    power: luminance(irradiance) * Math.PI * sceneRadius * sceneRadius * powerScale,
+    power: sunPower(irradiance, sceneRadius, powerScale),
   };
 }
 
@@ -405,7 +415,7 @@ export function makeEnvironment(input: EnvironmentInput, sceneRadius: number, po
     scale: f(scale),
     rotationY: f(input.rotationY ?? 0),
     mapSlot: map ? 0 : (input.mapSlot ?? SCENE_NONE),
-    power: luminance(radiance) * scale * 4 * Math.PI * Math.PI * sceneRadius * sceneRadius * powerScale,
+    power: environmentPower(radiance, scale, sceneRadius, powerScale),
   };
 }
 

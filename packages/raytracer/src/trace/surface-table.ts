@@ -114,6 +114,25 @@ export function triangleCountOf(mesh: SurfaceMeshInput): number {
   return Math.floor((mesh.indices ? mesh.indices.length : mesh.positions.length / 3) / 3);
 }
 
+/**
+ * Writes the transform words of one 8-vec4u instance record (3 rows of object-to-world, 3 rows of the normal matrix) at word offset `record`.
+ * The one place both `buildSurfaceTable` and the in-place instance update (`updateSceneCopyInstances`) write them, so the two agree bit for bit.
+ */
+export function packInstanceTransform(table: Uint32Array, record: number, m: ArrayLike<number>): void {
+  const normal = normalMatrixRows(m);
+  for (let r = 0; r < 3; r++) {
+    const o2w = record + (SURFACE_TABLE.INSTANCE_O2W + r) * 4;
+    table[o2w] = bits(m[r] as number);
+    table[o2w + 1] = bits(m[4 + r] as number);
+    table[o2w + 2] = bits(m[8 + r] as number);
+    table[o2w + 3] = bits(m[12 + r] as number);
+    const nrm = record + (SURFACE_TABLE.INSTANCE_NORMAL + r) * 4;
+    table[nrm] = bits(normal[r * 3] as number);
+    table[nrm + 1] = bits(normal[r * 3 + 1] as number);
+    table[nrm + 2] = bits(normal[r * 3 + 2] as number);
+  }
+}
+
 export function buildSurfaceTable(
   meshes: readonly SurfaceMeshInput[],
   instances: readonly SurfaceInstanceInput[],
@@ -174,20 +193,8 @@ export function buildSurfaceTable(
   table[2] = stride;
 
   for (const instance of instances) {
-    const m = instance.objectToWorld;
-    const normal = normalMatrixRows(m);
     const record = (SURFACE_TABLE.HEADER_VEC4S + instance.instanceIndex * SURFACE_TABLE.INSTANCE_VEC4S) * SURFACE_TABLE.VEC4_WORDS;
-    for (let r = 0; r < 3; r++) {
-      const o2w = record + (SURFACE_TABLE.INSTANCE_O2W + r) * 4;
-      table[o2w] = bits(m[r] as number);
-      table[o2w + 1] = bits(m[4 + r] as number);
-      table[o2w + 2] = bits(m[8 + r] as number);
-      table[o2w + 3] = bits(m[12 + r] as number);
-      const nrm = record + (SURFACE_TABLE.INSTANCE_NORMAL + r) * 4;
-      table[nrm] = bits(normal[r * 3] as number);
-      table[nrm + 1] = bits(normal[r * 3 + 1] as number);
-      table[nrm + 2] = bits(normal[r * 3 + 2] as number);
-    }
+    packInstanceTransform(table, record, instance.objectToWorld);
     const meta = record + SURFACE_TABLE.INSTANCE_META * 4;
     table[meta] = instance.meshIndex;
     table[meta + 1] = 1; // valid
