@@ -8,6 +8,7 @@
  */
 import { buildMaterialX, mtlxAddToScene, mtlxKernelOptions, mtlxSyntheticImage, type MtlxBuildMode } from '@pmndrs/pathtracer';
 import { buildGpuScene, type GpuScene, type RtMaterialInput, type SceneCopyInput, type SceneCopyMesh } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { sunFrom } from '../../shared/models.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
@@ -129,6 +130,7 @@ defineExample(async (ctx) => {
       const r = await ProgressiveRenderer.create(ctx, next, orbit.camera, kernel);
       r.settings.maxDepth = 6;
       stats.set('mode', use.built.mode);
+      labels.set([{ text: `${params.document} · ${use.built.mode === 'bake' ? 'Approach: Bake (textures over uv)' : use.built.mode === 'codegen' ? 'Approach: Codegen (WGSL per hit)' : 'Constants (nothing to bake or generate)'}` }]);
       if (kernel.notes.length) console.info(`MaterialX notes:\n${kernel.notes.join('\n')}`);
       const old = renderer, oldScene = gpuScene;
       renderer = r;
@@ -147,6 +149,7 @@ defineExample(async (ctx) => {
   folder.addBinding(params, 'document', { options: Object.fromEntries(names.map((n) => [n, n])) }).on('change', () => void rebuild());
   folder.addBinding(params, 'mode', { label: 'approach', options: { 'Codegen (WGSL per hit)': 'codegen', 'Bake (textures over uv)': 'bake' } }).on('change', () => void rebuild());
 
+  const labels = canvasLabels(pane);
   await rebuild();
   ctx.loop((encoder) => renderer?.frame(encoder) ?? false);
 });
