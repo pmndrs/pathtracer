@@ -21,7 +21,8 @@ function exampleFrame(): Plugin {
       handler(_html, ctx) {
         const path = ctx.path.replace(/^\//, '').replace(/index\.html$/, '');
         const entry = local.find((e) => e.path === path);
-        if (!entry) return;
+        // The field guides have their own header and are not renderer examples: no nav pill, no info panel.
+        if (!entry || entry.category === 'learn') return;
         return [
           { tag: 'meta', attrs: { name: 'example', content: entry.slug }, injectTo: 'head' },
           { tag: 'link', attrs: { rel: 'icon', type: 'image/svg+xml', href: '/shared/pmndrs-logo.svg' }, injectTo: 'head' },
@@ -56,8 +57,6 @@ export default defineConfig({
       },
       input: {
         index: resolve(root, 'index.html'),
-        nrcGuide: resolve(root, 'learn/nrc/index.html'),
-        elbowGuide: resolve(root, 'learn/nrc/elbow/index.html'),
         ...Object.fromEntries(local.map((e) => [e.slug, resolve(root, e.path, 'index.html')])),
       },
     },
