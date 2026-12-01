@@ -99,6 +99,7 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['spectral-nodisp'] = () => mk(caps, { format: {}, layout, integrator: { spectral: { dispersion: false } } } as never);
   variants['spectral-env'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, envMap: true, envSampling: 'importance' } } as never);
   variants['spectral-pbr-albedo'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'albedo' }).integrator } } as never);
+  variants['spectral-pbr-albedo-thinFilm'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'albedo' }, { thinFilm: true }).integrator } } as never); // P5.s6: the exact Airy film per wavelength
   variants['spectral-pbr-stochastic'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'stochastic', maxDepth: 64 }).integrator } } as never);
   variants['spectral-tex'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { spectral: true } } as never);
   return variants;

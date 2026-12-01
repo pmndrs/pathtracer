@@ -73,8 +73,10 @@ hit keeps its three lanes. A kernel built with `dispersion: false` has none of t
 An absorbing interior (`transmissionDepth > 0`) follows pbrt: the RGB sigma (`-ln(color) / depth`) is uplifted as an *unbounded* spectrum and exponentiated
 (`exp(-sigma(l) depth)`), so a saturated tint is spectral exactly where pbrt's `volpath` is (V62), and Mitsuba's per-channel closed form is the other
 reference (DIVERGES V254). Layered dielectrics, coated metals, sheen: the code is the same, on wavelength lanes (a base colour at the three wavelengths,
-a coat colour, the conductor's eta and k). Thin film is still the Belcour-Barla RGB model of P2.27 (it does not read the lanes' wavelengths; an exact spectral
-film is a follow-up, V257).
+a coat colour, the conductor's eta and k). Thin film (P2.27) in the spectral mode is the exact Airy sum per wavelength lane (P5.s6, V570: `ptThinFilmWgsl(true)`, the
+formula of `bench/metrics/thinfilm-airy.ts` with the lane's complex base IOR); the non-spectral kernels keep the Belcour-Barla RGB model (V82). Against the exact
+spectral sum under D65 (`--page lobe-oracle --args spectral=1 film=1`, 256 spp): near-normal (mu_o > 0.55) error 1-3e-4 absolute on every case (grey metal included),
+against 1.2e-3..2.5e-3 for the RGB fit on dielectrics (n 1.8 film: 1.2e-2) and 2.4-3.3e-2 on a grey metal.
 
 ## 7. Results (2026-11-18, M5 Pro, Chrome; 1024 spp seed 0, references pbrt-v4 4096 spp, DispersionTest 1024 spp)
 

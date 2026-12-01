@@ -158,5 +158,14 @@ describe('WGSL gating', () => {
     expect(l).toContain('ptFilmF(wo.z, p.ior)');
     expect(() => ptLayeredWgsl({ layering: 'stochastic', thinFilm: true })).toThrow(/albedo/);
     expect(ptThinFilmWgsl()).toContain('fn ptMaterialFilm');
+    // P5.s6: the spectral variant is the exact Airy sum per wavelength lane (no Fourier-space RGB fit); the default text is unchanged
+    const sp = ptThinFilmWgsl(true);
+    expect(sp).toContain('fn ptFilmAiry1');
+    expect(sp).toContain('ptLam.x');
+    expect(sp).toContain('fn ptFrConductor');
+    expect(sp).toContain('fn ptFilmF');
+    expect(sp).not.toContain('ptFilmSensitivity');
+    expect(ptThinFilmWgsl()).toBe(ptThinFilmWgsl(false));
+    expect(ptThinFilmWgsl()).toContain('ptFilmSensitivity');
   });
 });

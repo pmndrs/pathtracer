@@ -114,6 +114,8 @@ const CASES: Record<string, Case> = {
   'dispersion-prism': { scene: 'dispersion-prism', settings: SPECTRAL },
   'dispersion-test': { scene: 'DispersionTest-notex', settings: SPECTRAL },
   'metal-rough': { scene: 'MetalRoughSpheresNoTextures', settings: SPECTRAL },
+  // P5.s6: the exact Airy thin film per wavelength (spectral + thinFilm); the film needs albedo layering (the adapter's stochastic default falls back)
+  'film-spheres': { scene: 'IridescenceDielectricSpheres-slice', settings: { ...SPECTRAL, layering: 'albedo' } },
   // the same scene in RGB (no spectral) and with spectral but no dispersion: separates a deep-path chaos of the scene from the spectral port (a 1-ulp difference flips a discrete choice)
   'dispersion-test-rgb': { scene: 'DispersionTest-notex' },
   'dispersion-test-nodisp': { scene: 'DispersionTest-notex', settings: { spectral: { dispersion: false } } },
