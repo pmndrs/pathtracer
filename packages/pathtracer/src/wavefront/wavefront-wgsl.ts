@@ -1262,7 +1262,7 @@ ${hooks ? `    var hookEmitted = vec3f(0.0);
                 let light = rtLight(lightIndex);
                 let dist = length(surf.position - prevP);
                 let cosLight = abs(dot(hit.normal, ray.direction));
-                w = ptMis(prevPdf, light.pmf * rtTriangleSolidAnglePdf(light.area, dist, cosLight));
+                w = ptMis(prevPdf, light.pmf * rtTriangleSolidAnglePdf(light.area, dist, cosLight)${o.texturedEmitters ? ' * rtTlHitFactor(lightIndex, hit.bary)' : ''});
             }
         }
 ${emitMode ? addPure('beta * mat.emissionColor * w', 'depth', '        ') : addRadiance('beta * mat.emissionColor * w', 'depth', '        ')}${frameOut && !emitMode ? `        if (depth == 0u) {

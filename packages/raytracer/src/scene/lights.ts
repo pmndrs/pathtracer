@@ -13,6 +13,8 @@
  */
 import { LIGHT_FLAG, LIGHT_KIND, LIGHT_RECORD_VEC4S, LIGHT_WORD, SCENE_NONE, TEXTURE_SLOT_NONE } from './constants.ts';
 import { bitsF32, f32Bits, luminance, type Rgb3, type RtMaterial } from './material.ts';
+import { sampleSceneTexture, type SceneTextures } from './texture.ts';
+import { buildTexturedEmitterTable, texturedEmitterGrid, type TexturedEmitterTable } from './textured-emitter.ts';
 
 export type Vec3Tuple = [number, number, number];
 
@@ -35,6 +37,12 @@ export interface RtTriangleLight {
   twoSided: boolean;
   /** Luminance-weighted power. */
   power: number;
+  /**
+   * P1.4c6: the material has an emission texture and `texturedEmitters` is on. `radiance` is then only the colour factor (the texture is read at
+   * the sampled point); `grid` is the side of the luminance table (0 = uniform area sampling), `base` its word index in `data` (set by the scene copy),
+   * `table` the table itself until the scene copy has laid it out. See textured-emitter.ts.
+   */
+  textured?: { base: number; grid: number; table?: TexturedEmitterTable };
 }
 
 /** The directional sun. `direction` points from the scene toward the sun (the opposite of the way light travels). */
@@ -258,6 +266,8 @@ export interface LightMeshInput {
   indices?: ArrayLike<number> | null;
   /** Per original triangle: a material id (0xffff = none, falls back to the instance's). */
   triangleMaterials?: ArrayLike<number> | null;
+  /** `u, v` per vertex (only read for textured emitters). */
+  uvs?: ArrayLike<number> | null;
 }
 export interface LightInstanceInput {
   instanceIndex: number;
@@ -309,6 +319,15 @@ export function triangleCountOfMesh(mesh: LightMeshInput): number {
   return Math.floor((mesh.indices ? mesh.indices.length : mesh.positions.length / 3) / 3);
 }
 
+/** P1.4c6: build textured emitters into the light list (without it a textured emitter is not a light, V52). */
+export interface TexturedEmitterBuild {
+  mode: 'uniform' | 'luminance';
+  /** The scene copy's textures (level 0 is read). */
+  textures: SceneTextures;
+  /** Largest luminance-table side (cells per side). */
+  maxGrid: number;
+}
+
 export interface TriangleLightResult {
   lights: RtTriangleLight[];
   /** Per input instance (same order as `instances`): how its triangles map to lights. */
@@ -318,6 +337,8 @@ export interface TriangleLightResult {
 export interface TriangleLightOptions {
   /** Emissive triangles that repeat an earlier one of the same instance (same three mesh vertices, same material, same winding; a two-sided emitter also matches the reversed winding) share its light instead of adding one. Default false. */
   dedupe?: boolean;
+  /** P1.4c6: textured emitters in NEE (see `SceneCopyOptions.texturedEmitters`). */
+  textured?: TexturedEmitterBuild;
 }
 
 /** The three mesh-space vertices of triangle `t`, rotated so the smallest comes first (the winding is kept): equal keys = the same oriented triangle. */
@@ -337,6 +358,7 @@ function meshTriangleKey(mesh: LightMeshInput, t: number, reversed: boolean): st
  * resolved material has emission luminance above zero; a degenerate triangle (zero or non-finite area) is not a light.
  */
 export function buildTriangleLights(meshes: readonly LightMeshInput[], instances: readonly LightInstanceInput[], materials: readonly RtMaterial[], options: TriangleLightOptions = {}): TriangleLightResult {
+  const texturedEmitters = options.textured;
   const lights: RtTriangleLight[] = [];
   const perInstance: TriangleLightResult['perInstance'] = [];
   for (const instance of instances) {
@@ -352,8 +374,9 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
       for (let t = 0; t < triangleCount; t++) {
         const id = triangleMaterialOf(mesh, instance, t);
         const material = id < materials.length ? (materials[id] as RtMaterial) : undefined;
-        // A textured emitter is not a constant-radiance light: it is found by BSDF sampling only (P1.4c), never by NEE.
-        if (!material || !(material.emissionLuminance > 0) || material.emissionTexture !== TEXTURE_SLOT_NONE) continue;
+        // A textured emitter is not a constant-radiance light: unless `texturedEmitters` is on it is found by BSDF sampling only (P1.4c, V52).
+        const isTextured = !!material && material.emissionTexture !== TEXTURE_SLOT_NONE;
+        if (!material || !(material.emissionLuminance > 0) || (isTextured && !texturedEmitters)) continue;
         const [a, b, c] = worldTriangle(mesh, instance.objectToWorld, t);
         const e1: Vec3Tuple = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         const e2: Vec3Tuple = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -377,6 +400,14 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
         // Cross of the world edges flips with a mirror; the authored front side does not (it moves with the normal matrix).
         const normal: Vec3Tuple = [f((sign * cross[0]) / len), f((sign * cross[1]) / len), f((sign * cross[2]) / len)];
         const radiance = material.emissionColor;
+        let power = trianglePower(f(area), radiance, material.emissionTwoSided);
+        let textured: RtTriangleLight['textured'];
+        if (isTextured && texturedEmitters) {
+          const built = texturedEmitterOf(mesh, t, material, texturedEmitters);
+          if (!(built.table.meanLuminance > 0)) continue; // a black texture emits nothing
+          power = Math.PI * f(area) * built.table.meanLuminance * (material.emissionTwoSided ? 2 : 1);
+          textured = texturedEmitters.mode === 'luminance' ? { base: 0, grid: built.table.grid, table: built.table } : { base: 0, grid: 0 };
+        }
         lights.push({
           kind: 'triangle',
           instance: instance.instanceIndex,
@@ -389,7 +420,8 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
           area: f(area),
           radiance: [radiance[0], radiance[1], radiance[2]],
           twoSided: material.emissionTwoSided,
-          power: trianglePower(f(area), radiance, material.emissionTwoSided),
+          power,
+          ...(textured ? { textured } : {}),
         });
         triangleIds.push(t);
       }
@@ -397,6 +429,27 @@ export function buildTriangleLights(meshes: readonly LightMeshInput[], instances
     perInstance.push({ instanceIndex: instance.instanceIndex, firstLight: first, count: lights.length - first, triangleCount, triangles: triangleIds, duplicates });
   }
   return { lights, perInstance };
+}
+
+/** The luminance table (level-0 taps of the emission texture x the colour factor) of one emissive triangle. */
+function texturedEmitterOf(mesh: LightMeshInput, triangle: number, material: RtMaterial, build: TexturedEmitterBuild): { table: TexturedEmitterTable } {
+  const uv: number[][] = [];
+  for (let k = 0; k < 3; k++) {
+    const v = mesh.indices ? (mesh.indices[triangle * 3 + k] as number) : triangle * 3 + k;
+    uv.push(mesh.uvs ? [mesh.uvs[v * 2] as number, mesh.uvs[v * 2 + 1] as number] : [0, 0]);
+  }
+  const [a, b, c] = uv as [number[], number[], number[]];
+  const slot = build.textures.slots[material.emissionTexture];
+  if (!slot) throw new RangeError(`lights: emission texture slot ${material.emissionTexture} does not exist`);
+  const uvArea = 0.5 * Math.abs(((b[0] as number) - (a[0] as number)) * ((c[1] as number) - (a[1] as number)) - ((b[1] as number) - (a[1] as number)) * ((c[0] as number) - (a[0] as number)));
+  const grid = texturedEmitterGrid(uvArea * slot.width * slot.height, build.mode === 'luminance' ? build.maxGrid : 8); // 'uniform' keeps no table: the grid only estimates the power
+  const color = material.emissionColor;
+  const table = buildTexturedEmitterTable((w1, w2) => {
+    const w0 = 1 - w1 - w2;
+    const t = sampleSceneTexture(build.textures, material.emissionTexture, (a[0] as number) * w0 + (b[0] as number) * w1 + (c[0] as number) * w2, (a[1] as number) * w0 + (b[1] as number) * w1 + (c[1] as number) * w2, 0);
+    return luminance([color[0] * t[0], color[1] * t[1], color[2] * t[2]]);
+  }, grid);
+  return { table };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -468,10 +521,16 @@ export function packLight(light: RtLight, pmf: number, aliasProb: number, alias:
     put3(LIGHT_WORD.edge2, light.edge2);
     put3(LIGHT_WORD.normal, light.normal);
     w(LIGHT_WORD.material, light.material);
-    put3(LIGHT_WORD.radiance, light.radiance);
+    if (light.textured) {
+      // The radiance slot holds the sampling table's word index and grid side as raw u32 (the colour factor comes from the material).
+      w(LIGHT_WORD.radiance, light.textured.base);
+      w(LIGHT_WORD.radiance + 1, light.textured.grid);
+    } else {
+      put3(LIGHT_WORD.radiance, light.radiance);
+    }
     w(LIGHT_WORD.instance, light.instance);
     w(LIGHT_WORD.triangle, light.triangle);
-    w(LIGHT_WORD.flags, light.twoSided ? LIGHT_FLAG.twoSided : 0);
+    w(LIGHT_WORD.flags, (light.twoSided ? LIGHT_FLAG.twoSided : 0) | (light.textured ? LIGHT_FLAG.textured : 0));
   } else if (light.kind === 'sun') {
     w(LIGHT_WORD.kind, LIGHT_KIND.sun);
     put3(LIGHT_WORD.position, light.direction);
@@ -512,7 +571,8 @@ export function unpackLight(words: ArrayLike<number>, wordOffset = 0): UnpackedL
   const common = { pmf: f(LIGHT_WORD.pmf), aliasProb: f(LIGHT_WORD.aliasProb), alias: w(LIGHT_WORD.alias) };
   if (kind === LIGHT_KIND.triangle) {
     const flags = w(LIGHT_WORD.flags);
-    const radiance = f3(LIGHT_WORD.radiance);
+    const textured = (flags & LIGHT_FLAG.textured) !== 0;
+    const radiance: Rgb3 = textured ? [0, 0, 0] : f3(LIGHT_WORD.radiance);
     return {
       ...common,
       light: {
@@ -528,6 +588,7 @@ export function unpackLight(words: ArrayLike<number>, wordOffset = 0): UnpackedL
         radiance,
         twoSided: (flags & LIGHT_FLAG.twoSided) !== 0,
         power: trianglePower(f(LIGHT_WORD.area), radiance, (flags & LIGHT_FLAG.twoSided) !== 0),
+        ...(textured ? { textured: { base: w(LIGHT_WORD.radiance), grid: w(LIGHT_WORD.radiance + 1) } } : {}),
       },
     };
   }

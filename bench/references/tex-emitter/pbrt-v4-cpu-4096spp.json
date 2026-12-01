@@ -1,0 +1,34 @@
+{
+  "scene": "tex-emitter",
+  "renderer": "pbrt-v4-cpu",
+  "version": "pbrt-v4 b0bdf461ba5dd6504b70ebf0932acc0fe7aa744f (+bench no-RR patch)",
+  "spp": 4096,
+  "seconds": 38.66,
+  "command": ".cache/native/pbrt-v4/build/pbrt --quiet --outfile bench/references/tex-emitter/pbrt-v4-cpu-4096spp.pfm .cache/native/work-AS2qR0/scene.pbrt",
+  "settings": {
+    "maxDepth": 1,
+    "rrStartDepth": null,
+    "film": {
+      "width": 128,
+      "height": 128,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "rr": false,
+    "sampler": "zsobol",
+    "filter": "box 0.5",
+    "sensor": "cie1931 iso100 (passthrough)",
+    "spectral": true
+  },
+  "approximations": [
+    "coverage: pbrt: material 'lamp': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "pbrt: material 'lamp': emissive texture 'lamp': a float PFM of the decoded texels x 12 12 12; DiffuseAreaLight reads it bilinearly at the shape uv"
+  ],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T17:46:15.760Z"
+}
