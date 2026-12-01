@@ -324,7 +324,8 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
   if (layout) {
     const offsets = surfaceVertexOffsets(layout);
     const base = { vertexStride: Math.max(offsets.stride, 1), normalOffset: offsets.normal, uvOffset: offsets.uv, positionOffset: offsets.position, tangentOffset: offsets.tangent, tangents: !!layout.tangents, rayPositionError: !layout.positions };
-    source += rtSurfaceWgsl({ ...base, headerVec4s: SCENE_HEADER_VEC4S });
+    const uvSets = !!(options.scene && options.scene.textures?.uvSets);
+    source += rtSurfaceWgsl({ ...base, headerVec4s: SCENE_HEADER_VEC4S, ...(uvSets ? { uvSets: true, uv1Offset: offsets.uv1, ...(layout.uvs1 ? { uvs1: true } : {}) } : {}) });
   }
   if (options.shade) source += rtShadeWgsl(options.shade === true ? {} : options.shade);
   // The surface and shade text is written against the split bindings: point it at the packed buffer (the scene part already is).

@@ -45,6 +45,14 @@ export interface GltfSceneOptions {
    * with two transforms is two entries (keys `t3~1`). Slots that read different `texCoord` sets still share the first slot's set (note).
    */
   uvTransform?: 'bake' | 'slot';
+  /**
+   * Which uv sets a material's texture slots read (P1.4c1). `first` (default): the whole material reads the uv set of its first slot (`GltfSceneMaterial.texCoord`),
+   * the mesh carries that one set, and a slot that names another set reads the first's with a note. `slot`: the mesh carries the first slot's set as `uvs` AND the
+   * first other set a slot names as `uvs1` (glTF `TEXCOORD_<n>`; only for materials that need it, so other meshes are unchanged), and each texture entry says which it
+   * reads (`GltfTextureEntry.texCoord`, 1 = `uvs1`); a third set falls back to the first with a note. A slot's `KHR_texture_transform` on the second set is always
+   * its own matrix (the mesh's baked transform, with `uvTransform: 'bake'`, belongs to the first set). One texture read from both sets is two entries (keys `t3~1`).
+   */
+  uvSets?: 'first' | 'slot';
 }
 
 /** The four texture slots the scene copy's materials have, in the order a material's uv set is chosen. */
@@ -68,6 +76,8 @@ export interface GltfTextureEntry {
   filter: 'linear' | 'nearest';
   /** `uvTransform: 'slot'` only, and only for a non-identity transform: read the texture at this 2x3 matrix applied to the mesh uv. */
   uvTransform?: TextureUvTransform;
+  /** `uvSets: 'slot'` only: 1 = this entry reads the mesh's second uv set (`GltfMesh.uvs1`). Absent = the first. */
+  texCoord?: 1;
 }
 
 export interface GltfSceneMaterial {
@@ -82,6 +92,8 @@ export interface GltfSceneMaterial {
   /** The uv set the material's textures read (undefined: no mapped texture) and the transform applied to it. */
   texCoord?: number;
   uvTransform?: GltfUvTransform;
+  /** `uvSets: 'slot'` only: the glTF uv set some slot reads besides `texCoord` (it goes into the mesh's `uvs1`). */
+  texCoord1?: number;
   notes: string[];
 }
 
@@ -91,6 +103,8 @@ export interface GltfMesh {
   normals: Float32Array;
   indices: Uint32Array;
   uvs?: Float32Array;
+  /** `uvSets: 'slot'` only: the second uv set the material's slots read (`GltfSceneMaterial.texCoord1`), no transform applied. */
+  uvs1?: Float32Array;
   /** xyzw, w = handedness. */
   tangents?: Float32Array;
   /** rgba. */
@@ -186,12 +200,12 @@ function normalMatrix(m: readonly number[]): number[] {
 // materials and textures
 // ---------------------------------------------------------------------------------------------------------------
 
-function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize'], notes: string[], uvMode: 'bake' | 'slot'): { materials: GltfSceneMaterial[]; defaultMaterial: GltfSceneMaterial; textures: GltfTextureEntry[] } {
+function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize'], notes: string[], uvMode: 'bake' | 'slot', setMode: 'first' | 'slot'): { materials: GltfSceneMaterial[]; defaultMaterial: GltfSceneMaterial; textures: GltfTextureEntry[] } {
   const textures: GltfTextureEntry[] = [];
   const textureKey = new Map<string, GltfTextureEntry>();
   const imageSizeCache = new Map<number, { width: number; height: number }>();
-  const entry = (texture: number, colorSpace: 'srgb' | 'linear', owner: string, uvMatrix?: TextureUvTransform): GltfTextureEntry | undefined => {
-    const k = `${texture}:${colorSpace}${uvMatrix ? `:${uvMatrix.join(',')}` : ''}`;
+  const entry = (texture: number, colorSpace: 'srgb' | 'linear', owner: string, uvMatrix?: TextureUvTransform, set1 = false): GltfTextureEntry | undefined => {
+    const k = `${texture}:${colorSpace}${uvMatrix || set1 ? `:${uvMatrix ? uvMatrix.join(',') : ''}${set1 ? '@1' : ''}` : ''}`;
     const have = textureKey.get(k);
     if (have) return have;
     const tex = json.textures?.[texture];
@@ -210,11 +224,11 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
     const sampler = tex.sampler !== undefined ? json.samplers?.[tex.sampler] : undefined;
     const wrapS = WRAP[sampler?.wrapS ?? 10497] ?? 'repeat', wrapT = WRAP[sampler?.wrapT ?? 10497] ?? 'repeat';
     if (wrapS !== wrapT) notes.push(`${owner}: texture ${texture} wraps ${wrapS}/${wrapT} (S/T); the scene description has one wrap, S is used`);
-    // A second transform of the same image is its own entry: the key says which (`t3~1`), in order of first use.
-    const variant = uvMatrix ? [...textureKey.keys()].filter((q) => q.startsWith(`${texture}:${colorSpace}:`)).length : 0;
+    // A second use of the same image with another transform or uv set is its own entry (also when the first use has none): the key says which (`t3~1`), in order of first use.
+    const variant = [...textureKey.keys()].filter((q) => q === `${texture}:${colorSpace}` || q.startsWith(`${texture}:${colorSpace}:`)).length;
     const e: GltfTextureEntry = {
       key: `t${texture}${colorSpace === 'linear' ? '_lin' : ''}${variant > 0 ? `~${variant}` : ''}`, texture, image: tex.source, colorSpace, width: size.width, height: size.height,
-      wrap: wrapS, filter: sampler?.magFilter === 9728 ? 'nearest' : 'linear', ...(uvMatrix ? { uvTransform: uvMatrix } : {}),
+      wrap: wrapS, filter: sampler?.magFilter === 9728 ? 'nearest' : 'linear', ...(uvMatrix ? { uvTransform: uvMatrix } : {}), ...(set1 ? { texCoord: 1 as const } : {}),
     };
     textureKey.set(k, e);
     textures.push(e);
@@ -230,26 +244,33 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
       ['baseColorTexture', pmr.baseColorTexture], ['metallicRoughnessTexture', pmr.metallicRoughnessTexture], ['normalTexture', m.normalTexture], ['emissiveTexture', m.emissiveTexture],
     ];
     const slots: GltfSceneMaterial['slots'] = {};
-    const used: { slot: TextureSlot; texCoord: number; transform: GltfUvTransform }[] = [];
+    const used: { slot: TextureSlot; texCoord: number; transform: GltfUvTransform; set1: boolean }[] = [];
+    // uvSets 'slot': the first slot's set is the mesh's `uvs`, the first other set a slot names its `uvs1`.
+    const wanted = infos.filter(([, info]) => !!info).map(([, info]) => textureUv(info!).texCoord);
+    const primary = wanted[0];
+    const secondary = setMode === 'slot' ? wanted.find((t) => t !== primary) : undefined;
     for (const [slot, info] of infos) {
       if (!info) continue;
       // Unlit: the base colour texture is the displayed colour, i.e. the emission (gltf-openpbr.ts maps the factor the same way).
       const target: TextureSlot = unlit && slot === 'baseColorTexture' ? 'emissiveTexture' : slot;
       const uv = textureUv(info);
-      const matrix = uvMode === 'slot' && !sameUv(uv.transform, IDENTITY_UV) ? uvTransformMatrix(uv.transform.offset as [number, number], uv.transform.rotation, uv.transform.scale as [number, number]) : undefined;
-      const e = entry(info.index, SRGB_SLOTS.has(target) ? 'srgb' : 'linear', owner, matrix && !isIdentityUvTransform(matrix) ? matrix : undefined);
+      const set1 = secondary !== undefined && uv.texCoord === secondary;
+      const matrix = (uvMode === 'slot' || set1) && !sameUv(uv.transform, IDENTITY_UV) ? uvTransformMatrix(uv.transform.offset as [number, number], uv.transform.rotation, uv.transform.scale as [number, number]) : undefined;
+      const e = entry(info.index, SRGB_SLOTS.has(target) ? 'srgb' : 'linear', owner, matrix && !isIdentityUvTransform(matrix) ? matrix : undefined, set1);
       if (!e) continue;
       slots[target] = { key: e.key, texCoord: uv.texCoord };
-      used.push({ slot: target, ...uv });
+      used.push({ slot: target, ...uv, set1 });
     }
     const out: GltfSceneMaterial = { index, ...(m.name !== undefined ? { name: m.name } : {}), converted, params: { ...converted.params }, slots, notes: mNotes };
     for (const slot of GLTF_TEXTURE_SLOTS) if (slots[slot]) out.params[slot] = slots[slot]!.key;
     if (used.length > 0) {
       const first = used[0]!;
-      out.texCoord = first.texCoord;
-      if (uvMode === 'bake') out.uvTransform = first.transform;
-      const conflict = used.find((u) => u.texCoord !== first.texCoord || (uvMode === 'bake' && !sameUv(u.transform, first.transform)));
-      if (conflict) mNotes.push(`textures read different uv sets${uvMode === 'bake' ? ' or transforms' : ''} (${first.slot} vs ${conflict.slot}): the scene copy has one uv set per mesh, ${first.slot}'s is used`);
+      out.texCoord = setMode === 'slot' ? (primary as number) : first.texCoord;
+      if (secondary !== undefined) out.texCoord1 = secondary;
+      const firstPrimary = used.find((u) => !u.set1) ?? first;
+      if (uvMode === 'bake') out.uvTransform = firstPrimary.transform;
+      const conflict = used.find((u) => (setMode === 'slot' ? !u.set1 && u.texCoord !== firstPrimary.texCoord : u.texCoord !== first.texCoord) || (uvMode === 'bake' && !u.set1 && !sameUv(u.transform, firstPrimary.transform)));
+      if (conflict) mNotes.push(`textures read different uv sets${uvMode === 'bake' ? ' or transforms' : ''} (${firstPrimary.slot} vs ${conflict.slot}): the scene copy has ${setMode === 'slot' ? 'two uv sets' : 'one uv set'} per mesh, ${firstPrimary.slot}'s is used`);
     }
     // Texture slots that have no scene-copy slot: report, never silently drop.
     const mapped = new Set(['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture']);
@@ -268,19 +289,19 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
 // the loader
 // ---------------------------------------------------------------------------------------------------------------
 
-interface Group { bufs: { pos: FloatBuf; nor: FloatBuf; uv: FloatBuf; tan: FloatBuf; col: FloatBuf }; triangles: number; nodes: Set<string>; hasUv: boolean; hasTan: boolean; hasCol: boolean }
+interface Group { bufs: { pos: FloatBuf; nor: FloatBuf; uv: FloatBuf; uv1: FloatBuf; tan: FloatBuf; col: FloatBuf }; triangles: number; nodes: Set<string>; hasUv: boolean; hasUv1: boolean; hasTan: boolean; hasCol: boolean }
 
 /** Groups of triangles by material plus materials, textures, cameras and lights of a parsed glTF. `buffers[i]` holds `json.buffers[i]`. */
 export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[], opts: GltfSceneOptions = {}): GltfScene {
   const normalsMode = opts.normals ?? 'geometric', wantUv = opts.uvs ?? true;
   const meshes = json.meshes ?? [], nodes = json.nodes ?? [];
   const notes: string[] = [];
-  const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes, opts.uvTransform ?? 'bake');
+  const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes, opts.uvTransform ?? 'bake', opts.uvSets ?? 'first');
   const lightDefs = json.extensions?.KHR_lights_punctual?.lights ?? [];
   const groups = new Map<number, Group>();
   const group = (m: number): Group => {
     let g = groups.get(m);
-    if (!g) groups.set(m, g = { bufs: { pos: new FloatBuf(), nor: new FloatBuf(), uv: new FloatBuf(), tan: new FloatBuf(), col: new FloatBuf() }, triangles: 0, nodes: new Set(), hasUv: false, hasTan: false, hasCol: false });
+    if (!g) groups.set(m, g = { bufs: { pos: new FloatBuf(), nor: new FloatBuf(), uv: new FloatBuf(), uv1: new FloatBuf(), tan: new FloatBuf(), col: new FloatBuf() }, triangles: 0, nodes: new Set(), hasUv: false, hasUv1: false, hasTan: false, hasCol: false });
     return g;
   };
   const cameras: GltfCamera[] = [], lights: GltfDirectionalLight[] = [], unsupportedLights: string[] = [];
@@ -343,6 +364,10 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
         if (wantUv && uvSlot !== undefined && uvAttr === undefined) notes.push(`material ${mi}: primitive of '${nodeName}' lacks TEXCOORD_${uvSlot}; uvs are zero`);
         const uvIn = uvAttr !== undefined ? read(uvAttr) : undefined;
         const emitUv = wantUv && uvSlot !== undefined;
+        const uv1Slot = wantUv ? sm.texCoord1 : undefined;
+        const uv1Attr = uv1Slot !== undefined ? prim.attributes[`TEXCOORD_${uv1Slot}`] : undefined;
+        if (uv1Slot !== undefined && uv1Attr === undefined) notes.push(`material ${mi}: primitive of '${nodeName}' lacks TEXCOORD_${uv1Slot}; its second uv set is zero`);
+        const uv1In = uv1Attr !== undefined ? read(uv1Attr) : undefined;
         const tanIn = opts.tangents && prim.attributes['TANGENT'] !== undefined ? read(prim.attributes['TANGENT']!) : undefined;
         const colIn = opts.colors && prim.attributes['COLOR_0'] !== undefined ? read(prim.attributes['COLOR_0']!) : undefined;
         const colN = colIn ? (json.accessors![prim.attributes['COLOR_0']!]!.type === 'VEC3' ? 3 : 4) : 0;
@@ -377,6 +402,10 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
                 g.bufs.uv.push(u, w);
               } else g.bufs.uv.push(0, 0);
             }
+            if (uv1Slot !== undefined) {
+              g.hasUv1 = true;
+              if (uv1In) g.bufs.uv1.push(uv1In[i * 2]!, uv1In[i * 2 + 1]!); else g.bufs.uv1.push(0, 0);
+            }
             if (tanIn) {
               g.hasTan = true;
               const tx = tanIn[i * 4]!, ty = tanIn[i * 4 + 1]!, tz = tanIn[i * 4 + 2]!, tw = tanIn[i * 4 + 3]!;
@@ -404,6 +433,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
       for (let i = 0; i < nv; i++) indices[i] = i;
       const mesh: GltfMesh = { positions: g.bufs.pos.done(), normals: g.bufs.nor.done(), indices };
       if (g.hasUv && g.bufs.uv.length === nv * 2) mesh.uvs = g.bufs.uv.done();
+      if (g.hasUv1 && g.bufs.uv1.length === nv * 2) mesh.uvs1 = g.bufs.uv1.done();
       if (g.hasTan && g.bufs.tan.length === nv * 4) mesh.tangents = g.bufs.tan.done();
       if (g.hasCol && g.bufs.col.length === nv * 4) mesh.colors = g.bufs.col.done();
       return { materialIndex: mi, name: mi >= 0 ? (materials[mi]?.name ?? `material${mi}`) : 'glTF default material', mesh, triangles: g.triangles, nodes: [...g.nodes] };

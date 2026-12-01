@@ -73,6 +73,7 @@ export function usedTextures(scene: SceneDesc, renderer: string): Map<string, Us
     if (!desc) throw new Error(`material '${materialName}': unknown texture '${m.reflectanceTexture}'`);
     if (desc.colorSpace !== 'srgb') throw new Error(`texture '${m.reflectanceTexture}' is linear data; a reflectance texture is sRGB`);
     if (desc.uvTransform) throw new Error(`texture '${m.reflectanceTexture}' has a per-slot uv transform (P1.4c1), which the native exports do not write; load the glTF with uvTransform 'bake'`);
+    if (desc.texCoord === 1) throw new Error(`texture '${m.reflectanceTexture}' reads the second uv set (texCoord 1, P1.4c1): pbrt and Mitsuba read one uv set per mesh, so no native export is written (load the glTF with uvSets 'first' for a one-set reference)`);
     if (!out.has(m.reflectanceTexture)) {
       const t = generateTexture(desc);
       out.set(m.reflectanceTexture, { name: m.reflectanceTexture, file: `tex-${m.reflectanceTexture.replace(/[^A-Za-z0-9_-]+/g, '_')}.png`, ...t });

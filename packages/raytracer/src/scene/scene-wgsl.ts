@@ -468,31 +468,30 @@ ${cases}
   // P1.4c1: with uv transforms a slot is three vec4u (base record, then the 2x3 matrix, then (m4 m5, magnification, flags)); `rtTexRecord` returns the base record
   // with the table index of the matrix in `.w` (the mip count, which no shader code reads), so every caller keeps passing the record it got.
   const xf = !!o.layout.transforms;
+  // P1.4c1 second uv set: the record's last word carries bit 31 (read uv set 1) and bit 30 (a normal map read from it); with transforms `rtTexRecord` keeps them next
+  // to the table index (`widx` masks them off). The set-1 uv and the footprint ratio come from `rtSurface` (the `rtUv1` / `rtUv1Frame` privates it writes at every
+  // decoded hit: the callers already pass that hit's surface, so no call site changes), declared here because the lookups read them.
+  const sets = !!o.layout.uvSets;
+  const widx = sets ? '(r.w & 0x3fffffffu)' : 'r.w';
+  const widx1 = sets ? '(r.w & 0x3fffffffu) + 1u' : 'r.w + 1u';
   const recordFn = xf
     ? `fn rtTexRecord(slot: u32) -> vec4u {
     let i = rtSceneTable[3].z + slot * 3u;
     var r = rtSceneTable[i];
-    r.w = i + 1u;
+    r.w = ${sets ? '(i + 1u) | (r.w & 0xc0000000u)' : 'i + 1u'};
     return r;
 }
 
 fn rtTexUv(r: vec4u, uv: vec2f) -> vec2f {
-    let a = bitcast<vec4f>(rtSceneTable[r.w]);
-    let b = bitcast<vec4f>(rtSceneTable[r.w + 1u]);
+    let a = bitcast<vec4f>(rtSceneTable[${widx}]);
+    let b = bitcast<vec4f>(rtSceneTable[${widx1}]);
     return vec2f(a.x * uv.x + a.y * uv.y + a.z, a.w * uv.x + b.x * uv.y + b.y);
 }`
     : `fn rtTexRecord(slot: u32) -> vec4u {
     return rtSceneTable[rtSceneTable[3].z + slot];
 }`;
-  const sampleFn = xf
-    ? `fn rtTexFetch(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
-${lookup}
-}
-
-fn rtTexSampleRecord(r: vec4u, uvMesh: vec2f, lod: f32) -> vec4f {
-    var t = rtTexFetch(r, rtTexUv(r, uvMesh), lod);
-    let b = rtSceneTable[r.w + 1u];
-    let a = bitcast<vec4f>(rtSceneTable[r.w]);
+  const xfNormal = `    let b = rtSceneTable[${widx1}];
+    let a = bitcast<vec4f>(rtSceneTable[${widx}]);
     if ((b.w & 1u) != 0u) {
         // A normal map read through a uv transform: turn (x, y) into the mesh's tangent frame (rtTexNormalXf in texture.ts, normalMapFrameMatrix).
         let bf = bitcast<vec4f>(b);
@@ -507,18 +506,46 @@ fn rtTexSampleRecord(r: vec4u, uvMesh: vec2f, lod: f32) -> vec4f {
             t.y = 0.5 * (sg * (a.w * x / lt + a.x * y / lb)) + 0.5;
         }
     }
-    return t;
-}`
-    : `fn rtTexSampleRecord(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
+`;
+  const set1Normal = `    if ((r.w & 0x40000000u) != 0u) {
+        // A normal map read from the second uv set: turn (x, y) from set 1's tangent frame into set 0's (uvFrameMatrix in texture.ts, rtUvFrame in rtSurface).
+        let x = t.x * 2.0 - 1.0;
+        let y = t.y * 2.0 - 1.0;
+        t.x = 0.5 * (rtUv1Frame.x * x + rtUv1Frame.y * y) + 0.5;
+        t.y = 0.5 * (rtUv1Frame.z * x + rtUv1Frame.w * y) + 0.5;
+    }
+`;
+  let sampleFn: string;
+  if (sets) {
+    sampleFn = `var<private> rtUv1: vec4f;
+var<private> rtUv1Frame: vec4f;
+
+fn rtTexFetch(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
+${lookup}
+}
+
+fn rtTexSampleRecord(r: vec4u, uvMesh: vec2f, lod: f32) -> vec4f {
+    var uv = select(uvMesh, rtUv1.xy, (r.w & 0x80000000u) != 0u);
+${xf ? '    uv = rtTexUv(r, uv);\n' : ''}    var t = rtTexFetch(r, uv, lod);
+${xf ? xfNormal : ''}${set1Normal}    return t;
+}`;
+  } else if (xf) {
+    sampleFn = `fn rtTexFetch(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
+${lookup}
+}
+
+fn rtTexSampleRecord(r: vec4u, uvMesh: vec2f, lod: f32) -> vec4f {
+    var t = rtTexFetch(r, rtTexUv(r, uvMesh), lod);
+${xfNormal}    return t;
+}`;
+  } else {
+    sampleFn = `fn rtTexSampleRecord(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
 ${lookup}
 }`;
-  const lodFn = xf
-    ? `fn rtTexLodOf(r: vec4u, footprint: f32) -> f32 {
-    let texels = footprint * bitcast<f32>(rtSceneTable[r.w + 1u].z) * sqrt(f32((r.z & 0xffffu) * (r.z >> 16u)));
-    return max(log2(max(texels, 1.0e-8)), 0.0);
-}`
-    : `fn rtTexLodOf(r: vec4u, footprint: f32) -> f32 {
-    let texels = footprint * sqrt(f32((r.z & 0xffffu) * (r.z >> 16u)));
+  }
+  const lodScale = `${xf ? `bitcast<f32>(rtSceneTable[${widx1}].z) * ` : ''}${sets ? 'select(1.0, rtUv1.z, (r.w & 0x80000000u) != 0u) * ' : ''}`;
+  const lodFn = `fn rtTexLodOf(r: vec4u, footprint: f32) -> f32 {
+    let texels = footprint * ${lodScale}sqrt(f32((r.z & 0xffffu) * (r.z >> 16u)));
     return max(log2(max(texels, 1.0e-8)), 0.0);
 }`;
   return /* wgsl */ `

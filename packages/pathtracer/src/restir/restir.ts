@@ -41,6 +41,7 @@ export function ptRestirUnsupported(options: Pick<PtMegakernelOptions, 'integrat
   if (o.cameraJitter === 'engine') return "integrator.cameraJitter 'engine' is not supported with ReSTIR (the G-buffer pass draws its own camera jitter)";
   if (!o.nee) return 'ReSTIR DI replaces next-event estimation at the first vertex: integrator.nee must be on';
   if (o.hooks) return 'path hooks are not supported with ReSTIR yet';
+  if (options.textures?.uvSets) return 'textures that read a second uv set (texCoord 1, P1.4c1) are not supported with ReSTIR yet (the G-buffer stores one uv per pixel)';
   const m = o.materials;
   if (m) {
     if (m.features.aniso) return 'anisotropic materials are not supported with ReSTIR yet (the target would need the tangent frame of the first vertex)';

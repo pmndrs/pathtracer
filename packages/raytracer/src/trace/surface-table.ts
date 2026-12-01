@@ -26,6 +26,11 @@ export interface SurfaceMeshInput {
   uvs?: ArrayLike<number> | null;
   /** `x, y, z, w` per vertex, object space (glTF `TANGENT`: the direction of increasing u, w = bitangent sign). Optional; only stored when the layout asks (P2.26). */
   tangents?: ArrayLike<number> | null;
+  /**
+   * `u, v` per vertex of a SECOND uv set (glTF `TEXCOORD_1`, P1.4c1): read by the texture slots whose `TextureInput.texCoord` is 1. Optional, and only stored
+   * when the layout asks (`SurfaceLayout.uvs1`, default: when any mesh has them), so a scene without it keeps its vertex stride and every kernel its text.
+   */
+  uvs1?: ArrayLike<number> | null;
 }
 
 /** The part of bvh's `TraceSceneInstance` the table needs. `objectToWorld` is column-major 4x4. */
@@ -42,6 +47,8 @@ export interface SurfaceLayout {
   positions: boolean;
   /** Per-vertex tangents (xyzw, 16 B per vertex more) for anisotropic materials (P2.26): `RT_SURF_TANGENT`. Absent = false: such a layout keeps its stride and text. */
   tangents?: boolean;
+  /** A second uv set per vertex (8 B more, after the tangent): `RT_SURF_UV` then also sets the uv1 of the texture lookups (P1.4c1). Absent = false: such a layout keeps its stride and text. */
+  uvs1?: boolean;
 }
 
 export interface SurfaceTableOptions {
@@ -53,6 +60,8 @@ export interface SurfaceTableOptions {
   positions?: boolean;
   /** Store vertex tangents (16 B per vertex more). Default: true when any mesh has them (only glTF scenes with anisotropic materials do). */
   tangents?: boolean;
+  /** Store a second uv set (8 B per vertex more). Default: true when any mesh has one (the loader gives it only to meshes whose materials read it). */
+  uvs1?: boolean;
 }
 
 export interface SurfaceTable {
@@ -60,7 +69,7 @@ export interface SurfaceTable {
   /** Floats per vertex in `vertices`. */
   vertexStride: number;
   /** Float offsets inside a vertex. */
-  offsets: { normal: number; uv: number; position: number; tangent: number };
+  offsets: { normal: number; uv: number; position: number; tangent: number; uv1: number };
   /** `array<vec4u>` words. */
   table: Uint32Array;
   indices: Uint32Array;
@@ -73,12 +82,13 @@ export interface SurfaceTable {
   byteLength: number;
 }
 
-export function surfaceVertexOffsets(layout: SurfaceLayout): { stride: number; normal: number; uv: number; position: number; tangent: number } {
+export function surfaceVertexOffsets(layout: SurfaceLayout): { stride: number; normal: number; uv: number; position: number; tangent: number; uv1: number } {
   const normal = 0;
   const uv = layout.normals ? 3 : 0;
   const position = uv + (layout.uvs ? 2 : 0);
   const tangent = position + (layout.positions ? 3 : 0);
-  return { stride: tangent + (layout.tangents ? 4 : 0), normal, uv, position, tangent };
+  const uv1 = tangent + (layout.tangents ? 4 : 0);
+  return { stride: uv1 + (layout.uvs1 ? 2 : 0), normal, uv, position, tangent, uv1 };
 }
 
 const f32Bits = new Float32Array(1);
@@ -124,6 +134,7 @@ export function buildSurfaceTable(
     uvs: options.uvs ?? meshes.some((mesh) => !!mesh.uvs),
     positions: options.positions ?? false,
     ...((options.tangents ?? meshes.some((mesh) => !!mesh.tangents)) ? { tangents: true } : {}),
+    ...((options.uvs1 ?? meshes.some((mesh) => !!mesh.uvs1)) ? { uvs1: true } : {}),
   };
   const offsets = surfaceVertexOffsets(layout);
   const stride = offsets.stride;
@@ -148,12 +159,14 @@ export function buildSurfaceTable(
     if (layout.normals && mesh.normals) flags |= MESH_FLAG.HAS_NORMALS;
     if (layout.uvs && mesh.uvs) flags |= MESH_FLAG.HAS_UVS;
     if (layout.tangents && mesh.tangents) flags |= MESH_FLAG.HAS_TANGENTS;
+    if (layout.uvs1 && mesh.uvs1) flags |= MESH_FLAG.HAS_UVS1;
     for (let v = 0; v < vertexTotal; v++) {
       const base = (vertexCursor + v) * stride;
       if (layout.normals && mesh.normals) for (let k = 0; k < 3; k++) vertices[base + offsets.normal + k] = mesh.normals[v * 3 + k] as number;
       if (layout.uvs && mesh.uvs) for (let k = 0; k < 2; k++) vertices[base + offsets.uv + k] = mesh.uvs[v * 2 + k] as number;
       if (layout.positions) for (let k = 0; k < 3; k++) vertices[base + offsets.position + k] = mesh.positions[v * 3 + k] as number;
       if (layout.tangents && mesh.tangents) for (let k = 0; k < 4; k++) vertices[base + offsets.tangent + k] = mesh.tangents[v * 4 + k] as number;
+      if (layout.uvs1 && mesh.uvs1) for (let k = 0; k < 2; k++) vertices[base + offsets.uv1 + k] = mesh.uvs1[v * 2 + k] as number;
     }
     meshRecords.push([indexCursor, vertexCursor, flags, triangles]);
     indexCursor += triangles * 3;
@@ -197,7 +210,7 @@ export function buildSurfaceTable(
   return {
     layout,
     vertexStride: stride,
-    offsets: { normal: offsets.normal, uv: offsets.uv, position: offsets.position, tangent: offsets.tangent },
+    offsets: { normal: offsets.normal, uv: offsets.uv, position: offsets.position, tangent: offsets.tangent, uv1: offsets.uv1 },
     table,
     indices,
     vertices,
@@ -236,6 +249,8 @@ export interface DecodedSurface {
   frontFace: boolean;
   shadingNormal: Vec3;
   uv: [number, number];
+  /** Only on a layout with a second uv set (`SurfaceLayout.uvs1`), with `SURFACE.UV`: the second uv set's value (the first set's when the mesh has none, as the shader). */
+  uv1?: [number, number];
   material: number;
   /** Only with `SURFACE.TANGENT` on a layout with tangents: interpolated vertex tangent, world space, unit xyz (0, 0, 0 when the mesh has none or it degenerates), w = interpolated bitangent sign. */
   tangent?: [number, number, number, number];
@@ -298,6 +313,12 @@ export function readSurfaceFromTable(table: SurfaceTable, hit: SurfaceHitInput, 
     const uv = mix(table.offsets.uv, 2);
     out.uv = [uv[0] as number, uv[1] as number];
   }
+  if (want & SURFACE.UV && table.layout.uvs1) {
+    if (flags & MESH_FLAG.HAS_UVS1) {
+      const uv = mix(table.offsets.uv1, 2);
+      out.uv1 = [uv[0] as number, uv[1] as number];
+    } else out.uv1 = [out.uv[0], out.uv[1]];
+  }
   if (want & SURFACE.TANGENT && table.layout.tangents) {
     out.tangent = [0, 0, 0, 1];
     if (flags & MESH_FLAG.HAS_TANGENTS) {
@@ -353,6 +374,10 @@ export function referenceSurface(
     const uv = mixed(mesh.uvs, 2);
     out.uv = [uv[0] as number, uv[1] as number];
   }
+  if (mesh.uvs1) {
+    const uv = mixed(mesh.uvs1, 2);
+    out.uv1 = [uv[0] as number, uv[1] as number];
+  } else if (meshes.some((candidate) => !!candidate.uvs1)) out.uv1 = [out.uv[0], out.uv[1]];
   if (mesh.tangents) {
     const t = mixed(mesh.tangents, 4);
     const world = [0, 1, 2].map((r) => (m[r] as number) * (t[0] as number) + (m[4 + r] as number) * (t[1] as number) + (m[8 + r] as number) * (t[2] as number)) as Vec3;

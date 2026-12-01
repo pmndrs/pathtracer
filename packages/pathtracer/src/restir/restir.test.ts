@@ -134,6 +134,10 @@ describe('ReSTIR DI G-buffer (P4.2c)', () => {
   });
   it('supports textures, OpenPBR deterministic lobes, V-buffer and blue noise; refuses what the target cannot reproduce', () => {
     expect(ptRestirUnsupported({ integrator: { restir: {}, sampler: 'bluenoise', primary: 'vbuffer' } })).toBeNull();
+    // P1.4c1: the G-buffer stores one uv per pixel, so a texture that reads the second uv set is refused.
+    const bucket = { width: 4, height: 4, colorSpace: 'srgb' as const, wrap: 'repeat' as const, layers: 1, mipLevels: 3 };
+    expect(ptRestirUnsupported({ integrator: { restir: {} }, textures: { buckets: [bucket] } })).toBeNull();
+    expect(ptRestirUnsupported({ integrator: { restir: {} }, textures: { buckets: [bucket], uvSets: true } })).toMatch(/second uv set/);
     const base = { mix: true, thin: true, layered: true, medium: true };
     expect(ptRestirUnsupported({ integrator: { restir: {}, materials: { features: base, layered: { layering: 'albedo' } } } })).toBeNull();
     expect(ptRestirUnsupported({ integrator: { restir: {}, materials: { features: base, layered: { layering: 'stochastic' } } } })).toMatch(/stochastic/);

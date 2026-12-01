@@ -51,6 +51,8 @@ export interface GltfSceneMaterial {
   /** The uv set the material's textures read (undefined: no mapped texture) and the transform applied to it. */
   texCoord?: number;
   uvTransform?: UvTransform;
+  /** `uvSets: 'slot'` only: the second glTF uv set some slot reads (the mesh's `uvs1`). */
+  texCoord1?: number;
   notes: string[];
 }
 
@@ -103,7 +105,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
     const converted: ConvertedMaterial = { index: m.index, ...(m.name !== undefined ? { name: m.name } : {}), ...gltfMaterialToOpenPbr(source) };
     return {
       index: m.index, ...(m.name !== undefined ? { name: m.name } : {}), converted, material: { type: 'openpbr', ...m.params }, slots: m.slots, notes: m.notes,
-      ...(m.texCoord !== undefined ? { texCoord: m.texCoord } : {}), ...(m.uvTransform ? { uvTransform: m.uvTransform } : {}),
+      ...(m.texCoord !== undefined ? { texCoord: m.texCoord } : {}), ...(m.uvTransform ? { uvTransform: m.uvTransform } : {}), ...(m.texCoord1 !== undefined ? { texCoord1: m.texCoord1 } : {}),
     };
   };
   const materials = scene.materials.map((m, i) => bench(m, json.materials![i]!));
@@ -119,7 +121,7 @@ export function gltfTextureDescs(scene: GltfScene, path: string, sha256?: string
   const out: Record<string, TextureDesc> = {};
   for (const t of scene.textures) {
     if (keep && !keep.has(t.key)) continue;
-    out[t.key] = { generator: 'image', path, image: t.image, ...(sha256 ? { sha256 } : {}), width: t.width, height: t.height, colorSpace: t.colorSpace, wrap: t.wrap, filter: t.filter, ...(t.uvTransform ? { uvTransform: t.uvTransform } : {}) };
+    out[t.key] = { generator: 'image', path, image: t.image, ...(sha256 ? { sha256 } : {}), width: t.width, height: t.height, colorSpace: t.colorSpace, wrap: t.wrap, filter: t.filter, ...(t.uvTransform ? { uvTransform: t.uvTransform } : {}), ...(t.texCoord === 1 ? { texCoord: 1 as const } : {}) };
   }
   return out;
 }

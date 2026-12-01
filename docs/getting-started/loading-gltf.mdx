@@ -62,7 +62,7 @@ Each glTF material becomes a set of [OpenPBR](https://academysoftwarefoundation.
 | `KHR_materials_dispersion` | dispersion (rendered only in spectral mode) |
 | `KHR_materials_unlit` | a non-scattering emitter of the base colour |
 
-Textures other than the four slots are factors only: occlusion, clearcoat, sheen and transmission textures. A material reads one uv set. If its textures use different sets or transforms, the first one wins and a note says so.
+Textures other than the four slots are factors only: occlusion, clearcoat, sheen and transmission textures. By default a material reads one uv set and one `KHR_texture_transform`. If its textures use different sets or transforms, the first one wins and a note says so. `uvTransform: 'slot'` gives each texture its own transform, and `uvSets: 'slot'` lets a material read two uv sets (`TEXCOORD_0` and `TEXCOORD_1`, or whichever two its textures name); a third set still falls back to the first with a note.
 
 ## Options
 
@@ -71,6 +71,8 @@ Textures other than the four slots are factors only: occlusion, clearcoat, sheen
 | `normals` | `'shading'` | The file's `NORMAL`, or `'geometric'` for flat triangle normals (what our reference scenes use). |
 | `textures` | `true` | `false` keeps factors only and skips image decoding. |
 | `tangents` | when the file uses anisotropy | Carry `TANGENT`. |
+| `uvTransform` | `'bake'` | `'bake'` applies `KHR_texture_transform` to the mesh uvs (one transform per material); `'slot'` keeps the file's uvs and gives every texture its own matrix. |
+| `uvSets` | `'first'` | `'first'`: the whole material reads the uv set of its first texture. `'slot'`: each texture reads its own set (two per material), carried as a second uv attribute only on meshes that need it. |
 | `decodeImage` | `createImageBitmap` + `OffscreenCanvas` | Your own decoder: required in Node, and exact where a 2D canvas is not (see below). |
 | `baseUrl` | the source URL | Base of relative URIs when `source` is bytes. |
 | `fetch` | global `fetch` | Add credentials, caching or progress reporting. |

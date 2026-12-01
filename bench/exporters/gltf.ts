@@ -145,6 +145,12 @@ export const toGltf: Exporter = (scene: SceneDesc, opts) => {
       attributes['TEXCOORD_0'] = accessors.push({ bufferView: uv, componentType: 5126, count: uvs.length / 2, type: 'VEC2' }) - 1;
       approx.add('uvs: TEXCOORD_0 is written for meshes whose material reads a texture; the glb carries no texture references or images (our web adapter reads the images from the sidecar files).');
     }
+    const uvs1 = w.mesh.uvs1;
+    if (uvs1) {
+      // TEXCOORD_1 (P1.4c1): the second uv set, read back by readGlbMeshes (our own export only; the texture slots that read it are in the SceneDesc, not the glb)
+      const uv = addView(Buffer.from(uvs1.buffer, uvs1.byteOffset, uvs1.byteLength), 34962);
+      attributes['TEXCOORD_1'] = accessors.push({ bufferView: uv, componentType: 5126, count: uvs1.length / 2, type: 'VEC2' }) - 1;
+    }
     const tangents = w.mesh.tangents;
     if (tangents) {
       // TANGENT (xyzw, the loader's world-space glTF tangent) for anisotropic meshes (P2.26); our web adapter reads it back (readGlbMeshes)
