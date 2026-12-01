@@ -30,7 +30,7 @@
  *
  * Args: scenario=static|adapt|unseen|cold|lighting|all  lighting=scene|vknrc  scene=sponza-glossy (N7b)  ref=ours (no Mitsuba PFM: our own path tracer at refSpp)  refSpp=4096  refC=1 (load the saved corridor reference)
  *       network=default|compact  outputInit=zero|he  warmupFrames=0  lrWarmupFrames=0  ema=warmup|plain|off (N6f; defaults zero + warmup)  res=1280x720  frames=1,4,16,64,256  warm=300  infer=tiled|sgm|portable  subgroups=4  precision=f16  steps=2  training=inline|replay
- *       trainSelect=tile|pixel  queryDepth=1  lr=0.002  upload=1 (PFMs of the 16- and 256-frame images)  flip=1
+ *       plainSpp=1 (pin the plain side's spp per frame: equal-spp judging)  config=vknrc (N6: the VkNRC configuration, bench/nrc/vknrc.ts; any argument still overrides it)  trainSelect=tile|pixel|subgroup trainEvery=0 trainDepth=4 batch=16384  queryDepth=1  lr=0.002  upload=1 (PFMs of the 16- and 256-frame images)  flip=1
  *       scene=nrc-materials|nrc-materials-grazing directionInput=view|reflected crop=metal motionViews=5 motionRefSpp=1024 motionSpp=64 (frozen sweep)
  * Timing rows are wall clock per submit (best effort on a shared machine); the quality numbers are deterministic for a seed.
  */
@@ -50,6 +50,7 @@ import { cardMetrics } from '../nrc/card-metrics.ts';
 import { nrcMaterialsCard, nrcMaterials, nrcMaterialsGrazing } from '../scenes/tier2/nrc-materials.ts';
 import { NrcCache, materialArgs } from '../nrc/cache.ts';
 import { terminationArgs } from '../nrc/termination.ts';
+import { withVknrc } from '../nrc/vknrc.ts';
 import { phase10Settings } from '../nrc/phase10.ts';
 import { hashGridArgs } from '../nrc/hash-grid.ts';
 import { DEFAULT_SPATIAL_FEATURES } from '../nrc/spatial-features.ts';
@@ -133,7 +134,7 @@ async function fetchPfmOrNull(path: string): Promise<Image | null> {
 }
 
 try {
-  const args = getArgs();
+  const args = withVknrc(getArgs());
   const [width, height] = (args.res ?? '1280x720').split('x').map(Number) as [number, number];
   const checkpoints = (args.frames ?? '1,4,16,64,256').split(',').map(Number).sort((a, b) => a - b);
   const maxFrames = checkpoints[checkpoints.length - 1] as number;
@@ -215,7 +216,10 @@ try {
     fullSuffixEvery: numberArg(args, 'fullSuffixEvery', 0),
     positionBands: numberArg(args, 'positionBands', 12),
     updateBlock: numberArg(args, 'updateBlock', 4),
-    trainSelect: args.trainSelect === 'pixel' ? 'pixel' : 'tile',
+    trainSelect: args.trainSelect === 'pixel' || args.trainSelect === 'subgroup' ? args.trainSelect : 'tile',
+    trainEvery: numberArg(args, 'trainEvery', 0),
+    trainDepth: numberArg(args, 'trainDepth', 4),
+    batch: numberArg(args, 'batch', 16384),
     queryDepth: numberArg(args, 'queryDepth', 1),
     stepsPerFrame: steps,
     seed: numberArg(args, 'seed', 1),
@@ -286,7 +290,8 @@ try {
   }
   const cacheMs = median(tCache);
   const plainMs = median(tPlain);
-  const k = Math.max(1, Math.round(cacheMs / plainMs));
+  // plainSpp=N pins the plain side's samples per frame (equal-spp judging, N6: no timing in the verdict); default is the equal-time k.
+  const k = args.plainSpp ? numberArg(args, 'plainSpp', 1) : Math.max(1, Math.round(cacheMs / plainMs));
   Object.assign(metrics, { ms_cache_frame: cacheMs, ms_plain_spp: plainMs, equal_time_plain_spp: k });
 
   if ((args.network && cache.mlp) || args.phase10 || spatialArm) {
@@ -814,7 +819,7 @@ try {
   }
 
   reportResult(
-    { scene: scene.name, renderer: 'nrc-study', config: { ...(args.phase10 ? { phase10: args.phase10, refineStill: false } : {}), ...(spatialArm ? { phase11: spatialArm, refineStill: false, ema: cache.settings.ema, spatialFeatures: cache.settings.spatialFeatures } : {}), ...terminationArgs(args), lighting, width, height, checkpoints, warm, steps, precision, infer: arm.description, training: cache.settings.training, trainSelect: cache.settings.trainSelect, updateBlock: cache.settings.updateBlock, fullSuffixEvery: cache.settings.fullSuffixEvery, positionBands: cache.settings.positionBands, materialInputs: cache.settings.materialInputs, factorization: cache.settings.factorization, directionInput: cache.settings.directionInput, queryDepth: cache.settings.queryDepth, model: cache.settings.model, ...(cache.hash ? { hash: cache.hash.settings } : { network, shape: cache.mlp!.shape }) }, valid: deviceErrors.length === 0, metrics, notes },
+    { scene: scene.name, renderer: 'nrc-study', config: { ...(args.config ? { config: args.config, plainSpp: args.plainSpp } : {}), termination: cache.settings.termination, spreadThreshold: cache.settings.spreadThreshold, trainEvery: cache.settings.trainEvery, trainDepth: cache.settings.trainDepth, batch: cache.settings.batch, ema: cache.settings.ema, outputInit: cache.settings.outputInit, ...(args.phase10 ? { phase10: args.phase10, refineStill: false } : {}), ...(spatialArm ? { phase11: spatialArm, refineStill: false, ema: cache.settings.ema, spatialFeatures: cache.settings.spatialFeatures } : {}), ...terminationArgs(args), lighting, width, height, checkpoints, warm, steps, precision, infer: arm.description, training: cache.settings.training, trainSelect: cache.settings.trainSelect, updateBlock: cache.settings.updateBlock, fullSuffixEvery: cache.settings.fullSuffixEvery, positionBands: cache.settings.positionBands, materialInputs: cache.settings.materialInputs, factorization: cache.settings.factorization, directionInput: cache.settings.directionInput, queryDepth: cache.settings.queryDepth, model: cache.settings.model, ...(cache.hash ? { hash: cache.hash.settings } : { network, shape: cache.mlp!.shape }) }, valid: deviceErrors.length === 0, metrics, notes },
     { adapter: adapterSummary, deviceErrors },
   );
 } catch (error) {
