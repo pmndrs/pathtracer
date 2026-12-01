@@ -7,7 +7,7 @@ const quad: SceneCopyInput['meshes'][number] = { positions: new Float32Array([0,
 
 /** A `GpuScene` without a device: only the CPU halves are read by `ptSceneOptions`. */
 function fakeScene(input: SceneCopyInput): GpuScene {
-  return { input, copy: buildSceneCopy(input), trace: {} as GpuScene['trace'], buffers: {} as GpuScene['buffers'], format: sceneFormatOf({}), packing: 'packed', destroy() {} };
+  return { input, copy: buildSceneCopy(input), trace: {} as GpuScene['trace'], buffers: {} as GpuScene['buffers'], format: sceneFormatOf({}), packing: 'packed', walkPacking: 'split', walk: null, storageBuffers: { walk: 3, copy: 1, total: 4 }, destroy() {} };
 }
 
 describe('ptSceneOptions', () => {

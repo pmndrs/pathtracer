@@ -88,6 +88,11 @@ export function rtPackSceneAccess(source: string): string {
   return convert(source);
 }
 
+/** `weakerThanAdd` for other generators that rewrite index expressions (the packed walk, trace/walk-packing.ts). */
+export function rtIndexWeakerThanAdd(expr: string): boolean {
+  return weakerThanAdd(expr);
+}
+
 /** True when the expression has a top-level (outside parentheses and brackets) operator that binds weaker than `+`. */
 function weakerThanAdd(expr: string): boolean {
   let depth = 0;
