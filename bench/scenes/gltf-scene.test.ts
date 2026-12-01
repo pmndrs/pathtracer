@@ -270,6 +270,37 @@ describe('loadGltfScene materials, textures, uvs', () => {
     expect(conflict.materials[0]!.notes.join(' ')).toMatch(/different uv sets/);
     expect(conflict.materials[0]!.texCoord).toBe(0);
   });
+  it("uvSets: slot carries the first slot's set as uvs and the other set as uvs1; each entry says which it reads (P1.4c1)", () => {
+    const mat = { pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1, texCoord: 1 } }, normalTexture: { index: 1, texCoord: 1 }, emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0 } };
+    const first = load(textured(mat, { uv1: true }));
+    expect(first.groups[0]!.mesh.uvs1).toBeUndefined();
+    expect(first.materials[0]!.notes.join(' ')).toMatch(/different uv sets/);
+    const slot = load(textured(mat, { uv1: true }), { uvSets: 'slot' });
+    const mesh = slot.groups[0]!.mesh;
+    expect(Array.from(mesh.uvs!.slice(2, 4))).toEqual([1, 0]); // TEXCOORD_0
+    expect(Array.from(mesh.uvs1!.slice(2, 4))).toEqual([0.5, 0]); // TEXCOORD_1
+    expect(slot.materials[0]!.texCoord).toBe(0);
+    expect(slot.materials[0]!.texCoord1).toBe(1);
+    expect(slot.materials[0]!.notes.join(' ')).not.toMatch(/different uv sets/);
+    // One image read from both sets is two entries: the colour (set 0) and the second-set read of image 1 are told apart.
+    expect(slot.textures.map((t) => [t.key, t.texCoord])).toEqual([['t0', undefined], ['t1_lin', 1]]);
+    expect(slot.materials[0]!.material).toMatchObject({ baseColorTexture: 't0', metallicRoughnessTexture: 't1_lin', normalTexture: 't1_lin', emissiveTexture: 't0' });
+  });
+  it('uvSets: slot: a material that reads only set 1 carries it as uvs (no uvs1); one image on both sets is two entries; a transform on the second set is its own matrix', () => {
+    const only = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0, texCoord: 1 } } }, { uv1: true }), { uvSets: 'slot' });
+    expect(Array.from(only.groups[0]!.mesh.uvs!.slice(2, 4))).toEqual([0.5, 0]);
+    expect(only.groups[0]!.mesh.uvs1).toBeUndefined();
+    expect(only.textures[0]!.texCoord).toBeUndefined();
+    const tt = { offset: [0.25, 0], rotation: 0, scale: [2, 2] };
+    const both = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0, texCoord: 1, extensions: { KHR_texture_transform: tt } } }, { uv1: true }), { uvSets: 'slot' });
+    expect(both.textures.map((t) => [t.key, t.texCoord, t.uvTransform !== undefined])).toEqual([['t0', undefined, false], ['t0~1', 1, true]]);
+    expect(both.textures[1]!.uvTransform).toEqual(uvTransformMatrix([0.25, 0], 0, [2, 2]));
+    // Default 'first' leaves everything as before: no second set, no flags.
+    const plain = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1 } } }, { uv1: true }));
+    const same = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1 } } }, { uv1: true }), { uvSets: 'slot' });
+    expect(same.textures).toEqual(plain.textures);
+    expect(same.groups[0]!.mesh.uvs1).toBeUndefined();
+  });
   it('uvs: false carries none; a missing TEXCOORD is noted with zero uvs', () => {
     expect(load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }), { uvs: false }).groups[0]!.mesh.uvs).toBeUndefined();
     const b = textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } });

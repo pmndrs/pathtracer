@@ -137,6 +137,15 @@ export interface SurfaceWgslOptions {
   tangentOffset?: number;
   /** Compile the vertex tangent decode (`RT_SURF_TANGENT`, `RtSurface.vertexTangent`); the layout stores tangents. Default false: the text is unchanged. */
   tangents?: boolean;
+  /**
+   * The scene's textures read a second uv set (`TextureLayout.uvSets`, P1.4c1): `rtSurface` then also writes the module-scope `rtUv1` (xy = the second uv at the
+   * hit, falling back to the first; z = this triangle's second uv density over the first's, for the cone footprint) and `rtUv1Frame` (the 2x2 that turns a set-1
+   * tangent-space normal into set 0's frame), declared by the scene's texture text. Default false: the text is unchanged.
+   */
+  uvSets?: boolean;
+  /** The layout stores a second uv set (`SurfaceLayout.uvs1`) and its float offset; only read with `uvSets`. */
+  uvs1?: boolean;
+  uv1Offset?: number;
   /** The layout stores no vertex positions (`positions: 'ray'`): `rtSurface` then reports the scene-wide `positionError` (V1.7, see `rtSceneErr`). Default false: the text is unchanged. */
   rayPositionError?: boolean;
   /** vec4u units before the first instance record: the scene header (`SCENE_HEADER_VEC4S`). Default `SURFACE_TABLE.HEADER_VEC4S`. */
@@ -179,7 +188,9 @@ const RT_SV_TANGENT: u32 = ${o.tangentOffset ?? 0}u;
 ` : ''}
 const RT_MESH_HAS_NORMALS: u32 = ${MESH_FLAG.HAS_NORMALS}u;
 const RT_MESH_HAS_UVS: u32 = ${MESH_FLAG.HAS_UVS}u;
-const RT_GAMMA3: f32 = ${RT_GAMMA3};
+${o.uvSets && o.uvs1 ? `const RT_MESH_HAS_UVS1: u32 = ${MESH_FLAG.HAS_UVS1}u;
+const RT_SV_UV1: u32 = ${o.uv1Offset ?? 0}u;
+` : ''}const RT_GAMMA3: f32 = ${RT_GAMMA3};
 const RT_GAMMA7: f32 = ${RT_GAMMA7};
 ${o.rayPositionError ? `const RT_SCENE_ERR_SCALE: f32 = ${RT_SCENE_ERR_SCALE};
 ` : ''}const RT_SV_STRIDE: u32 = ${o.vertexStride}u;
@@ -245,6 +256,23 @@ ${o.tangents ? `fn rtSurfaceTangent(hit: RtHit) -> vec4f {
     return vec4f(0.0, 0.0, 0.0, 1.0);
 }
 
+` : ''}${o.uvSets && o.uvs1 ? `// The 2x2 that turns a tangent-space vector of uv set 1 into set 0's frame (rtApplyNormalMap's frame: T = dp/du projected on the plane of n, B = handedness x n x T).
+// tu / bv are dp/du and -dp/dv of each set; twin: uvFrameMatrix in scene/texture.ts.
+fn rtUvFrame(n: vec3f, tu0: vec3f, bv0: vec3f, tu1: vec3f, bv1: vec3f) -> vec4f {
+    let d0 = tu0 - n * dot(n, tu0);
+    let d1 = tu1 - n * dot(n, tu1);
+    let l0 = dot(d0, d0);
+    let l1 = dot(d1, d1);
+    if (l0 < 1.0e-20 || l1 < 1.0e-20) {
+        return vec4f(1.0, 0.0, 0.0, 1.0);
+    }
+    let t0 = d0 * inverseSqrt(l0);
+    let t1 = d1 * inverseSqrt(l1);
+    let b0 = cross(n, t0) * select(1.0, -1.0, dot(cross(n, tu0), bv0) < 0.0);
+    let b1 = cross(n, t1) * select(1.0, -1.0, dot(cross(n, tu1), bv1) < 0.0);
+    return vec4f(dot(t1, t0), dot(b1, t0), dot(t1, b0), dot(b1, b0));
+}
+
 ` : ''}fn rtSurface(hit: RtHit, ray: RtRay, want: u32) -> RtSurface {
     var s: RtSurface;
     s.geometricNormal = hit.normal;
@@ -259,6 +287,8 @@ ${o.tangents ? `fn rtSurfaceTangent(hit: RtHit) -> vec4f {
     s.tangent = vec4f(1.0, 0.0, 0.0, 1.0);
 #endif
 ${o.tangents ? `    s.vertexTangent = vec4f(0.0, 0.0, 0.0, 1.0);
+` : ''}${o.uvSets ? `    rtUv1 = vec4f(0.0, 0.0, 1.0, 0.0);
+    rtUv1Frame = vec4f(1.0, 0.0, 0.0, 1.0);
 ` : ''}    if (hit.t < 0.0) {
         return s;
     }
@@ -324,7 +354,16 @@ ${o.tangents ? `    if ((want & RT_SURF_TANGENT) != 0u) {
         let c = vec2f(rtSVertex(vbase, v2 + RT_SV_UV), rtSVertex(vbase, v2 + RT_SV_UV + 1u));
         s.uv = a * w0 + b * w1 + c * w2;
     }
-#endif
+${o.uvSets ? `    if ((want & RT_SURF_UV) != 0u) {
+        rtUv1 = vec4f(s.uv, 1.0, 0.0);
+${o.uvs1 ? `        if ((mesh.z & RT_MESH_HAS_UVS1) != 0u) {
+            let a1 = vec2f(rtSVertex(vbase, v0 + RT_SV_UV1), rtSVertex(vbase, v0 + RT_SV_UV1 + 1u));
+            let b1 = vec2f(rtSVertex(vbase, v1 + RT_SV_UV1), rtSVertex(vbase, v1 + RT_SV_UV1 + 1u));
+            let c1 = vec2f(rtSVertex(vbase, v2 + RT_SV_UV1), rtSVertex(vbase, v2 + RT_SV_UV1 + 1u));
+            rtUv1 = vec4f(a1 * w0 + b1 * w1 + c1 * w2, 1.0, 0.0);
+        }
+` : ''}    }
+` : ''}#endif
 #if RT_SURFACE_TEXFRAME
     if ((want & RT_SURF_TEXFRAME) != 0u && (mesh.z & RT_MESH_HAS_UVS) != 0u) {
         let p0 = rtVertex3(vbase, v0 + RT_SV_POSITION);
@@ -346,7 +385,20 @@ ${o.tangents ? `    if ((want & RT_SURF_TANGENT) != 0u) {
             let tu = (f1 * d2.y - f2 * d1.y) * inv;
             let bv = (f1 * d2.x - f2 * d1.x) * inv;
             s.tangent = vec4f(normalize(tu), select(1.0, -1.0, dot(cross(hit.normal, tu), bv) < 0.0));
-        }
+${o.uvSets && o.uvs1 ? `            if ((mesh.z & RT_MESH_HAS_UVS1) != 0u) {
+                let a1 = vec2f(rtSVertex(vbase, v0 + RT_SV_UV1), rtSVertex(vbase, v0 + RT_SV_UV1 + 1u));
+                let d11 = vec2f(rtSVertex(vbase, v1 + RT_SV_UV1), rtSVertex(vbase, v1 + RT_SV_UV1 + 1u)) - a1;
+                let d21 = vec2f(rtSVertex(vbase, v2 + RT_SV_UV1), rtSVertex(vbase, v2 + RT_SV_UV1 + 1u)) - a1;
+                let det1 = d11.x * d21.y - d11.y * d21.x;
+                if (abs(det1) > 1.0e-30) {
+                    let inv1 = 1.0 / det1;
+                    let tu1 = (f1 * d21.y - f2 * d11.y) * inv1;
+                    let bv1 = (f1 * d21.x - f2 * d11.x) * inv1;
+                    rtUv1.z = sqrt(abs(det1) / area2) / s.uvDensity;
+                    rtUv1Frame = rtUvFrame(hit.normal, tu, bv, tu1, bv1);
+                }
+            }
+` : ''}        }
     }
 #endif
 #if RT_SURFACE_NORMALS
