@@ -165,12 +165,62 @@ see the wall), the penumbra hypothesis failing at close walls; Split RC's surfac
   under the ~50 KB class; a hook with a big lookup can push it over: keep it a function call into a small text, or build your own kernel with the inline module).
 - **Split RC path (rays from surfaces)**: your ray generation writes `RtRay`s with `(0, t_top]` into a buffer (the `inline` kernel with `rtClosestInterval` is the same cost as the batch form),
   use `output: 'distance'` / `hit` and `cascadeIndex(t, t0, growth, count)` for the deposit; `rtVisibleInterval` is NOT boundary exact, use `distance`.
-- **Ordering and results**: results come out probe-major, cell-minor (`index = probe * D + y * N + x`); if gi wants Morton order for the merge's contiguous child reads (paper section 6) remap the cell index in
-  the merge, or tell us and we add an `order: 'morton'` (the kernel's `c` is the only place).
+- **Ordering and results**: results come out probe-major, cell-minor (`index = probe * D + y * N + x`) by default; `order: 'morton'` (P5.rc6, section 8.1) stores cell `(x, y)` at the Z-order index instead.
 - **Sparse probes**: keep the probe list compact and use the indirect form (`count: { buffer, word, capacity }`), or set `w = 0` to skip a probe in place (it still launches D threads that exit).
 - **Not provided (gi's)**: probe hashing and LOD (`w` carries the scale), ray-count prefix sums (Algorithm 3), R2 sampling (the bundle uses cell centre + a `jitter` you vary per frame; for R2 on the `rays` source write the
   directions yourself), deposit (atomics on your cascade storage), merge, irradiance baking, temporal blend.
 
-Open (not done): `order: 'morton'`; trilinear sparse parent lookup helper; an `any-hit` interval walk that is boundary exact (needs the box slack inside bvh's any-hit walk; a request to bvh: pad `tMax` in `bvhBoxEntry` by a few ulp
-of the coordinates, which would also remove the widening here); wavefront / queue ABI integration (this tracer takes buffers; `RtBatchTracer`'s indirect counts already feed it); per-ray masks; shared-memory origin cache for the
+Open (not done): trilinear sparse parent lookup helper; an `any-hit` interval walk that is boundary exact (needs the box slack inside bvh's any-hit walk; a request to bvh: pad `tMax` in `bvhBoxEntry` by a few ulp
+of the coordinates, which would also remove the widening here); wavefront / queue ABI integration (this tracer takes buffers; `RtBatchTracer`'s indirect counts already feed it); per-ray masks (decided against, section 8.3); shared-memory origin cache for the
 probe bundle (the walk already starts from one origin per workgroup; measured equal to the ray-buffer form, so no gain expected).
+
+## 8. P5.rc6 follow-ups (issue #61)
+
+### 8.1 `order: 'morton'` (built, opt-in, default `row` unchanged)
+
+`RtIntervalTracer.create(device, caps, { source: 'probes', order: 'morton', ... })`. The set of results is the same; inside each probe's `D = N^2` results the cell `(x, y)` is stored at
+`mortonEncode2(x, y)` (bit 2k of the index = bit k of x, bit 2k + 1 = bit k of y) instead of `y * N + x`. `N` must be a power of two (`dispatch` throws otherwise; a rays source has no cells and
+`create` throws). TypeScript twins in `interval.ts`: `mortonEncode2 / mortonDecode2`, `intervalCellIndex(order, x, y, n)`, `intervalCellOfIndex(order, c, n)`, `mortonChildIndex(parent, dx, dy)`.
+
+What it buys the merge: cascade n + 1 has 2N cells per axis, and the four children `(2x + dx, 2y + dy)` of cell `m` of cascade n are results `4 m + (dx | dy << 1)` of the same probe in the next cascade: one
+aligned `vec4` run (the `hit` record is 24 / 40 B per ray, so four of them are one 96 / 160 B run; `distance` is exactly one `vec4f`, `visible` one `vec4u`, `shaded` four `vec4f`). In row order the four sit in two
+rows `N` (or `2N`) apart. A workgroup of 64 consecutive threads is also an 8 x 8 block of directions rather than 64 / N rows of the bundle, which can only help ray coherence once N > 8 (not measured).
+The cost is the Z-order decode per thread (about 12 integer ops) and 320 B of kernel text (32,917 vs 32,597 B, `kernel_bytes_probes_morton` / `_hit` in the check page); the default kernel text is byte-identical (`interval-batch.ts` generated text compared
+against HEAD for 64 option / caps combinations: 0 differ).
+
+Verified: unit tests (`interval.test.ts`, "result order": encode / decode inverse, both orders are permutations of the same cells for N = 1 .. 32, the four children are `4m .. 4m + 3`, a workgroup of 64 is an 8 x 8
+block, default kernel text has no Morton code) and the GPU page (`rc-interval-check`, part 4): for N = 4 (D = 16, under a workgroup), 8 and 16, every record of the row-order run sits **bit for bit** at the Z-order index of its
+cell in the morton run, direct and indirect, on both scene formats (344,064 rays on edges + cornell at `rays=256`: 0 differences; the same page on cornell + sponza-white at 256, shaded included, passes). A/B left to the quiet pass: rays / s of `probes` row vs morton at N = 16, 32 on Sponza (`rc-cascades`); not
+decided from this loaded machine, the default stays `row`.
+
+### 8.2 Request for bvh (not ours to build: bvh is read-only here; file it as a bvh issue)
+
+> **Pad the slab test's tMax and tMin sides in `bvhBoxEntry` (and the any-hit walk's equivalent).** The box test computes `tEnter = max over axes of min((lo - o) * inv, (hi - o) * inv)` and culls with `tEnter <= tExit`, where
+> `tExit = min(far * (1 + 4e-7), tMax)`. The product `(box - o) * inv` rounds a few ulp above the true entry distance, so a triangle hit at exactly `tMax` (since 0.1.1 the upper side is padded) or at exactly `tMin`
+> (the lower side: 131 of 36,666 rays whose `tMin` is their own hit `t` miss it on 0.1.1) can lose the box that contains it. Request: compare `tEnter` against `tMax` with the same relative slack the far side gets
+> (`tEnter * (1 - 4e-7) <= tMax`, i.e. widen the near side down) and apply the mirror pad to `tMin` against `tExit`, in the closest-hit and the any-hit walks. Acceptance test: `rc-interval-check`'s `plain_tmax_miss` and
+> `plain_tmin_miss` counters (the plain inclusive walk over `[tMin, tMax]` set to the unbounded hit's own `t`) read 0, then `rtClosestIntervalBounded`'s widening (V290) can be dropped and `rtVisibleInterval*` becomes boundary exact for free.
+
+Our side once that lands: delete the widening and the re-walk loop (`RT_INTERVAL_SLACK`, `RT_INTERVAL_REQUERY`), keep the cut-back; run `rc-interval-check` (exact_fail must stay 0) and `node bench/size-snapshot.ts` (only the
+interval kernels may change).
+
+### 8.3 Per-ray masks and cones: not built
+
+The batch tracer has one mask per batch (not per ray) and a separate cone kernel (bindings 5 / 6, a cone record in, a width out); the interval tracer already has the per-dispatch mask (`job.mask`). A per-ray mask needs a new
+ray record (the 32 B `RtRay` has no spare lane), and a cone output is `width + spread * t` on the `t` the interval query returns (`rtConeAt`), which the caller computes in its own merge. Neither is small, and gi has not asked: skipped.
+If gi needs per-ray masks, the `rays` source can take a 48 B record (ray + mask + cone) behind an option without touching the default kernel.
+
+### 8.4 An interval stage on the wavefront (design note, not built)
+
+The wavefront intersect kernel (`ptwfIntersect`, `packages/pathtracer/src/wavefront/wavefront-wgsl.ts`) reads `RtRay(origin, 0.0, direction, PT_FAR)` from the path state and calls `rtClosest`. An interval stage is the same kernel with:
+
+1. **A second pair of floats per queue entry**: `tMin` / `tMax` (or `t0` / `t1`) next to the ray in the state SoA (a new section in `layout.ts`, 8 B per path; the existing sections stay, so default wavefront kernels are unchanged).
+2. **The call replaced** by `rtClosestInterval(o, d, t0, t1, RT_MASK_ALL)` (needs the module option `intervals: true`, which adds ~3 KB to the walk module), which is the V290 slack wrapper: widen the walk, cut back to the exact f32 bounds, re-walk at most 3 times from the next float.
+   Divergence cost is that loop only on rays whose hit lands in the slack zone (measured free in section 5).
+3. **The hit record is unchanged** (`ptwfHit`); a miss in the interval is `t < 0`, as for an ordinary miss, so shade must not treat it as an escape: an interval stage writes no radiance, it writes `t` and the owner (cascade index
+   via `rtCascadeIndex(t, ...)` in the consumer). In practice that means the stage runs without the shade kernel: intersect, then a deposit kernel owned by gi (atomics on its cascade storage).
+4. **Queue ABI**: the `RtIntervalTracer`'s indirect form already takes `RtIndirectCount`; a wavefront stage would hand it the queue counter word and capacity the same way, so the stage can also be driven by the existing indirect
+   args kernel (`rtIntervalArgs`) with no wavefront code at all. That is the recommended route: use the interval tracer as the stage and feed it a ray buffer the wavefront's own queue wrote, rather than adding a path-state variant.
+
+Storage-buffer budget on Apple (10 per stage): the intersect kernel is walk 3 + 4 wavefront buffers; two more floats per path go into an existing section's spare lane or one extra binding (still within 10 unless alpha MASK or media are on: those already take 9 / 10).
+Not built because gi's merge does not need path state: it needs `(origin, direction, t0, t1) -> (t, instance, triangle)` in bulk, which `RtIntervalTracer` with `rays` and `indirect` already is.
