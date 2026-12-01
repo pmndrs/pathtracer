@@ -5,8 +5,9 @@ import { PT_BSDF_CONDUCTOR, PT_BSDF_DIFFUSE, PT_BSDF_LAYERED, PT_BSDF_THIN, type
 import { bruteForceAlbedo, rng } from './bsdf.testutil.ts';
 import { ptFuzzBaseOf, ptFuzzedEval } from './fuzz.ts';
 import { ptBsdfEval, ptBsdfSample, ptFrameFromNormal } from './bsdf.ts';
-import { ptBsdfFromOpenPbr, ptBsdfReduced, ptBsdfReducedWgsl, ptMaterialFeatures, ptReducedAlpha, ptReducedKernelFeatures, type PtMaterialOptions } from './adapter.ts';
+import { ptBsdfFromOpenPbr, ptBsdfReduced, ptBsdfReducedWgsl, ptRedCorrWgsl, ptMaterialFeatures, ptReducedAlpha, ptReducedKernelFeatures, type PtMaterialOptions } from './adapter.ts';
 import { ptLayered, ptLayeredCoatedConductor } from './layered.ts';
+import { ptLayerCorrLut, ptLayerCorrection } from './layered-correction.ts';
 import { layeredQuadrature } from './layered.testutil.ts';
 
 const dirAt = (mu: number): [number, number, number] => [Math.sqrt(1 - mu * mu), 0, mu];
@@ -46,6 +47,77 @@ describe('reduced material (R1)', () => {
         }
       }
     }
+  });
+
+  it('R1.v: reducedCorrection match carries the full material\'s albedo correction (V555); none keeps the uncorrected closed form (V214)', () => {
+    const fullOpts = { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'lut' } as const;
+    let worstNone = 0;
+    let worstMatch = 0;
+    for (const rough of [0.3, 0.6, 1]) {
+      for (const base of [[0.8, 0.8, 0.8], [0.9, 0.5, 0.2]] as [number, number, number][]) {
+        const m = createMaterial({ baseColor: base, baseWeight: 1, specularWeight: 1, ior: 1.5, specularRoughness: rough, metalness: 0 });
+        const features = ptMaterialFeatures([m]);
+        const none: PtMaterialOptions = { features, layered: fullOpts };
+        const match: PtMaterialOptions = { features, layered: fullOpts, reducedCorrection: 'match' };
+        for (const mu of [0.2, 0.5, 0.9]) {
+          const full = layeredQuadrature(ptLayered(base, 1.5, rough), dirAt(mu), fullOpts, 200, 120).albedo;
+          const rn = reducedAlbedo(m, none, mu);
+          const rm = reducedAlbedo(m, match, mu);
+          for (let c = 0; c < 3; c++) {
+            worstNone = Math.max(worstNone, Math.abs((rn[c] as number) - (full[c] as number)) / (full[c] as number));
+            worstMatch = Math.max(worstMatch, Math.abs((rm[c] as number) - (full[c] as number)) / (full[c] as number));
+            expect(Math.abs((rm[c] as number) - (full[c] as number)), `rough ${rough} base ${base} mu ${mu} ch ${c}: ${rm[c]} vs ${full[c]}`).toBeLessThan(0.03 * (full[c] as number) + 0.005);
+          }
+        }
+      }
+    }
+    // the correction moves the reduced albedo toward the corrected full one: the uncorrected gap is the larger
+    expect(worstNone).toBeGreaterThan(worstMatch);
+    // 'match' with the full material's correction off, or on the stochastic walk, changes nothing
+    const m = createMaterial({ baseColor: [0.8, 0.8, 0.8], baseWeight: 1, specularWeight: 1, ior: 1.5, specularRoughness: 0.6, metalness: 0 });
+    const features = ptMaterialFeatures([m]);
+    for (const layered of [{ layering: 'albedo', albedoCorrection: 'none' }, { layering: 'stochastic' }, { layering: 'albedo', albedoBase: 'openpbr' }] as const) {
+      expect(ptBsdfReduced(m, { features, layered, reducedCorrection: 'match' }, 0.9, 0.4)).toEqual(ptBsdfReduced(m, { features, layered }, 0.9, 0.4));
+    }
+    // a smooth interface has no correction
+    const sm = createMaterial({ baseColor: [0.8, 0.8, 0.8], baseWeight: 1, specularWeight: 1, ior: 1.5, specularRoughness: 0.01, metalness: 0 });
+    const so = { features: ptMaterialFeatures([sm]), layered: fullOpts };
+    expect(ptBsdfReduced(sm, { ...so, reducedCorrection: 'match' }, 0.99, 0.4)).toEqual(ptBsdfReduced(sm, so, 0.99, 0.4));
+  });
+
+  it('R1.v: the WGSL table is the fitted data (4 decimals) and its interpolation is the TS twin\'s (ptLayerCorrection)', () => {
+    const text = ptRedCorrWgsl();
+    const list = /array<f32, 192>\(([^)]*)\)/.exec(text)?.[1]?.split(',').map(Number) as number[];
+    const lut = ptLayerCorrLut();
+    expect(list.length).toBe(192);
+    for (let i = 0; i < 192; i++) expect(Math.abs((list[i] as number) - (lut[i] as number))).toBeLessThan(6e-5);
+    // the same bilinear + quadratic as the shader, evaluated on the parsed table, against the library function
+    const at = (iy: number, ix: number, k: number): number => list[(iy * 8 + ix) * 3 + k] as number;
+    for (const [base, ri, mu, r] of [[0.8, 0.09, 0.3, 0.5], [0.2, 0.09, 0.9, 1], [1, 0.12, 0.05, 0.3]] as const) {
+      const x = Math.sqrt(mu) * 7;
+      const y = Math.sqrt(r) * 7;
+      const x0 = Math.min(Math.floor(x), 6);
+      const y0 = Math.min(Math.floor(y), 6);
+      const fx = x - x0;
+      const fy = y - y0;
+      const k = [0, 1, 2].map((c) => (at(y0, x0, c) * (1 - fx) + at(y0, x0 + 1, c) * fx) * (1 - fy) + (at(y0 + 1, x0, c) * (1 - fx) + at(y0 + 1, x0 + 1, c) * fx) * fy) as [number, number, number];
+      const xb = base * ri;
+      const wgsl = Math.min(1, Math.max(0, k[0] + xb * (k[1] + xb * k[2])));
+      expect(Math.abs(wgsl - ptLayerCorrection('lut', base, ri, mu, r))).toBeLessThan(2e-4);
+    }
+  });
+
+  it('R1.v: the WGSL of reducedCorrection has its own table only with match, and none leaves the text as before', () => {
+    const m = createMaterial({ baseColor: [0.8, 0.8, 0.8], baseWeight: 1, specularWeight: 1, ior: 1.5, specularRoughness: 0.3 });
+    const features = ptMaterialFeatures([m]);
+    const plain = ptBsdfReducedWgsl({ features, layered: { layering: 'albedo' } });
+    expect(plain).not.toContain('ptRedCorr');
+    expect(ptBsdfReducedWgsl({ features, layered: { layering: 'albedo' }, reducedCorrection: 'none' })).toBe(plain);
+    const on = ptBsdfReducedWgsl({ features, layered: { layering: 'albedo' }, reducedCorrection: 'match' });
+    expect(on).toContain('fn ptRedCorr(');
+    expect(on).toContain('ptRedCorr(base, ri, muO, lr)');
+    // correction off in the full material: nothing is emitted
+    expect(ptBsdfReducedWgsl({ features, layered: { layering: 'albedo', albedoCorrection: 'none' }, reducedCorrection: 'match' })).not.toContain('ptRedCorr');
   });
 
   it('a coat replaces the specular interface (coat roughness, ior, weight 1) and keeps the albedo too', () => {
