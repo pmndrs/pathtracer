@@ -2,7 +2,7 @@ import { traceModuleWgsl } from '@pmndrs/bvh';
 import { describe, expect, it } from 'vitest';
 import { buildCaps } from '../caps/index.ts';
 import { rtModuleStorageBuffers, rtModuleWgsl, rtSceneEntries, stripWgslComments, type RtModuleOptions } from '../trace/index.ts';
-import { SCENE_COPY_STORAGE_BUFFERS } from './constants.ts';
+import { EXT_TEXTURE_FIELDS, SCENE_COPY_STORAGE_BUFFERS } from './constants.ts';
 import { defaultMaterial } from './material.ts';
 import { rtLightsWgsl, rtMaterialWgsl, rtSceneBindingsWgsl, rtSceneWgsl } from './scene-wgsl.ts';
 import { SCENE_HEADER } from './constants.ts';
@@ -103,9 +103,12 @@ describe('scene copy WGSL', () => {
   it('RtMaterial has exactly the TypeScript material\'s fields', () => {
     // The thin-film triple is not in the WGSL struct (the default kernel text stays byte-identical): the pathtracer's `ptMaterialFilm` reads its words (P2.27).
     // `dispersion` (P5) is read by the spectral mode's `ptMaterialDispersion`, for the same reason.
+    // The extension texture slots (P1.4c5) are in the struct only with `ext` (the default kernel text is unchanged).
     // `subsurfaceWeight` / `subsurfaceColor` (P2.29) share those words and are read by `ptMaterialDiffTrans`.
     const film = ['thinFilmWeight', 'thinFilmThickness', 'thinFilmIor', 'dispersion', 'subsurfaceWeight', 'subsurfaceColor'];
-    expect(fieldsOf(rtMaterialWgsl(), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => !film.includes(k)).sort());
+    const ext: string[] = [...EXT_TEXTURE_FIELDS];
+    expect(fieldsOf(rtMaterialWgsl(), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => ![...film, ...ext].includes(k)).sort());
+    expect(fieldsOf(rtMaterialWgsl({ ext: true }), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => !film.includes(k)).sort());
   });
 
   it('light structs name the fields the docs promise', () => {
@@ -164,6 +167,20 @@ describe('scene copy WGSL: textures (P1.4c)', () => {
   it('reads the texture records where the header puts them (words 14 and 15 = row 3, z and w)', () => {
     expect([SCENE_HEADER.textureBase, SCENE_HEADER.textureCount]).toEqual([14, 15]);
     expect(withTextures()).toContain('rtSceneTable[rtSceneTable[3].z + slot]');
+  });
+
+  it('P1.4c5 `ext`: the slots join RtMaterial, rtMaterial reads them behind the texture records, and the maps are applied with their glTF channels; off, none of it is there', () => {
+    const on = rtModuleWgsl(allFeatures, { triangleLeaves: 'indexed', scene: { slot, packing: 'split', layout, textures: { ...textures, ext: true } } });
+    expect(balanced(on)).toBe(true);
+    for (const f of EXT_TEXTURE_FIELDS) expect(on).toContain(`${f}: u32,`);
+    expect(on).toContain('rtSceneTable[rtSceneTable[3].z + rtSceneTable[3].w + slot * 1u]');
+    for (const apply of ['o.transmissionWeight = m.transmissionWeight * t.r;', 'o.coatWeight = m.coatWeight * t.r;', 'o.coatRoughness = m.coatRoughness * t.g;', 'o.specularWeight = m.specularWeight * t.a;', 'o.specularColor = m.specularColor * t.rgb;', 'o.sheenColor = m.sheenColor * t.rgb;', 'o.sheenRoughness = m.sheenRoughness * t.a;']) expect(on).toContain(apply);
+    const off = withTextures();
+    expect(off).not.toMatch(/transmissionTexture|coatRoughnessTexture|specularColorTexture|sheenColorTexture/);
+    // the text with `ext` is the text without it plus the additions (nothing else moves)
+    const names = declared(on);
+    expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+    expect([...declaredIdentifiers(on)].filter((n) => RESERVED.has(n))).toEqual([]);
   });
 
   it('declares no reserved word and no duplicate name, and stays under the cap with the walk and the lights', () => {

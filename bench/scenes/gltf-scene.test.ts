@@ -188,10 +188,26 @@ describe('loadGltfScene materials, textures, uvs', () => {
     expect(s.groups[0]!.mesh.uvs).toBeDefined();
     expect(Array.from(s.groups[0]!.mesh.uvs!.slice(0, 6))).toEqual([0, 0, 1, 0, 1, 1]);
   });
+  it('P1.4c5: the extension maps get slots, with sRGB for the colour ones and linear for the data ones', () => {
+    const s = load(textured({
+      pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1] },
+      extensions: {
+        KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0 } },
+        KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatTexture: { index: 0 }, clearcoatRoughnessTexture: { index: 1 } },
+        KHR_materials_specular: { specularTexture: { index: 1 }, specularColorTexture: { index: 0 } },
+        KHR_materials_sheen: { sheenColorFactor: [1, 1, 1], sheenColorTexture: { index: 1 }, sheenRoughnessTexture: { index: 0 } },
+      },
+    }));
+    const m = s.materials[0]!;
+    expect(m.material).toMatchObject({ transmissionTexture: 't0_lin', clearcoatTexture: 't0_lin', clearcoatRoughnessTexture: 't1_lin', specularTexture: 't1_lin', specularColorTexture: 't0', sheenColorTexture: 't1', sheenRoughnessTexture: 't0_lin' });
+    expect(s.textures.map((t) => [t.key, t.colorSpace]).sort()).toEqual([['t0', 'srgb'], ['t0_lin', 'linear'], ['t1', 'srgb'], ['t1_lin', 'linear']]);
+    expect(m.notes.join(' ')).not.toMatch(/not mapped/);
+    expect(s.groups[0]!.mesh.uvs).toBeDefined();
+  });
   it('one image read as colour and as data makes two entries; unmapped slots are noted, not dropped', () => {
-    const s = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, normalTexture: { index: 0 }, occlusionTexture: { index: 0 }, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatTexture: { index: 0 } } } }));
+    const s = load(textured({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, normalTexture: { index: 0 }, occlusionTexture: { index: 0 }, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatNormalTexture: { index: 0 } } } }));
     expect(s.textures.map((t) => t.key)).toEqual(['t0', 't0_lin']);
-    expect(s.materials[0]!.notes.join(' ')).toMatch(/not mapped.*occlusionTexture.*clearcoatTexture/);
+    expect(s.materials[0]!.notes.join(' ')).toMatch(/not mapped.*occlusionTexture.*clearcoatNormalTexture/);
     expect(s.notes.join(' ')).toMatch(/not mapped/);
   });
   it('wrapS/wrapT mismatch is recorded', () => {

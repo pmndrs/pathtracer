@@ -8,6 +8,7 @@
  * Notes go to `ExportResult.approximations` (so the reference JSON sidecar carries them). A note that starts with `coverage:` means
  * the file is NOT a reference for the material (closest approximation, written only with `ExportOptions.coverage`).
  */
+import { OPENPBR_EXT_TEXTURE_KEYS } from '@pmndrs/raytracer';
 import type { OpenPbrParams, Rgb } from '../scenes/schema.ts';
 import { classifyOpenPbr, openPbrAnisotropyAlphas, resolveOpenPbr } from '../scenes/openpbr.ts';
 import type { OpenPbrResolved } from '../scenes/openpbr.ts';
@@ -155,6 +156,13 @@ export function deriveOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx)
       tex.base = t;
     } else if (f === 'metallicRoughnessTexture') tex.mr = t;
     else tex.emissive = t;
+  }
+  // P1.4c5 extension maps (transmission, clearcoat, clearcoat roughness, specular, specular colour, sheen colour / roughness): per-texel lobe weights. Neither pbrt nor Mitsuba
+  // multiplies a lobe weight or a Fresnel tint by an image (only a stochastic `mix` / `blendbsdf` over two whole materials would), so the exporters do not write them (V575).
+  for (const f of OPENPBR_EXT_TEXTURE_KEYS) {
+    if (m[f] === undefined) continue;
+    if (!ctx.coverage) throw new Error(`${tag}: texture slot '${f}' is a per-texel lobe weight that neither renderer expresses; pass 'coverage' to drop it (the factor alone is exported)`);
+    cov(`texture '${f}' dropped (the factor alone is exported)`);
   }
   let mask: Derived['mask'];
   let blend: Derived['blend'];

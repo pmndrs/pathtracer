@@ -171,6 +171,8 @@ export interface TextureLayout {
   binding?: 'table';
   /** Slot records carry a uv transform (P1.4c1; absent = the one-vec4 record, so existing layouts keep their shape and their kernels their text). */
   transforms?: true;
+  /** P1.4c5: the scene copy has the extension texture table (`SCENE_FLAG.extTextures`); `rtMaterial` fills the extension slots and `rtApplyMaterialTextures` applies them. Absent = no such maps (the key is left out so every other layout and kernel keeps its text). */
+  ext?: true;
 }
 
 export const TEXTURE_RECORD_VEC4S = 1;

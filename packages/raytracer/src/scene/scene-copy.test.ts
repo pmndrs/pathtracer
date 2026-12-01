@@ -1,9 +1,9 @@
 import { buildTraceScene, createCpuTracer, createMeshBvhBuilder } from '@pmndrs/bvh';
 import { describe, expect, it } from 'vitest';
 import { SURFACE, SURFACE_TABLE, buildSurfaceTable, readSurfaceFromTable, referenceSurface, type SurfaceHitInput } from '../trace/index.ts';
-import { INSTANCE_LIGHT, LIGHT_MAP_MODE, SCENE_COPY_STORAGE_BUFFERS, SCENE_HEADER, SCENE_HEADER_VEC4S, SCENE_NONE } from './constants.ts';
+import { INSTANCE_LIGHT, LIGHT_MAP_MODE, SCENE_COPY_STORAGE_BUFFERS, SCENE_FLAG, SCENE_HEADER, SCENE_HEADER_VEC4S, SCENE_NONE, TEXTURE_SLOT_NONE } from './constants.ts';
 import { aliasProbabilityOf, lightSelectionWeights, trianglePower, type RtSunLight, type RtTriangleLight } from './lights.ts';
-import { createMaterial, luminance, unpackMaterial, MATERIAL_RECORD_WORDS } from './material.ts';
+import { createMaterial, luminance, packMaterialExt, unpackMaterial, MATERIAL_RECORD_WORDS } from './material.ts';
 import { ContentHasher, buildSceneCopy, readLight, readLightIndexOfHit, readLightPmfOfHit, readMaterial, referenceTriangleArea, type SceneCopyInput } from './scene-copy.ts';
 
 const f32 = Math.fround;
@@ -377,6 +377,41 @@ describe('scene copy: textures (P1.4c)', () => {
     expect(() => buildSceneCopy({ ...textured(), textures: [tex(16, 16, 'srgb')] })).toThrow(/there are 1 textures/);
     expect(() => buildSceneCopy({ ...textured(), textures: [tex(16, 16, 'linear'), tex(32, 32, 'linear'), tex(16, 16, 'srgb')] })).toThrow(/baseColorTexture.*linear; this field needs srgb/);
     expect(() => buildSceneCopy({ ...textured(), textures: [tex(16, 16, 'srgb'), tex(32, 32, 'srgb'), tex(16, 16, 'srgb')] })).toThrow(/roughnessMetalTexture.*needs linear/);
+  });
+
+  it('P1.4c5 extension texture table: absent unless a material names a map; then one vec4u per material (default last) after the texture records', () => {
+    const plain = buildSceneCopy(textured());
+    expect(plain.table[SCENE_HEADER.flags]! & SCENE_FLAG.extTextures).toBe(0);
+    expect(plain.textureLayout!.ext).toBeUndefined();
+    const input = textured();
+    input.materials = input.materials.map((m, i) => (i === 1 ? { ...m, transmissionTexture: 1, coatRoughnessTexture: 1, specularColorTexture: 0, sheenRoughnessTexture: 1 } : m));
+    const copy = buildSceneCopy(input);
+    expect(copy.table[SCENE_HEADER.flags]! & SCENE_FLAG.extTextures).toBe(SCENE_FLAG.extTextures);
+    expect(copy.textureLayout!.ext).toBe(true);
+    const base = (copy.table[SCENE_HEADER.textureBase] as number) + (copy.table[SCENE_HEADER.textureCount] as number);
+    expect(copy.sections.vec4s).toBe(base + input.materials.length + 1);
+    // Every byte before the extension table equals the plain build's (only the flag word differs).
+    const same = Array.from(copy.table.subarray(0, base * 4)).map((v, i) => (i === SCENE_HEADER.flags ? 0 : v));
+    expect(same).toEqual(Array.from(plain.table).map((v, i) => (i === SCENE_HEADER.flags ? 0 : v)));
+    expect(readMaterial(copy, 1)).toMatchObject({ transmissionTexture: 1, coatRoughnessTexture: 1, specularColorTexture: 0, sheenRoughnessTexture: 1, coatTexture: TEXTURE_SLOT_NONE, specularWeightTexture: TEXTURE_SLOT_NONE, sheenColorTexture: TEXTURE_SLOT_NONE });
+    expect(readMaterial(copy, 0).transmissionTexture).toBe(TEXTURE_SLOT_NONE);
+    expect(readMaterial(copy, 999).specularColorTexture).toBe(TEXTURE_SLOT_NONE); // out of range = the default material
+    expect(copy.materials[1]).toMatchObject({ transmissionTexture: 1 });
+    expect(copy.fingerprint).not.toBe(plain.fingerprint);
+    const words = new Uint32Array(4);
+    packMaterialExt(copy.materials[1]!, words);
+    // Lanes (low half first): transmission 1, coat none, coatRoughness 1, specularWeight none, specularColor 0, sheenColor none, sheenRoughness 1, spare none.
+    expect(Array.from(words)).toEqual([0xffff0001, 0xffff0001, 0xffff0000, 0xffff0001]);
+  });
+
+  it('extension maps need a textured scene copy, an existing texture and the right colour space (colour fields sRGB, data fields linear)', () => {
+    const withExt = (field: string, slot: number, textures = [tex(16, 16, 'srgb'), tex(32, 32, 'linear')]): SceneCopyInput => ({ ...fixture(), materials: [{ [field]: slot }, ...(fixture().materials as []).slice(1)], textures });
+    expect(() => buildSceneCopy({ ...fixture(), materials: [{ coatTexture: 0 }, ...(fixture().materials as []).slice(1)] })).toThrow(/coatTexture = 0, but there are 0 textures/);
+    expect(() => buildSceneCopy(withExt('coatTexture', 0))).toThrow(/coatTexture.*srgb; this field needs linear/);
+    expect(() => buildSceneCopy(withExt('specularColorTexture', 1))).toThrow(/specularColorTexture.*linear; this field needs srgb/);
+    expect(() => buildSceneCopy(withExt('sheenColorTexture', 1))).toThrow(/sheenColorTexture.*needs srgb/);
+    expect(() => buildSceneCopy(withExt('specularWeightTexture', 1))).not.toThrow();
+    expect(() => buildSceneCopy(withExt('transmissionTexture', 7))).toThrow(/there are 2 textures/);
   });
 
   it('textured scenes fingerprint their texels', () => {
