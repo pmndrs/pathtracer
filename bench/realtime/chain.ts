@@ -20,6 +20,7 @@ import { DiffuseSpecularDenoiser } from 'denoiser/realtime';
 import { ScalarReduction } from '@pmndrs/downsampler/webgpu';
 import { UpscalerCore, type JitterOffset } from '@pmndrs/upscaler/core';
 import type { PtLookAtCamera } from '@pmndrs/pathtracer';
+import { HistoryConfidence, type ConfidenceSettings, type WorldBox } from './confidence.ts';
 import { AUTO_EXPOSURE, cameraKey, cross, norm, PIPE_FAR, PIPE_NEAR, projectionMatrix, sub, viewMatrix } from './chain-math.ts';
 
 export { PIPE_FAR, PIPE_NEAR, projectionMatrix, resample, viewMatrix, worldMatrix } from './chain-math.ts';
@@ -253,20 +254,24 @@ fn pipeFlicker(@builtin(global_invocation_id) gid: vec3u) {
  * Reactive mask for the upscaler (P4.6, R7): `r = strength * clamp(1 - (n - 1) / cap, 0, 1)` from the SVGF history length n (alpha of its
  * accumulation texture, 1 = fresh or disoccluded). Fresh pixels favour the current frame in the upscaler's accumulation, long histories do not.
  */
-const REACTIVE_WGSL = /* wgsl */ `
-struct P { cap: f32, strength: f32, _a: f32, _b: f32 }
+const reactiveWgsl = (withConfidence: boolean): string => /* wgsl */ `
+struct P { cap: f32, strength: f32, confWeight: f32, _b: f32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var accum: texture_2d<f32>;
-@group(0) @binding(2) var outMask: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var outMask: texture_storage_2d<rgba8unorm, write>;${withConfidence ? `
+@group(0) @binding(3) var conf: texture_2d<f32>; // R7: 1 - confidence in .r` : ''}
 @compute @workgroup_size(8, 8)
 fn pipeReactive(@builtin(global_invocation_id) gid: vec3u) {
   let size = textureDimensions(outMask);
   if (gid.x >= size.x || gid.y >= size.y) { return; }
   let n = textureLoad(accum, gid.xy, 0).w;
-  let r = p.strength * clamp(1.0 - (n - 1.0) / p.cap, 0.0, 1.0);
+  ${withConfidence ? 'var' : 'let'} r = p.strength * clamp(1.0 - (n - 1.0) / p.cap, 0.0, 1.0);${withConfidence ? `
+  r = max(r, p.confWeight * textureLoad(conf, gid.xy, 0).x);` : ''}
   textureStore(outMask, gid.xy, vec4f(r, 0.0, 0.0, 1.0));
 }
 `;
+const REACTIVE_WGSL = reactiveWgsl(false);
+const REACTIVE_CONF_WGSL = reactiveWgsl(true);
 
 /** Display transform (the last stage of the chain): exposure, ACES fit (Narkowicz), sRGB encode, rgba8unorm. */
 const TONEMAP_WGSL = /* wgsl */ `
@@ -385,6 +390,12 @@ export interface PipelineSettings {
    */
   reactive?: { cap?: number; strength?: number } | false;
   /**
+   * R7: renderer-driven history confidence (bench/realtime/confidence.ts): a light edit or a moved object lowers the confidence of the filters' histories, in the motion
+   * copy both read and in the reactive mask (max with the history-length one; `reactive` absent = the length term is off, strength 0). Built here, switched at run time
+   * with `setConfidence`. Default off: the chain is unchanged.
+   */
+  confidence?: ConfidenceSettings | false;
+  /**
    * V7.4: temporal accumulation of the emission plane (plane 6) before it is added back after the filter (no spatial filter): `alpha` = the history's weight floor (default 0.1, SVGF's), `clip` = variance clip
    * in sigmas of the current 3x3 (0 = off, default). For `integrator.frameMedia` (the plane then holds the camera ray's single scattering). Default off: the track N chain is unchanged.
    */
@@ -487,6 +498,11 @@ export class PipelineArm {
   private oidnCount = 0;
   private oidnCamera = '';
   private oidnHeld = false;
+  /** R7: the renderer-driven confidence pass (with `settings.confidence`) and whether it runs: `setConfidence` switches it per variant. */
+  confidence?: HistoryConfidence;
+  confidenceOn = false;
+  /** The motion texture the upscaler reads this frame (the confidence copy, or the kernel's plane). */
+  private upscaleMotion: GPUTexture | null = null;
   /** With `settings.reactive`: whether the mask is passed to the upscaler (runtime A/B switch; the mask pass itself always runs). */
   reactiveEnabled = true;
   /** What the last `post` ran (the OIDN network and spp, or the denoiser kind). */
@@ -530,9 +546,11 @@ export class PipelineArm {
     const oidnTex = { color: mk('oidn color', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING), albedo: mk('oidn albedo', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING), normal: mk('oidn normal', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING) };
     const oidnProg = device.createBuffer({ label: `${label} oidn progressive`, size: n * 3 * 16, usage: GPUBufferUsage.STORAGE });
     const oidnParams = device.createBuffer({ label: `${label} oidn params`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    // R7: the confidence mask rides the reactive pass; without the length term configured it runs with strength 0 (only the renderer-driven part).
+    const reactiveCfg = s.reactive || (s.confidence ? { cap: 8, strength: 0 } : false);
     const [tonemapPipe, reactivePipe, accumPipe, packPipe, compositePipe, flickerPipe, oidnPrepPipe, depthPipe] = await Promise.all([
       device.createComputePipelineAsync({ label: `${label} tonemap`, layout: 'auto', compute: { module: module(TONEMAP_WGSL, 'tonemap'), entryPoint: 'pipeTonemap' } }),
-      s.reactive ? device.createComputePipelineAsync({ label: `${label} reactive`, layout: 'auto', compute: { module: module(REACTIVE_WGSL, 'reactive'), entryPoint: 'pipeReactive' } }) : Promise.resolve(undefined),
+      reactiveCfg ? device.createComputePipelineAsync({ label: `${label} reactive`, layout: 'auto', compute: { module: module(s.confidence ? REACTIVE_CONF_WGSL : REACTIVE_WGSL, 'reactive'), entryPoint: 'pipeReactive' } }) : Promise.resolve(undefined),
       device.createComputePipelineAsync({ label: `${label} accumulate`, layout: 'auto', compute: { module: module(ACCUM_WGSL, 'accumulate'), entryPoint: 'pipeAccumulate' } }),
       device.createComputePipelineAsync({ label: `${label} pack`, layout: 'auto', compute: { module: module(PACK_WGSL, 'pack'), entryPoint: 'pipePack' } }),
       device.createComputePipelineAsync({ label: `${label} composite`, layout: 'auto', compute: { module: module(COMPOSITE_WGSL, 'composite'), entryPoint: 'pipeComposite' } }),
@@ -556,9 +574,9 @@ export class PipelineArm {
     const tonemapParams = device.createBuffer({ label: `${label} tonemap params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     device.queue.writeBuffer(tonemapParams, 0, new Float32Array([1, 0, 0, 0]));
     const display = device.createTexture({ label: `${label} display`, size: { width: s.displayWidth, height: s.displayHeight }, format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | TEX | COPY_SRC_T });
-    const reactiveMask = s.reactive ? mk('reactive', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING) : undefined;
-    const reactiveParams = s.reactive ? device.createBuffer({ label: `${label} reactive params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : undefined;
-    if (reactiveParams && s.reactive) device.queue.writeBuffer(reactiveParams, 0, new Float32Array([s.reactive.cap ?? 8, s.reactive.strength ?? 1, 0, 0]));
+    const reactiveMask = reactiveCfg ? mk('reactive', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING) : undefined;
+    const reactiveParams = reactiveCfg ? device.createBuffer({ label: `${label} reactive params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : undefined;
+    if (reactiveParams && reactiveCfg) device.queue.writeBuffer(reactiveParams, 0, new Float32Array([reactiveCfg.cap ?? 8, reactiveCfg.strength ?? 1, 0, 0]));
     const et = s.emissionTemporal || undefined;
     const emisHist = et ? ([mk('emission history a', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T), mk('emission history b', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T)] as [GPUTexture, GPUTexture]) : undefined;
     const emisPipe = et ? await device.createComputePipelineAsync({ label: `${label} emission temporal`, layout: 'auto', compute: { module: module(EMIS_TEMPORAL_WGSL, 'emission temporal'), entryPoint: 'pipeEmisTemporal' } }) : undefined;
@@ -570,6 +588,7 @@ export class PipelineArm {
     // The accumulate and pack groups need the kernel's planes buffer: built on the first `accumulate`.
     const arm = new PipelineArm({ device, s, denoiser, upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPipe, emisParams });
     if (et) arm.emissionTemporal = { enabled: true, alpha: et.alpha ?? 0.1, clip: et.clip ?? 0 };
+    if (s.confidence) arm.confidence = await HistoryConfidence.create(device, w, h, s.confidence);
     arm.setDenoiser(s.denoise ?? 'svgf', s.oidn ?? {});
     return arm;
   }
@@ -622,6 +641,28 @@ export class PipelineArm {
     this.denoiser.configure({ width: this.s.width, height: this.s.height });
     this.lastSvgf = null;
     this.resetHistory();
+  }
+
+  /** R7: turns the renderer-driven confidence on with `settings` over its current ones (`null` = off, the baseline chain). Needs `settings.confidence` at creation. */
+  setConfidence(settings: ConfidenceSettings | null): void {
+    if (!settings) {
+      this.confidenceOn = false;
+      return;
+    }
+    if (!this.confidence) throw new Error('setConfidence: build the arm with settings.confidence');
+    Object.assign(this.confidence.settings, { light: 'off', objects: false, motion: true, reactive: true, gain: 2, hold: 4, lo: 0.15, hi: 0.45, window: 16 }, settings);
+    this.confidence.reset();
+    this.confidenceOn = true;
+  }
+
+  /** R7: a light changed by relative power `magnitude` (bench/realtime/confidence.ts `lightChangeMagnitude`). No-op while the confidence is off. */
+  signalLightChange(magnitude: number): void {
+    if (this.confidenceOn) this.confidence?.signalLightChange(magnitude);
+  }
+
+  /** R7: world boxes of the objects that moved this frame (old and new bounds, grown by the host). */
+  setMovedBoxes(boxes: readonly WorldBox[]): void {
+    this.confidence?.setBoxes(boxes);
   }
 
   /** The SVGF outputs of the last `post` (diffuse and specular, remodulated, render res); null before the first SVGF frame. */
@@ -730,10 +771,19 @@ export class PipelineArm {
     }
     const t = this.tex;
     const kind: DenoiserKind = options.denoise === false ? 'none' : this.kind;
+    let motion = t.motion;
+    if (kind === 'svgf' && this.confidence && this.confidenceOn) {
+      if (reset) this.confidence.reset();
+      const ce = this.device.createCommandEncoder({ label: 'pipe confidence' });
+      this.confidence.encode(ce, { raw: t.raw, motion: t.motion, viewZ: t.viewZ }, camera);
+      this.device.queue.submit([ce.finish()]);
+      if (this.confidence.settings.motion) motion = this.confidence.motion;
+    } else this.confidence?.reset(); // the detector's previous frame is stale after any frame it did not see
+    this.upscaleMotion = motion;
     if (kind === 'svgf') {
       const dOut = this.denoiser.dispatchBoth(
         { diffuse: { radiance: t.diffuse, hitDistance: t.hitD, ...(this.gradient ? { gradient: this.gradient.diffuse } : {}) }, specular: { radiance: t.specular, hitDistance: t.hitS, demodulation: t.specF, ...(this.gradient ? { gradient: this.gradient.specular } : {}) } } as never,
-        { depth: this.depth, normal: t.normal, motion: t.motion, roughness: t.roughness, albedo: t.albedo, viewZ: t.viewZ, motionZ: t.motionZ },
+        { depth: this.depth, normal: t.normal, motion, roughness: t.roughness, albedo: t.albedo, viewZ: t.viewZ, motionZ: t.motionZ },
         { view, projection: proj, prevView: this.prevView as Float32Array, prevProjection: this.prevProj as Float32Array, near, far, jitter: [this.jitter.x, this.jitter.y], position: [...camera.position] as [number, number, number] },
       ) as unknown as { diffuse: GPUTexture; specular: GPUTexture };
       this.lastSvgf = dOut;
@@ -766,7 +816,9 @@ export class PipelineArm {
         // History length (alpha of the diffuse signal's accumulation texture) -> the upscaler's reactive mask.
         const accum = (this.denoiser as unknown as { pipes: { debugTexture(n: string): GPUTexture | undefined }[] }).pipes[0]?.debugTexture('accum');
         if (!accum) throw new Error('reactive mask: the denoiser has no accum debug texture');
-        const rg = this.device.createBindGroup({ layout: this.reactivePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.reactiveParams } }, { binding: 1, resource: accum.createView() }, { binding: 2, resource: this.reactiveMask.createView() }] });
+        const useConf = !!this.confidence && this.confidenceOn && this.confidence.settings.reactive;
+        if (this.confidence) this.device.queue.writeBuffer(this.reactiveParams, 8, new Float32Array([useConf ? 1 : 0]));
+        const rg = this.device.createBindGroup({ layout: this.reactivePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.reactiveParams } }, { binding: 1, resource: accum.createView() }, { binding: 2, resource: this.reactiveMask.createView() }, ...(this.confidence ? [{ binding: 3, resource: this.confidence.mask.createView() }] : [])] });
         const rp = encoder.beginComputePass({ label: 'pipe reactive' });
         rp.setPipeline(this.reactivePipe);
         rp.setBindGroup(0, rg);
@@ -808,7 +860,7 @@ export class PipelineArm {
   /** The upscaler on `color` (render res -> display res). `reactive`: pass the reactive mask (only when `settings.reactive` and the SVGF branch wrote it this frame). */
   upscale(_camera: PtLookAtCamera, reset: boolean, deltaTime = 1 / 60, reactive = false): void {
     this.upscaler.dispatch(
-      { color: this.color, depth: this.depth, velocity: this.tex.motion, ...(reactive && this.reactiveMask ? { reactive: this.reactiveMask } : {}), reset, deltaTime },
+      { color: this.color, depth: this.depth, velocity: this.upscaleMotion ?? this.tex.motion, ...(reactive && this.reactiveMask ? { reactive: this.reactiveMask } : {}), reset, deltaTime },
       { near: this.s.near ?? PIPE_NEAR, far: this.s.far ?? PIPE_FAR, perspective: true },
     );
   }
@@ -976,6 +1028,7 @@ export class PipelineArm {
   destroy(): void {
     this.denoiser.dispose();
     this.upscaler.dispose();
+    this.confidence?.destroy();
     for (const b of [...(this.emisParams ? [this.emisParams] : []), this.sums, this.packBuf, this.packParams, this.accumParams, this.oidnParams, this.oidnProg, this.tonemapParams, ...(this.reactiveParams ? [this.reactiveParams] : [])]) b.destroy();
     for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color, this.display, ...(this.reactiveMask ? [this.reactiveMask] : []), ...(this.emisHist ?? [])]) t.destroy();
     for (const f of this.flicker) {
