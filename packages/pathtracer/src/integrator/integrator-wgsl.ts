@@ -16,7 +16,7 @@ import type { EnvSampler } from '@pmndrs/raytracer';
 import type { PtMaterialOptions } from '../bsdf/adapter.ts';
 import type { PtBsdfOptions } from '../bsdf/bsdf.ts';
 import type { PtBlueNoiseOptions, PtBlueNoiseShift, PtSamplerKind } from './dimensions.ts';
-import { ptHookVertexExpr, ptHookWantsRadiance, type PtHooksOptions } from './outputs-wgsl.ts';
+import { PT_COUNTER, ptHookVertexExpr, ptHookWantsRadiance, type PtHooksOptions } from './outputs-wgsl.ts';
 import { ptForcedNeeWgsl, ptMarchCount } from '../volume/forced-wgsl.ts';
 import { ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
 import { ptVolPhaseSampleWgsl, ptVolumeHasGrid, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
@@ -197,6 +197,12 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    * Suggested: `RT_WALK_TRIP_BUDGET` (65536). Default null: no guard, every kernel byte-identical.
    */
   walkTripBudget?: number | null;
+  /**
+   * R4, with `counters`: also count the BVH walk's work per pixel (`PT_COUNTER.nodeVisits` = steps, `triangleTests`; heatmaps `counter_node_visits`, `counter_triangle_tests`).
+   * Compiles bvh's counted walk in (`RtModuleOptions.walkCounts`; the kernel grows by the counted copies of the walks and every ray is walked twice), so a counted run is never a timing.
+   * Default false: `counters` alone leaves the walk untouched.
+   */
+  countWalk?: boolean;
   /** First non-specular albedo + normal and the primary viewZ, accumulated like radiance in the tail of the accumulation buffer (`readAovs`). Default false: the kernel text is unchanged. */
   aovs?: boolean;
   /**
@@ -358,6 +364,7 @@ export interface ResolvedIntegratorOptions {
   counters: boolean;
   /** P1.13a: the walk's step budget, null = off. */
   walkTripBudget: number | null;
+  countWalk: boolean;
   aovs: boolean;
   /** P2.16 non-finite policy. */
   nonFinite: 'keep' | 'zero';
@@ -470,7 +477,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   }
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -608,7 +615,7 @@ export const PT_ESCAPED_WGSL = /* wgsl */ `fn ptEscaped(dir: vec3f, direct: bool
  * Shadow-ray visibility through cutouts (alpha MASK, and BLEND with `alphaBlend`): closest-hit loop that steps over masked-out texels. Shared by the megakernel and the wavefront shadow kernel.
  * With textures the base colour alpha is read (level 0); without, the material's constant opacity decides. A BLEND hit is passed with probability 1 - opacity (`ptBlendRay`).
  */
-export function ptVisibleMaskedWgsl(o: { textures: boolean; alphaBlend: boolean }): string {
+export function ptVisibleMaskedWgsl(o: { textures: boolean; alphaBlend: boolean; alphaCounters?: boolean }): string {
   const maskedOut = !o.alphaBlend
     ? o.textures
       ? `fn ptMaskedOut(hit: RtHit, ray: RtRay) -> bool {
@@ -643,7 +650,7 @@ ${o.textures ? `    let s = rtSurface(hit, ray, RT_SURF_UV);
 }
 
 `;
-  return maskedOut + PT_VISIBLE_LOOP_WGSL;
+  return maskedOut + (o.alphaCounters ? PT_VISIBLE_LOOP_WGSL.replace("        let p = ptOffsetOrigin(", "        ptAlphaShadowN += 1u;\n        let p = ptOffsetOrigin(") : PT_VISIBLE_LOOP_WGSL);
 }
 
 const PT_VISIBLE_LOOP_WGSL = /* wgsl */ `fn ptVisibleMasked(ray0: RtRay, mask: u32) -> bool {
@@ -698,7 +705,7 @@ fn ptAlphaRand(a: u32, b: u32, c: u32) -> f32 {
 }
 
 `;
-  const advance = `        let p = ptOffsetOrigin(ray.origin + ray.direction * hit.t, ptSideNormal(hit.normal, ray.direction));
+  const advance = `${o.counters ? '        ptAlphaShadowN += 1u;\n' : ''}        let p = ptOffsetOrigin(ray.origin + ray.direction * hit.t, ptSideNormal(hit.normal, ray.direction));
         ray = RtRay(p, 0.0, ray.direction, ray.tMax - length(p - ray.origin));
         if (ray.tMax <= 0.0) {
             return 1.0;
@@ -844,6 +851,7 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
     return onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(pxIndex, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
   };
   const counters = o.counters;
+  const alphaCount = counters && (maskShadow || shadowWeighted); // R4: shadow-ray cutout steps are counted (the exact walk or a weighted mode runs)
   const aovs = o.aovs;
   const restir = o.restir;
   const gi = o.restirGi;
@@ -1011,7 +1019,7 @@ ${restir ? `@group(2) @binding(${PT_RESTIR_SHADE_BINDING}) var<storage, read> pt
 ` : ''}
 ${spec ? `${ptSpectralWgsl(spec)}\n` : ''}${ptCommonHeadWgsl(o)}
 
-${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
+${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(counters && mask ? { ...o, alphaCounters: true } : o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
 ${restir ? `
 ${PT_RESTIR_UNPACK_WGSL}
 
@@ -1088,8 +1096,16 @@ ${counters ? `    ptCountRay(pxIndex, 0u, 1u);
     if (!(${o.volumes?.shadowTracking === 'telescoping' ? 'ptMax3(abs(tr)) > 0.0' : 'ptMax3(tr) > 0.0'})) {
         return vec3f(0.0);
     }
-` : shadowWeighted ? `    let vis = ptShadowWeight(ray, vec3u(pixelSeed, sampleIndex, vertex));
-    if (!(vis > 0.0)) {
+` : shadowWeighted ? `${alphaCount ? `    ptAlphaShadowN = 0u;
+` : ''}    let vis = ptShadowWeight(ray, vec3u(pixelSeed, sampleIndex, vertex));
+${alphaCount ? `    ptCountAlpha(pxIndex, ${PT_COUNTER.alphaShadow}u, ptAlphaShadowN);
+` : ''}    if (!(vis > 0.0)) {
+        return vec3f(0.0);
+    }
+` : alphaCount ? `    ptAlphaShadowN = 0u;
+    let visible = ptVisibleMasked(ray, RT_MASK_ALL);
+    ptCountAlpha(pxIndex, ${PT_COUNTER.alphaShadow}u, ptAlphaShadowN);
+    if (!visible) {
         return vec3f(0.0);
     }
 ` : `    if (!${maskShadow ? 'ptVisibleMasked' : 'rtVisible'}(ray, RT_MASK_ALL)) {
@@ -1258,7 +1274,8 @@ ${medium ? `        beta = beta * exp(-sigma * hit.t);
 ${counters ? `                termReason = 6u;
 ` : ''}                break;
             }
-${blend ? `            skipDepth = depth;
+${counters ? `            ptCountAlpha(pxIndex, select(${PT_COUNTER.alphaBounce}u, ${PT_COUNTER.alphaCamera}u, depth == 0u), 1u);
+` : ''}${blend ? `            skipDepth = depth;
             skipRun = alphaOrd + 1u;
 ` : ''}${tex ? `            cone = RtCone(coneW, cone.spread);
 ` : ''}            ray = RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError), 0.0, ray.direction, PT_FAR);

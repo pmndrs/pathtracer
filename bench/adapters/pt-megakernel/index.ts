@@ -24,7 +24,7 @@ import type { NanovdbBuild } from '../../scenes/volumes/vdb-nanovdb.ts';
 const NANOVDB_MODULE = '../../scenes/volumes/vdb-nanovdb.ts'; // not a literal inside `new URL(..)`: a bundler would copy the file as an asset
 const loadNanovdb = async (): Promise<typeof import('../../scenes/volumes/vdb-nanovdb.ts')> => import(/* @vite-ignore */ new URL(NANOVDB_MODULE, import.meta.url).href);
 import type { Rgb2SpecTable } from '@pmndrs/pathtracer';
-import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions } from '@pmndrs/pathtracer';
+import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, ptCounterImageSum, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions } from '@pmndrs/pathtracer';
 import type { FeatureSupport, Image, RenderBudget, RenderResult, RendererAdapter, RendererInfo } from '../../src/adapter.ts';
 import type { TriangleMesh } from '../../scenes/geometry.ts';
 import { resolveOpenPbr } from '../../scenes/openpbr.ts';
@@ -272,6 +272,8 @@ export class PtMegakernelAdapter implements RendererAdapter {
   /** AOVs and counters of the last `render` (when `aovs` / `counters` are on). */
   lastAovs: PtAovs | null = null;
   lastCounters: PtCounters | null = null;
+  /** R4: the scene has alpha MASK materials, so the kernel counts cutout steps (`counter_alpha_steps`). */
+  private alphaMaskCounted = false;
   private settings: PtAdapterSettings;
   /** The scheduler instance (`PtMegakernel` or `PtWavefront`), for checks that bind hook buffers or read outputs themselves. */
   get renderer(): PtMegakernel | PtWavefront | null {
@@ -396,6 +398,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.counters ? { counters: true } : {}),
         ...(settings.walkTripBudget != null ? { walkTripBudget: settings.walkTripBudget } : {}),
         ...(settings.validate ? { validate: true } : {}),
+        ...(settings.counters && settings.countWalk ? { countWalk: true } : {}),
         ...(settings.aovs || settings.denoise ? { aovs: true } : {}),
         ...(settings.denoise ? { denoise: settings.denoise } : {}),
         lightSelection: lightSelectionName(settings.lightSelection ?? DEFAULT_LIGHT_SELECTION),
@@ -536,6 +539,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     const alphaRecords = input.materials.map((m) => createMaterial(m));
     const alphaBlend = this.settings.alphaBlend !== false && alphaRecords.some((m) => m.alphaMode === ALPHA_MODE.blend && (m.opacity < 1 || !!copy.textureLayout));
     const alphaMask = alphaBlend || alphaRecords.some((m) => m.alphaMode === ALPHA_MODE.mask);
+    this.alphaMaskCounted = alphaMask;
     if (alphaMask && this.settings.alphaShadow && this.settings.alphaShadow !== 'policy') this.approximations.push(`alpha shadow ${this.settings.alphaShadow}${this.settings.alphaShadow === 'classified' ? ' (exact for level-0 lookups)' : this.settings.alphaShadow === 'roulette' ? ' (unbiased, noisier)' : ' (biased, not a reference)'}`);
     if (alphaMask && this.settings.alphaPolicy && this.settings.alphaPolicy !== 'exact') this.approximations.push(`alpha policy ${this.settings.alphaPolicy}: cutouts ignored for some ray classes (biased, not a reference)`);
     if (this.settings.auto) {
@@ -749,8 +753,15 @@ export class PtMegakernelAdapter implements RendererAdapter {
       plane('counter_depth', word(PT_COUNTER.depth), 1, counters.width, counters.height);
       plane('counter_rays', rays, 1, counters.width, counters.height);
       plane('counter_shadow_rays', word(PT_COUNTER.shadowRays), 1, counters.width, counters.height);
+      // R4: cutout pass-through steps (camera + bounce + shadow rays); only a kernel with alpha MASK counts them, so the plane is written only then
+      if (this.alphaMaskCounted) plane('counter_alpha_steps', ptCounterImageSum(counters.raw, counters.width, counters.height, counters.samples, [PT_COUNTER.alphaCamera, PT_COUNTER.alphaBounce, PT_COUNTER.alphaShadow]), 1, counters.width, counters.height);
+      // R4: BVH walk work per pixel (bvh's counted walk; `pt_count_walk=1`): the node-visit heatmap and the ray-triangle tests
+      if (this.settings.countWalk) {
+        plane('counter_node_visits', word(PT_COUNTER.nodeVisits), 1, counters.width, counters.height);
+        plane('counter_triangle_tests', word(PT_COUNTER.triangleTests), 1, counters.width, counters.height);
+      }
       const { summary } = counters;
-      this.outputStats = { ...this.outputStats, counter_depth_mean: summary.depth, counter_extension_rays_mean: summary.extensionRays, counter_shadow_rays_mean: summary.shadowRays, counter_nonfinite_per_path: summary.nonFinite, counter_clamped_per_path: summary.clamped, ...Object.fromEntries(Object.entries(summary.reasons).map(([k, v]) => [`counter_term_${k}`, v])) };
+      this.outputStats = { ...this.outputStats, counter_depth_mean: summary.depth, counter_extension_rays_mean: summary.extensionRays, counter_shadow_rays_mean: summary.shadowRays, counter_nonfinite_per_path: summary.nonFinite, counter_clamped_per_path: summary.clamped, ...(this.settings.countWalk ? { counter_node_visits_mean: summary.nodeVisits, counter_triangle_tests_mean: summary.triangleTests } : {}), ...(this.alphaMaskCounted ? { counter_alpha_steps_mean: summary.alphaSteps, counter_alpha_camera_mean: summary.alphaCamera, counter_alpha_bounce_mean: summary.alphaBounce, counter_alpha_shadow_mean: summary.alphaShadow } : {}), ...Object.fromEntries(Object.entries(summary.reasons).map(([k, v]) => [`counter_term_${k}`, v])) };
     }
     if (this.settings.denoise === 'oidn' && this.lastAovs && this.scene && this.gpuContext) {
       const { denoiseWithOidn } = await import('../shared/oidn.ts');

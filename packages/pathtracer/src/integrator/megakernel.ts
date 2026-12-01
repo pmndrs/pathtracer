@@ -182,6 +182,7 @@ export function ptRaytracerModuleOptions(options: Pick<PtMegakernelOptions, 'for
     ...options.format,
     rayMasks: ptNeedsRayMasks(options),
     ...(options.integrator?.walkTripBudget != null ? { walkTripBudget: options.integrator.walkTripBudget } : {}),
+    ...(resolveIntegratorOptions({ ...options.integrator, ...(options.textures ? { textures: true } : {}) }).countWalk ? { walkCounts: true } : {}),
     traceSlot: { group: 0, firstBinding: 0 },
     scene: { slot: { group: 1, firstBinding: 0 }, layout: options.layout, ...(options.integrator?.lightGrid ? { lightGrid: true } : {}), ...(options.integrator?.lightTree ? { lightTree: true } : {}), ...(options.integrator?.lightGuide ? { lightGuide: true } : {}), sampling: { envMap: integrator.envMap, envImportance: integrator.envSampling !== 'uniform', ...(integrator.envSampling === 'compensated' ? { envCompensated: true } : {}), envSampler: integrator.envSampler, ...(integrator.texturedEmitters ? { texturedEmitters: true } : {}), ...(integrator.punctual ? { punctual: true } : {}) }, ...(options.textures ? { textures: options.textures } : {}), ...(options.scenePacking ? { packing: options.scenePacking } : {}) },
   };

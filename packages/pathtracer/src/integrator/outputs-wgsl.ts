@@ -58,7 +58,7 @@ export const PT_HOOK = { continue: 0, terminate: 1 } as const;
 export const PT_VERTEX_UPDATE = 1;
 
 /** Words of `ptCounters` per pixel and what they hold (the WGSL `PT_COUNTER_*` constants). Counts accumulate over samples. */
-export const PT_COUNTER_WORDS = 12;
+export const PT_COUNTER_WORDS = 16;
 export const PT_COUNTER = {
   /** Scattering events summed over samples (mean depth = depth / samples). */
   depth: 0,
@@ -66,12 +66,18 @@ export const PT_COUNTER = {
   extensionRays: 1,
   /** Shadow rays traced (next-event estimation). */
   shadowRays: 2,
-  /** Reserved for bvh node visits (bvh's walk has no counter hook yet: see TASKS.md R4). Always 0. */
+  /** BVH walk steps (nodes and leaves processed, both levels; bvh's counted walk, `integrator.countWalk`), summed over every ray of the pixel's paths. 0 without `countWalk`. */
   nodeVisits: 3,
   /** First of the termination reasons (`PT_TERM`): word `reasons + reason`. Counts of paths per reason. */
   reasons: 4,
   /** P2.16 policy events (`integrator.nonFinite` / `sampleClamp`): the low 16 bits count dropped non-finite contributions, the high 16 bits clamped ones (sums over samples; each wraps at 65535). */
   policy: 11,
+  /** R4: alpha MASK cutout pass-throughs of camera rays (depth 0), bounce rays (deeper) and shadow rays; words 12..14, 0 without `alphaMask`. */
+  alphaCamera: 12,
+  alphaBounce: 13,
+  alphaShadow: 14,
+  /** Ray-triangle tests of the BVH walks (`integrator.countWalk`). */
+  triangleTests: 15,
 } as const;
 /** Why a path ended. Words `PT_COUNTER.reasons + PT_TERM.x`; they sum to the sample count. */
 export const PT_TERM = { escaped: 0, absorbed: 1, maxDepth: 2, rr: 3, hook: 4, invalid: 5, maskOverflow: 6 } as const;
@@ -93,6 +99,11 @@ export const PT_DEMOD_EPS = 0.001;
 export interface PtOutputsFlags {
   hooks: PtHooksOptions | null;
   counters: boolean;
+  /** R4: with `counters`, the alpha-step counter helpers (`ptCountAlpha`, `ptAlphaShadowN`). */
+  alphaMask?: boolean;
+  /** R4: `integrator.countWalk`: the walk's private counters (`rtWalkSteps`, `rtWalkTriTests`) are added to `ptCounters` and zeroed (`ptCountWalk`), at the end of every path (megakernel) or by the kernel that walks (wavefront `walkFlush: 'kernel'`). */
+  countWalk?: boolean;
+  walkFlush?: 'end' | 'kernel';
   aovs: boolean;
   frame?: boolean;
   materials?: { features: { layered?: boolean } } | null;
@@ -377,9 +388,14 @@ fn ptFrameBounce(pixel: u32, n: u32, t: f32) {
 }
 
 /** Debug counters (`ptCounters`, `PT_COUNTER_WORDS` u32 per pixel). `binding` is the scheduler's slot in group 2. */
-export function ptCountersWgsl(binding: number): string {
+export function ptCountersWgsl(binding: number, alpha = false, walk: 'end' | 'kernel' | 'none' = 'none'): string {
   return /* wgsl */ `
 @group(2) @binding(${binding}) var<storage, read_write> ptCounters: array<u32>;
+${alpha ? `var<private> ptAlphaShadowN: u32 = 0u;
+fn ptCountAlpha(pixel: u32, word: u32, n: u32) {
+    ptCounters[pixel * ${PT_COUNTER_WORDS}u + word] += n;
+}
+` : ''}
 const PT_COUNTER_WORDS: u32 = ${PT_COUNTER_WORDS}u;
 const PT_COUNTER_REASONS: u32 = ${PT_COUNTER.reasons}u;
 
@@ -389,8 +405,17 @@ fn ptCountRay(pixel: u32, extension: u32, shadow: u32) {
     ptCounters[i + ${PT_COUNTER.shadowRays}u] += shadow;
 }
 
-fn ptCountEnd(pixel: u32, depth: u32, reason: u32) {
+${walk !== 'none' ? `fn ptCountWalk(pixel: u32) {
     let i = pixel * PT_COUNTER_WORDS;
+    ptCounters[i + ${PT_COUNTER.nodeVisits}u] += rtWalkSteps;
+    ptCounters[i + ${PT_COUNTER.triangleTests}u] += rtWalkTriTests;
+    rtWalkSteps = 0u;
+    rtWalkTriTests = 0u;
+}
+
+` : ''}fn ptCountEnd(pixel: u32, depth: u32, reason: u32) {
+${walk === 'end' ? `    ptCountWalk(pixel);
+` : ''}    let i = pixel * PT_COUNTER_WORDS;
     ptCounters[i + ${PT_COUNTER.depth}u] += depth;
     ptCounters[i + PT_COUNTER_REASONS + reason] += 1u;
 }
@@ -454,7 +479,7 @@ export function ptTameF32(c: readonly [number, number, number], depth: number, f
 
 /** Everything the enabled outputs add after the shading modules, or '' (then nothing at all is appended). */
 export function ptOutputsWgsl(flags: PtOutputsFlags, countersBinding: number | null, frameStore: PtFramePlaneStore = 'buffer'): string {
-  const parts = [ptAovWgsl({ aovs: flags.aovs, hooks: !!flags.hooks, frame: !!flags.frame }), flags.frame ? ptFrameWgsl(frameStore) : '', ptHooksWgsl(flags.hooks, { layered: !!flags.materials?.features.layered }), flags.counters && countersBinding !== null ? ptCountersWgsl(countersBinding) : '', ptPolicyWgsl({ ...flags, counters: flags.counters && countersBinding !== null })].filter((p) => p !== '');
+  const parts = [ptAovWgsl({ aovs: flags.aovs, hooks: !!flags.hooks, frame: !!flags.frame }), flags.frame ? ptFrameWgsl(frameStore) : '', ptHooksWgsl(flags.hooks, { layered: !!flags.materials?.features.layered }), flags.counters && countersBinding !== null ? ptCountersWgsl(countersBinding, !!flags.alphaMask, flags.countWalk ? (flags.walkFlush ?? 'end') : 'none') : '', ptPolicyWgsl({ ...flags, counters: flags.counters && countersBinding !== null })].filter((p) => p !== '');
   return parts.join('\n');
 }
 
@@ -514,13 +539,20 @@ export interface PtCounterSummary {
   depth: number;
   extensionRays: number;
   shadowRays: number;
+  /** BVH walk steps per sample (`integrator.countWalk`; 0 otherwise) and ray-triangle tests per sample. */
   nodeVisits: number;
   /** P2.16: dropped non-finite contributions per path (sample), 0 without the policy. */
   nonFinite: number;
   /** P2.16: clamped contributions per path (sample), 0 without a clamp. */
   clamped: number;
+  triangleTests: number;
   /** Fraction of paths per termination reason (`PT_TERM_NAMES`); sums to 1. */
   reasons: Record<(typeof PT_TERM_NAMES)[number], number>;
+  /** Alpha MASK pass-through steps per sample (sum over the three ray classes; 0 without `alphaMask`), and the three parts. */
+  alphaSteps: number;
+  alphaCamera: number;
+  alphaBounce: number;
+  alphaShadow: number;
 }
 
 export function ptSummarizeCounters(raw: Uint32Array, width: number, height: number, samples: number): PtCounterSummary {
@@ -536,7 +568,20 @@ export function ptSummarizeCounters(raw: Uint32Array, width: number, height: num
     clamped += w >>> 16;
   }
   const reasons = Object.fromEntries(PT_TERM_NAMES.map((name, i) => [name, (sum[PT_COUNTER.reasons + i] as number) / total])) as PtCounterSummary['reasons'];
-  return { depth: (sum[PT_COUNTER.depth] as number) / total, extensionRays: (sum[PT_COUNTER.extensionRays] as number) / total, shadowRays: (sum[PT_COUNTER.shadowRays] as number) / total, nodeVisits: (sum[PT_COUNTER.nodeVisits] as number) / total, nonFinite: nonFinite / total, clamped: clamped / total, reasons };
+  return { depth: (sum[PT_COUNTER.depth] as number) / total, extensionRays: (sum[PT_COUNTER.extensionRays] as number) / total, shadowRays: (sum[PT_COUNTER.shadowRays] as number) / total, nodeVisits: (sum[PT_COUNTER.nodeVisits] as number) / total, nonFinite: nonFinite / total, clamped: clamped / total, triangleTests: (sum[PT_COUNTER.triangleTests] as number) / total, reasons, alphaSteps: ((sum[PT_COUNTER.alphaCamera] as number) + (sum[PT_COUNTER.alphaBounce] as number) + (sum[PT_COUNTER.alphaShadow] as number)) / total, alphaCamera: (sum[PT_COUNTER.alphaCamera] as number) / total, alphaBounce: (sum[PT_COUNTER.alphaBounce] as number) / total, alphaShadow: (sum[PT_COUNTER.alphaShadow] as number) / total };
+}
+
+/** Sum of several words per pixel divided by `samples` (the `counter_alpha_steps` heatmap: camera + bounce + shadow). */
+export function ptCounterImageSum(raw: Uint32Array, width: number, height: number, samples: number, words: readonly number[]): Float32Array {
+  const n = width * height;
+  const out = new Float32Array(n);
+  const s = Math.max(1, samples);
+  for (let p = 0; p < n; p++) {
+    let v = 0;
+    for (const w of words) v += raw[p * PT_COUNTER_WORDS + w] as number;
+    out[p] = v / s;
+  }
+  return out;
 }
 
 /** One float per pixel of word `word` divided by `samples` (a heatmap / PFM image of a counter). */

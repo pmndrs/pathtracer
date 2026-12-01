@@ -155,6 +155,7 @@ try {
     ...(args['pt_counters'] ? { counters: args['pt_counters'] === '1' } : {}),
     ...(args['pt_validate'] === '1' ? { validate: true } : {}),
     ...(numberArg(args, 'pt_trip_budget', 0) > 0 ? { walkTripBudget: numberArg(args, 'pt_trip_budget', RT_WALK_TRIP_BUDGET) } : {}),
+    ...(args['pt_count_walk'] ? { countWalk: args['pt_count_walk'] === '1' } : {}),
     ...(args['pt_aovs'] ? { aovs: args['pt_aovs'] === '1' } : {}),
     ...(args['pt_denoise'] ? { denoise: args['pt_denoise'] as 'oidn' } : {}),
     ...(args['pt_passes'] ? { passesPerSubmit: numberArg(args, 'pt_passes', 8) } : {}),

@@ -2,7 +2,7 @@ import { buildCaps } from '@pmndrs/raytracer';
 import { describe, expect, it } from 'vitest';
 import { ptWavefrontBuild } from '../wavefront/wavefront.ts';
 import { ptwfUnsupported } from '../wavefront/wavefront-wgsl.ts';
-import { PT_AOV_VEC4, PT_COUNTER, PT_COUNTER_WORDS, PT_TERM_NAMES, ptCounterImage, ptDecodeAovs, ptHookIsUpdate, ptHooksWgsl, ptOutputsWgsl, ptSummarizeCounters } from './outputs-wgsl.ts';
+import { PT_AOV_VEC4, PT_COUNTER, PT_COUNTER_WORDS, PT_TERM_NAMES, ptCounterImage, ptCounterImageSum, ptDecodeAovs, ptHookIsUpdate, ptHooksWgsl, ptOutputsWgsl, ptSummarizeCounters } from './outputs-wgsl.ts';
 import { ptMegakernelWgsl } from './megakernel.ts';
 
 const caps = buildCaps({ features: new Set(['subgroups', 'shader-f16', 'timestamp-query']), limits: {} }, new Set());
@@ -168,6 +168,55 @@ describe('optional integrator outputs (R10 hooks, R4 counters, AOVs)', () => {
     expect(Object.values(s.reasons).reduce((x, y) => x + y, 0)).toBeCloseTo(1, 9);
     expect(PT_TERM_NAMES).toHaveLength(7);
     expect([...ptCounterImage(raw, 2, 1, 2, PT_COUNTER.extensionRays)]).toEqual([2, 3.5]);
+  });
+
+  it('R4 alpha-step counters: only with alpha MASK; camera / bounce at the pass-through, shadow through the visibility loop; counters alone are as before', () => {
+    const texLayout = { normals: true, uvs: true, positions: true };
+    const bucket = { width: 256, height: 256, colorSpace: 'srgb' as const, wrap: 'repeat' as const, layers: 2, mipLevels: 9 };
+    const mkMask = (integrator: object) => ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { alphaMask: true, ...integrator }, minify: false, shortenNames: false } as never);
+    const masked = mkMask({ counters: true });
+    expect(masked).toContain('fn ptCountAlpha(');
+    expect(masked).toContain('var<private> ptAlphaShadowN');
+    expect(masked).toContain(`ptCountAlpha(pxIndex, select(${PT_COUNTER.alphaBounce}u, ${PT_COUNTER.alphaCamera}u, depth == 0u), 1u);`);
+    expect(masked).toContain(`ptCountAlpha(pxIndex, ${PT_COUNTER.alphaShadow}u, ptAlphaShadowN);`);
+    expect(masked).toContain('ptAlphaShadowN += 1u;'); // inside ptVisibleMasked
+    // no counters / no mask: nothing of it
+    expect(mkMask({})).not.toMatch(/ptCountAlpha|ptAlphaShadowN/);
+    expect(mk({ counters: true })).not.toMatch(/ptCountAlpha|ptAlphaShadowN/);
+    // the three words are distinct and sit after the reasons, inside the record
+    const words: number[] = [PT_COUNTER.alphaCamera, PT_COUNTER.alphaBounce, PT_COUNTER.alphaShadow, PT_COUNTER.triangleTests, PT_COUNTER.nodeVisits];
+    expect(new Set(words).size).toBe(words.length);
+    for (const w of words) expect(w).toBeLessThan(PT_COUNTER_WORDS);
+    expect(PT_COUNTER.alphaCamera).toBeGreaterThanOrEqual(PT_COUNTER.reasons + PT_TERM_NAMES.length);
+  });
+
+  it('R4 alpha-step and walk summaries: per-sample means over pixels', () => {
+    const raw = new Uint32Array(2 * PT_COUNTER_WORDS);
+    // 2 pixels, 2 samples: pixel 0: 2 camera, 2 bounce, 4 shadow steps and 40 walk steps, 8 triangle tests; pixel 1: 0 / 0 / 2 steps
+    raw[PT_COUNTER.alphaCamera] = 2;
+    raw[PT_COUNTER.alphaBounce] = 2;
+    raw[PT_COUNTER.alphaShadow] = 4;
+    raw[PT_COUNTER.nodeVisits] = 40;
+    raw[PT_COUNTER.triangleTests] = 8;
+    raw[PT_COUNTER_WORDS + PT_COUNTER.alphaShadow] = 2;
+    const s = ptSummarizeCounters(raw, 2, 1, 2);
+    expect(s.alphaCamera).toBeCloseTo(2 / 4, 12);
+    expect(s.alphaBounce).toBeCloseTo(2 / 4, 12);
+    expect(s.alphaShadow).toBeCloseTo(6 / 4, 12);
+    expect(s.alphaSteps).toBeCloseTo(10 / 4, 12);
+    expect(s.nodeVisits).toBeCloseTo(10, 12);
+    expect(s.triangleTests).toBeCloseTo(2, 12);
+    expect([...ptCounterImageSum(raw, 2, 1, 2, [PT_COUNTER.alphaCamera, PT_COUNTER.alphaBounce, PT_COUNTER.alphaShadow])]).toEqual([4, 1]);
+  });
+
+  it('R4 countWalk: bvh counted walk and the flush only with counters + countWalk; counters alone keep the walk', () => {
+    const walk = mk({ counters: true, countWalk: true }, false);
+    expect(walk).toContain('bvhTraceClosestCounted');
+    expect(walk).toContain('fn ptCountWalk(');
+    expect(walk).toContain('ptCountWalk(pixel);'); // flushed at the end of every path
+    expect(mk({ counters: true }, false)).not.toMatch(/Counted|rtWalkSteps|ptCountWalk/);
+    expect(mk({ countWalk: true }, false)).toBe(mk({}, false)); // countWalk alone (no counters) is ignored
+    expect(mk({ hooks: null, counters: false, aovs: false, countWalk: false })).toBe(mk());
   });
 
   it('update paths: one pixel per BxB block per sample, rotating over B^2 samples (TS twin of the WGSL flag)', () => {
