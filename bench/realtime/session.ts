@@ -27,6 +27,10 @@ export interface RealtimeSessionOptions {
   displayHeight: number;
   /** Path length (the `realtime` preset's 2; the preview pipeline's 4). */
   maxDepth?: number;
+  /** R3: Russian roulette start depth (0 = off, the real-time default: a depth cap is the termination). The kernel's `integrator.throughputCutoff` (adapter setting) is the other policy. */
+  rrStartDepth?: number;
+  /** R3: samples per pixel and frame (default 1); each is one `encode(1)` + accumulate into the planes, which `pack` averages. */
+  spp?: number;
   /** ReSTIR DI at the first vertex (`integrator.restir`). Owen-Sobol sampler then (modes.ts: the passes do not bind the blue-noise texture yet). */
   restir?: PtRestirOptions | false;
   /** Denoiser of the chain: 'svgf' (default), 'oidn', 'none'. */
@@ -66,6 +70,8 @@ export class RealtimePipelineSession {
   private cut = true;
   /** Frames since the last cut. */
   frames = 0;
+  /** Samples per pixel and frame (R3; change between frames, not within one). */
+  spp = 1;
 
   private constructor(init: Record<string, unknown>) {
     Object.assign(this, init);
@@ -73,8 +79,8 @@ export class RealtimePipelineSession {
 
   static async create(o: RealtimeSessionOptions): Promise<RealtimePipelineSession> {
     const maxDepth = o.maxDepth ?? (o.preview ? 4 : 2);
-    const limits = { maxDepth, rrStartDepth: 0 };
-    const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth, rrStartDepth: 0, ...(o.restir ? { restir: o.restir } : {}), ...(o.adapter ?? {}) });
+    const limits = { maxDepth, rrStartDepth: o.rrStartDepth ?? 0 };
+    const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth, rrStartDepth: o.rrStartDepth ?? 0, ...(o.restir ? { restir: o.restir } : {}), ...(o.adapter ?? {}) });
     if (o.shareDeviceWith?.adapter.deviceHandle) adapter.sharedDevice = o.shareDeviceWith.adapter.deviceHandle;
     await adapter.load(o.scene);
     const device = adapter.gpuContext!.device;
@@ -100,7 +106,9 @@ export class RealtimePipelineSession {
       ...(o.emissionTemporal !== undefined ? (o.emissionTemporal ? { emissionTemporal: o.emissionTemporal } : {}) : resolveIntegratorOptions(kernel.options.integrator ?? {}).frameMedia ? { emissionTemporal: {} } : {}),
     };
     const arm = await PipelineArm.create(device, ps, o.preview ? 'preview' : 'realtime');
-    return new RealtimePipelineSession({ adapter, device, kernel, arm, options: o, limits });
+    const session = new RealtimePipelineSession({ adapter, device, kernel, arm, options: o, limits });
+    session.spp = Math.max(1, Math.round(o.spp ?? 1));
+    return session;
   }
 
   /** A camera cut on the next frame: zero motion, the denoiser and upscaler histories (and ReSTIR's) restart. */
@@ -126,10 +134,13 @@ export class RealtimePipelineSession {
 
   /** Records the path tracing of one frame and the pack into `encoder` (one sample per pixel). */
   encodeTrace(encoder: GPUCommandEncoder): void {
+    const n = Math.max(1, Math.round(this.spp));
     this.arm.beginFrame(encoder);
-    this.kernel.encode(encoder, 1);
-    this.arm.accumulate(encoder, this.kernel.frameBuffers);
-    this.arm.pack(encoder, 1);
+    for (let k = 0; k < n; k++) {
+      this.kernel.encode(encoder, 1);
+      this.arm.accumulate(encoder, this.kernel.frameBuffers);
+    }
+    this.arm.pack(encoder, n);
   }
 
   /** The kernel's own pass only (no accumulate / pack): the path-trace stage on its own. */
