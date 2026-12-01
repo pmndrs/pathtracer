@@ -76,6 +76,8 @@ export interface RtEnvironmentLight {
   /** Radians about +Y; used with a map. */
   rotationY: number;
   mapSlot: number;
+  /** Compensated sampling: the luminance subtracted from each texel before the sampling weights (env-map.ts). Absent / 0 = plain importance sampling. */
+  compensation?: number;
   power: number;
 }
 
@@ -533,7 +535,7 @@ export function makeSun(input: SunInput, sceneRadius: number, powerScale = 1): R
   };
 }
 
-export function makeEnvironment(input: EnvironmentInput, sceneRadius: number, powerScale = 1, map?: { base: number; width: number; height: number; pdfNorm: number; mean: Rgb3 }): RtEnvironmentLight {
+export function makeEnvironment(input: EnvironmentInput, sceneRadius: number, powerScale = 1, map?: { base: number; width: number; height: number; pdfNorm: number; mean: Rgb3; compensation?: number }): RtEnvironmentLight {
   const f = Math.fround;
   const scale = input.scale ?? 1;
   const given = input.radiance ?? map?.mean ?? [0, 0, 0];
@@ -548,6 +550,7 @@ export function makeEnvironment(input: EnvironmentInput, sceneRadius: number, po
     scale: f(scale),
     rotationY: f(input.rotationY ?? 0),
     mapSlot: map ? 0 : (input.mapSlot ?? SCENE_NONE),
+    ...(map?.compensation ? { compensation: f(map.compensation) } : {}),
     power: environmentPower(radiance, scale, sceneRadius, powerScale),
   };
 }
@@ -668,6 +671,7 @@ export function packLight(light: RtLight, pmf: number, aliasProb: number, alias:
     w(LIGHT_WORD.envMapBase, light.mapBase);
     w(LIGHT_WORD.envMapSize, (light.mapWidth | (light.mapHeight << 16)) >>> 0);
     w(LIGHT_WORD.envPdfNorm, f32Bits(light.pdfNorm));
+    if (light.compensation) w(LIGHT_WORD.envCompensation, f32Bits(light.compensation));
     put3(LIGHT_WORD.radiance, light.radiance);
     w(LIGHT_WORD.instance, SCENE_NONE);
     w(LIGHT_WORD.triangle, SCENE_NONE);
@@ -731,6 +735,7 @@ export function unpackLight(words: ArrayLike<number>, wordOffset = 0): UnpackedL
         scale: f(LIGHT_WORD.envScale),
         rotationY: f(LIGHT_WORD.envRotation),
         mapSlot: w(LIGHT_WORD.envMapSlot),
+        ...(w(LIGHT_WORD.envCompensation) ? { compensation: f(LIGHT_WORD.envCompensation) } : {}),
         power: 0,
       },
     };

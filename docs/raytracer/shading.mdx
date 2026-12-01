@@ -65,7 +65,8 @@ The direct term is `Le * f * cos / (pmf * pdf)` for one light chosen by the ligh
 | --- | --- | --- |
 | `bsdf` | `'builtin'` | `'builtin'`: Lambert diffuse plus GGX specular (height-correlated Smith, Schlick Fresnel). `'external'`: you declare `fn rtShadeBsdf(p: RtShadePoint, wi: vec3f) -> vec3f`, the BSDF value without the cosine. Used by `RT_SHADE_FULL` only. |
 | `cache` | `'none'` | `'none'`: the indirect term is black. `'external'`: you declare `fn rtShadeIndirect(p: RtShadePoint) -> vec3f`, the outgoing radiance toward `p.wo`, already weighted by the BSDF. |
-| `envSampling` | `'uniform'` | How the environment is sampled when the light table picks it: `'uniform'` over the sphere, or `'cosine'` over the shading hemisphere. |
+| `envSampling` | `'uniform'` | How the environment is sampled when the light table picks it: `'uniform'` over the sphere, `'cosine'` over the shading hemisphere, or `'importance'` by the map's luminance (needs `scene.envMap`). |
+| `envMap` | `false` | Set by `rtModuleWgsl` from `scene.envMap`. With it, `rtShadeMiss` and the environment samples read the map along the direction. |
 | `flat` | `'cache'` | What `RT_SHADE_FLAT` returns: `'cache'` (emission + indirect) or `'albedo'` (also the unlit base colour). |
 | `sunVisible` | `false` | `rtShadeMiss` adds the sun's radiance inside its disc. |
 | `minAlpha` | `0.01` | GGX alpha floor of the built-in BSDF. A near-mirror lobe is hard to hit with one light sample. |
@@ -93,7 +94,7 @@ fn rtShadeIndirect(p: RtShadePoint) -> vec3f {
 - Emission counts on the authored front face only, unless the material is `emissionTwoSided`. Back faces are otherwise shaded like front faces, with the normals flipped toward the viewer.
 - Shadow rays start and end at offset points (`rtOffsetOrigin`), so they do not hit their own surface or the light.
 - Textures are not sampled: base colour and roughness are the material's constants.
-- An environment map counts as its mean radiance. Its directions are not importance sampled.
+- Without `scene.envMap` an environment map counts as its mean radiance (a constant sky). Pass `scene: { ..., envMap: true }` to `rtModuleWgsl` and `rtShade` reads the map: the sky seen by a miss, and the radiance of the environment samples (uniform, cosine or `envSampling: 'importance'`). The map costs about 4 KB of WGSL, so a module with indexed leaves needs `minify`.
 - It needs the full 40-byte hit (material and normal). The batch tracer's compact record does not carry them.
 
 ## CPU twin

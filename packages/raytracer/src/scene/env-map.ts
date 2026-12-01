@@ -66,6 +66,8 @@ export interface EnvMapInput {
 }
 
 export interface EnvMapTable {
+  /** The luminance subtracted from every texel's sampling weight (`EnvMapTableOptions.compensated`); 0 for plain importance sampling. */
+  compensation: number;
   width: number;
   height: number;
   /** `[marginal CDF: height words][texels: width * height * ENV_TEXEL_WORDS words]`. */
@@ -109,10 +111,33 @@ export function envMapMean(img: EnvMapInput): Rgb3 {
   return [(sum[0] as number) / weight, (sum[1] as number) / weight, (sum[2] as number) / weight];
 }
 
-export function buildEnvMapTable(img: EnvMapInput, sampler: EnvSampler = 'cdf'): EnvMapTable {
+export interface EnvMapTableOptions {
+  /**
+   * pbrt's compensated distribution (`allowIncompletePDF`, ImageInfiniteLight): the sampling weight of a texel is `max(luminance - mean, 0)` (the solid-angle weighted mean luminance),
+   * so NEE spends no samples on the part of the sky BSDF sampling already covers well. Unbiased only together with BSDF sampling and MIS (the pdf is 0 below the mean); a flat map
+   * falls back to plain importance weights. Default false.
+   */
+  compensated?: boolean;
+}
+
+export function buildEnvMapTable(img: EnvMapInput, sampler: EnvSampler = 'cdf', options: EnvMapTableOptions = {}): EnvMapTable {
   checkInput(img);
   if (!ENV_SAMPLERS.includes(sampler)) throw new RangeError(`environment map: unknown sampler '${sampler}'`);
   const { width: w, height: h } = img;
+  let compensation = 0;
+  if (options.compensated) {
+    let lumSum = 0;
+    let sinSum = 0;
+    for (let j = 0; j < h; j++) {
+      const s = sinRow(j, h);
+      for (let i = 0; i < w; i++) lumSum += s * luminance(texelOf(img, i, j));
+      sinSum += s * w;
+    }
+    const mean = Math.fround(lumSum / sinSum);
+    let any = false;
+    for (let j = 0; j < h && !any; j++) for (let i = 0; i < w; i++) if (luminance(texelOf(img, i, j)) > mean) { any = true; break; }
+    if (any) compensation = mean;
+  }
   const words = new Uint32Array(h + w * h * ENV_TEXEL_WORDS + envAliasWords(sampler, w, h));
   const rowSum = new Float64Array(h);
   const weights = new Float64Array(w * h);
@@ -121,7 +146,7 @@ export function buildEnvMapTable(img: EnvMapInput, sampler: EnvSampler = 'cdf'):
     const s = sinRow(j, h);
     let r = 0;
     for (let i = 0; i < w; i++) {
-      const wt = luminance(texelOf(img, i, j)) * s;
+      const wt = Math.max(luminance(texelOf(img, i, j)) - compensation, 0) * s;
       weights[j * w + i] = wt;
       r += wt;
     }
@@ -154,7 +179,7 @@ export function buildEnvMapTable(img: EnvMapInput, sampler: EnvSampler = 'cdf'):
     words.set(sampler === 'aliasHier' ? hierAliasWords(w, h, rows, pixel) : flatAliasWords(w, h, pixel), envAliasBase(w, h));
   }
   const norm = uniform ? 0 : (w * h) / (total * 2 * Math.PI * Math.PI);
-  return { width: w, height: h, words, pdfNorm: Math.fround(norm), weightSum: uniform ? 0 : total };
+  return { width: w, height: h, words, pdfNorm: Math.fround(norm), weightSum: uniform ? 0 : total, compensation };
 }
 
 /** `(f32 prob, u32 alias)` pairs of an alias table, written at `at` (2 words per entry). Zero-weight entries never carry mass. */
@@ -211,11 +236,13 @@ export interface EnvMapView {
   pdfNorm: number;
   /** Which tables the words carry and `sampleEnvMap` reads. Default `cdf`. */
   sampler?: EnvSampler;
+  /** Compensated sampling: subtracted from the texel luminance in the pdf (default 0). */
+  compensation?: number;
 }
 
 /** A view over a standalone table (tests). `sampler` must be the one the table was built with (or `cdf`, which every table carries). */
 export function envMapViewOfTable(table: EnvMapTable, rotationY = 0, sampler: EnvSampler = 'cdf'): EnvMapView {
-  return { words: table.words, base: 0, width: table.width, height: table.height, rotationY, pdfNorm: table.pdfNorm, sampler };
+  return { words: table.words, base: 0, width: table.width, height: table.height, rotationY, pdfNorm: table.pdfNorm, sampler, compensation: table.compensation };
 }
 
 /** World direction -> map direction (the bench's `sampleEquirect` rotation). */
@@ -275,7 +302,7 @@ export function envMapLookup(view: EnvMapView, d: Vec3Tuple): Rgb3 {
 
 function pixelPdf(view: EnvMapView, i: number, j: number, sinTheta: number): number {
   if (!(sinTheta > 1e-12)) return 0;
-  return (luminance(texelAt(view, i, j)) * sinRow(j, view.height) * view.pdfNorm) / sinTheta;
+  return (Math.max(luminance(texelAt(view, i, j)) - (view.compensation ?? 0), 0) * sinRow(j, view.height) * view.pdfNorm) / sinTheta;
 }
 
 /** Twin of `rtEnvMapPdf`: the solid-angle density with which `sampleEnvMap` produces world direction `d` (before light selection). */

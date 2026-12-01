@@ -242,6 +242,8 @@ export interface LightSampleWgslOptions {
   texturedEmitters?: boolean;
   /** Compile point and spot lights (`SCENE_FLAG.punctual` scenes). Default false: the kernel text is the one without them. */
   punctual?: boolean;
+  /** With `envMap`: the map's sampling table is the compensated distribution (scene copy `envCompensated`): the pdf subtracts the light record's `compensation` luminance. Default false. */
+  envCompensated?: boolean;
 }
 
 /** The `rtSampleEnvMap` part of `rtEnvMapWgsl`; the `cdf` text is the original one (default kernels stay byte-identical). */
@@ -358,7 +360,7 @@ fn rtSamplePunctualLi(l: RtLight, p: vec3f) -> RtLightLi {
 `;
 
 /** WGSL of the environment map (needs `envMap`): bilinear lookup, solid-angle pdf and importance sampling; twins in env-map.ts. */
-export function rtEnvMapWgsl(importance: boolean, sampler: EnvSampler = 'cdf'): string {
+export function rtEnvMapWgsl(importance: boolean, sampler: EnvSampler = 'cdf', compensated = false): string {
   return /* wgsl */ `
 const RT_INV_TWO_PI: f32 = ${f32(1 / (2 * Math.PI))};
 const RT_INV_PI: f32 = ${f32(1 / Math.PI)};
@@ -407,7 +409,7 @@ fn rtEnvPixelPdf(e: RtEnvironment, i: u32, j: u32, sinTheta: f32) -> f32 {
     if (!(sinTheta > 1.0e-12)) {
         return 0.0;
     }
-    let l = dot(rtEnvTexel(e, i, j), vec3f(${LUMA.map(f32).join(', ')}));
+    let l = ${compensated ? 'max(' : ''}dot(rtEnvTexel(e, i, j), vec3f(${LUMA.map(f32).join(', ')}))${compensated ? ' - bitcast<f32>(rtSceneTable[rtLightBase(e.index) + 1u].z), 0.0)' : ''};
     return l * sin(RT_PI * (f32(j) + 0.5) / f32(e.mapH)) * e.pdfNorm / sinTheta;
 }
 
@@ -585,7 +587,7 @@ ${options.punctual ? `    if (l.kind != RT_LIGHT_ENVIRONMENT) {
     }
 ` : ''}    return rtSampleEnvironmentLi(rtEnvironment(), u);
 }
-` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true, options.envSampler ?? 'cdf') : ENV_CONSTANT_WGSL);
+` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true, options.envSampler ?? 'cdf', options.envCompensated ?? false) : ENV_CONSTANT_WGSL);
   if (!options.texturedEmitters) return base;
   const anchor = 'return rtSampleTriangleLi(l, p, u);';
   if (base.split(anchor).length !== 2) throw new Error('rtLightSampleWgsl: the triangle branch of rtSampleLightLi moved');

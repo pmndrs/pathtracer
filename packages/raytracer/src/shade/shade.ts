@@ -14,7 +14,8 @@
  */
 import { SCENE_NONE } from '../scene/constants.ts';
 import { sampleAlias } from '../scene/lights.ts';
-import type { AliasTable, RtLight, Vec3Tuple } from '../scene/lights.ts';
+import type { AliasTable, RtEnvironmentLight, RtLight, Vec3Tuple } from '../scene/lights.ts';
+import { envMapLookup, sampleEnvMap, type EnvMapView } from '../scene/env-map.ts';
 import { sampleLightLi, type LightLi, type Rgb, environmentRadiance, orthonormalBasis, sunContains, sunRadiance } from '../scene/light-sample.ts';
 import { materialAlpha, type RtMaterial } from '../scene/material.ts';
 
@@ -39,7 +40,13 @@ export interface RtShadeOptions {
    * or `'cosine'` over the shading hemisphere (zero variance for a Lambertian surface under a uniform sky). Default 'uniform'
    * until the A/B in docs/internal/design/shade.md settles it.
    */
-  envSampling?: 'uniform' | 'cosine';
+  envSampling?: 'uniform' | 'cosine' | 'importance';
+  /**
+   * The module was built with the environment map (`scene.envMap`, set by `rtModuleWgsl`; set it yourself only when you call `rtShadeWgsl` over a scene module built with `envMap`):
+   * `rtShadeMiss` and the environment samples return the map's radiance along the direction instead of its mean (P2.8a item 5). `envSampling: 'importance'` samples the map
+   * by luminance (needs this); with a map, `'uniform'` and `'cosine'` keep their shapes and only the radiance changes. Default false: the constant mean, the kernel text unchanged.
+   */
+  envMap?: boolean;
   /** FLAT mode content: `'cache'` (default) = emission + indirect only; `'albedo'` = emission + the unlit base colour, in `direct`. */
   flat?: 'cache' | 'albedo';
   /** `rtShadeMiss` also returns the sun's radiance for directions inside its disc (the path tracer's default: no). */
@@ -51,7 +58,8 @@ export interface RtShadeOptions {
 export interface ResolvedShadeOptions {
   bsdf: 'builtin' | 'external';
   cache: 'none' | 'external';
-  envSampling: 'uniform' | 'cosine';
+  envSampling: 'uniform' | 'cosine' | 'importance';
+  envMap: boolean;
   flat: 'cache' | 'albedo';
   sunVisible: boolean;
   minAlpha: number;
@@ -60,7 +68,8 @@ export interface ResolvedShadeOptions {
 export function resolveShadeOptions(o: RtShadeOptions = {}): ResolvedShadeOptions {
   const minAlpha = o.minAlpha ?? 0.01;
   if (!(minAlpha > 0 && minAlpha <= 1)) throw new RangeError(`rtShade: minAlpha ${minAlpha} must be in (0, 1]`);
-  return { bsdf: o.bsdf ?? 'builtin', cache: o.cache ?? 'none', envSampling: o.envSampling ?? 'uniform', flat: o.flat ?? 'cache', sunVisible: o.sunVisible ?? false, minAlpha };
+  if (o.envSampling === 'importance' && !o.envMap) throw new RangeError("rtShade: envSampling 'importance' needs the environment map (scene.envMap / envMap: true)");
+  return { bsdf: o.bsdf ?? 'builtin', cache: o.cache ?? 'none', envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, flat: o.flat ?? 'cache', sunVisible: o.sunVisible ?? false, minAlpha };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -102,6 +111,8 @@ export interface ShadeLights {
   alias: Pick<AliasTable, 'prob' | 'alias' | 'pmf'>;
   lights: readonly RtLight[];
   environmentLight: number;
+  /** `SceneCopy.data`: the environment map's words, read by the twin when `envMap` is on (the environment light's `mapBase`). */
+  data?: ArrayLike<number>;
 }
 
 /** What the twin calls where the GPU traces a ray. `distance` is Infinity for the sun and the environment. Return true when nothing blocks. */
@@ -252,11 +263,25 @@ export function sampleCosineAbout(n: Vec3Tuple, u0: number, u1: number): { wi: V
   return { wi, pdf: z / Math.PI };
 }
 
+/** Twin of `rtEnvironmentLe`: the map's radiance along `dir` (times `scale`) with `envMap` and a map in the scene, else the constant mean. */
+function envRadiance(lights: ShadeLights, light: RtEnvironmentLight, dir: Vec3Tuple, envMap: boolean): Rgb {
+  const view = envMap ? envViewOf(lights, light) : null;
+  if (!view) return environmentRadiance(light);
+  const l = envMapLookup(view, dir);
+  return [l[0] * light.scale, l[1] * light.scale, l[2] * light.scale];
+}
+
+function envViewOf(lights: ShadeLights, light: RtEnvironmentLight): EnvMapView | null {
+  if (!(light.mapWidth > 0)) return null;
+  if (!lights.data) throw new Error('shade twin: envMap needs lights.data (SceneCopy.data)');
+  return { words: lights.data, base: light.mapBase, width: light.mapWidth, height: light.mapHeight, rotationY: light.rotationY, pdfNorm: light.pdfNorm };
+}
+
 /** Radiance of an environment/sun for a direction that left the scene (twin of `rtShadeMiss`). */
-export function shadeMiss(lights: ShadeLights, direction: Vec3Tuple, options: Pick<ResolvedShadeOptions, 'sunVisible'> = { sunVisible: false }): Rgb {
+export function shadeMiss(lights: ShadeLights, direction: Vec3Tuple, options: Partial<Pick<ResolvedShadeOptions, 'sunVisible' | 'envMap'>> = { sunVisible: false }): Rgb {
   let out: Rgb = [0, 0, 0];
   for (const light of lights.lights) {
-    if (light.kind === 'environment') out = add3(out, environmentRadiance(light));
+    if (light.kind === 'environment') out = add3(out, envRadiance(lights, light, direction, !!options.envMap));
     else if (light.kind === 'sun' && options.sunVisible && sunContains(light, direction)) out = add3(out, sunRadiance(light));
   }
   return out;
@@ -281,8 +306,18 @@ export function shade(lights: ShadeLights, p: ShadePoint, mode: RtShadeMode, u: 
   let pdf: number;
   if (light.kind === 'environment' && o.envSampling === 'cosine') {
     const s = sampleCosineAbout(p.normal, u[1], u[2]);
-    li = { valid: s.pdf > 0, wi: s.wi, distance: Infinity, point: [NaN, NaN, NaN], normal: [0, 0, 0], radiance: environmentRadiance(light), pdf: s.pdf, delta: false };
+    li = { valid: s.pdf > 0, wi: s.wi, distance: Infinity, point: [NaN, NaN, NaN], normal: [0, 0, 0], radiance: envRadiance(lights, light, s.wi, o.envMap), pdf: s.pdf, delta: false };
     pdf = s.pdf;
+  } else if (light.kind === 'environment' && o.envMap && envViewOf(lights, light)) {
+    const view = envViewOf(lights, light) as EnvMapView;
+    if (o.envSampling === 'importance') {
+      const s = sampleEnvMap(view, u[1], u[2]);
+      li = { valid: s.pdf > 0, wi: s.wi, distance: Infinity, point: [NaN, NaN, NaN], normal: [0, 0, 0], radiance: [s.radiance[0] * light.scale, s.radiance[1] * light.scale, s.radiance[2] * light.scale], pdf: s.pdf, delta: false };
+    } else {
+      li = sampleLightLi(light, p.position, u[1], u[2]);
+      li = { ...li, radiance: envRadiance(lights, light, li.wi, true) };
+    }
+    pdf = li.pdf;
   } else {
     li = sampleLightLi(light, p.position, u[1], u[2]);
     pdf = li.pdf;

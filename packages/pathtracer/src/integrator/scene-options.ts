@@ -43,12 +43,13 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   const integrator: PtIntegratorOptions = {
     envMap,
     ...(scene.copy.punctual ? { punctual: true } : {}),
-    envSampling: envMap ? 'importance' : 'uniform',
+    envSampling: envMap ? (scene.copy.envCompensated ? 'compensated' : 'importance') : 'uniform',
     ...(envMap && scene.copy.envSampler !== 'cdf' ? { envSampler: scene.copy.envSampler } : {}),
     ...(scene.copy.lightGrid ? { lightGrid: true } : {}),
     ...(alphaMask ? { alphaMask } : {}),
     ...(alphaBlend ? { alphaBlend } : {}),
     ...(scene.copy.lightTree ? { lightTree: true } : {}),
+    ...(scene.copy.lightGuide ? { lightGuide: true } : {}),
     ...extra,
     materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
   };

@@ -56,6 +56,10 @@ export interface SceneCopyBuffers {
   readonly envSampler: EnvSampler;
   /** The scene copy carries a light tree section (`lightSelection: 'tree'`); the kernel must be built with `integrator.lightTree` (P2.35). */
   readonly lightTree?: boolean;
+  /** The scene copy carries a guide-table light CDF (`lightSampler: 'guide'`); the kernel must be built with `integrator.lightGuide` (P2.35). */
+  readonly lightGuide?: boolean;
+  /** The environment map's sampling table is compensated; the kernel must be built with `integrator.envSampling: 'compensated'` (P2.8a item 2). */
+  readonly envCompensated?: boolean;
   /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`; absent with chunked data, see `dataChunks`). */
   readonly table?: GPUBuffer;
   readonly data?: GPUBuffer;
@@ -215,6 +219,8 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
       packing,
       envSampler: copy.envSampler,
       ...(copy.lightTree ? { lightTree: true } : {}),
+      ...(copy.lightGuide ? { lightGuide: true } : {}),
+      ...(copy.envCompensated ? { envCompensated: true } : {}),
       packed,
       storageBytes: packedCopy.byteLength,
       layout: copy.layout,
@@ -243,6 +249,8 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     packing,
     envSampler: copy.envSampler,
     ...(copy.lightTree ? { lightTree: true } : {}),
+    ...(copy.lightGuide ? { lightGuide: true } : {}),
+    ...(copy.envCompensated ? { envCompensated: true } : {}),
     table,
     data,
     storageBytes: table.size + data.size,
