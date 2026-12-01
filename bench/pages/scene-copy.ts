@@ -14,6 +14,9 @@
  *
  * Args: scenes=cornell,quad-light,mixed,many-lights   lights=20000 (size of the stress scene)   packing=both|split|packed (P3.11: `packed` binds the
  * scene copy as ONE storage buffer, header + table + data; every check above runs on both and must stay bit-exact; `tRaw` also reads raw table / data words)
+ *   chunk=<log2> (P1.4e, V515): every check again with the data split over chunks of 2^log2 words (`chooseSceneCopyPacking`, both table placements): `rtSceneData0..K-1`
+ *   bindings, one pick per word. The first and last word of every chunk are read raw on top of the random sample. A small scene needs a small log2 (the many-lights scene's data
+ *   is ~100 KB: `chunk=12` = 16 KiB chunks), and K + the page's 2 io buffers must fit the stage (the page asks for at most 10, Chrome on Apple's cap).
  */
 import {
   SCENE_HEADER,
@@ -28,12 +31,14 @@ import {
   readLightIndexOfHit,
   readLightPmfOfHit,
   readMaterial,
+  chooseSceneCopyPacking,
+  rtApplyScenePacking,
+  parseScenePacking,
   readSurfaceFromTable,
   requestDeviceForCaps,
   rtModuleWgsl,
   rtSceneCopyBindGroupEntries,
   rtSceneCopyLayoutEntries,
-  rtPackSceneAccess,
   sampleAlias,
   type SceneCopyPacking,
   uploadSceneCopy,
@@ -416,8 +421,15 @@ async function checkScene(name: string, copy: SceneCopy, input: SceneCopyInput, 
     const tableVec4s = copy.table.length / 4;
     const n = 5000;
     const pairs = new Uint32Array(n * 2);
+    // Chunked data: the words on both sides of every chunk boundary come first (chunk c starts at c * 2^N).
+    const { chunks, chunkWordsLog2 } = parseScenePacking(scene.packing);
+    const edges: number[] = [];
+    for (let c = 1; c < chunks; c++) {
+      const b = c * 2 ** chunkWordsLog2;
+      if (b < copy.data.length) edges.push(b - 1, b);
+    }
     for (let i = 0; i < n; i++) {
-      pairs[i * 2] = i === 0 ? 0 : i === 1 ? copy.data.length - 1 : Math.floor(rnd() * copy.data.length);
+      pairs[i * 2] = i === 0 ? 0 : i === 1 ? copy.data.length - 1 : i - 2 < edges.length ? (edges[i - 2] as number) : Math.floor(rnd() * copy.data.length);
       pairs[i * 2 + 1] = i === 0 ? 0 : i === 1 ? tableVec4s - 1 : Math.floor(rnd() * tableVec4s);
     }
     const raw = await runner.run('tRaw', pairs, n, n * 5, scene);
@@ -558,7 +570,9 @@ try {
   const lightsCount = numberArg(args, 'lights', 20000);
   const packingArg = args.packing ?? 'both';
   if (!['both', 'split', 'packed'].includes(packingArg)) throw new Error(`packing must be both, split or packed, got '${packingArg}'`);
-  const packings: SceneCopyPacking[] = packingArg === 'both' ? ['split', 'packed'] : [packingArg as SceneCopyPacking];
+  const bases: Array<'split' | 'packed'> = packingArg === 'both' ? ['split', 'packed'] : [packingArg as 'split' | 'packed'];
+  const chunkLog2 = args.chunk ? numberArg(args, 'chunk', 12) : undefined;
+  const packings: string[] = chunkLog2 === undefined ? bases : bases.map((b) => `${b}:chunked${chunkLog2}`);
 
   if (!navigator.gpu) throw new Error('navigator.gpu is undefined: no WebGPU in this browser.');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -574,17 +588,20 @@ try {
   let moduleBytes = 0;
   for (const name of sceneNames) {
     const { copy, input } = loadScene(name, lightsCount);
-    for (const packing of packings) {
+    for (const base of bases) {
+      // chunk=N: the packing is chosen per scene (K depends on the data), 'split:KxN' / 'packed:KxN'; the page's io group takes 2 more storage buffers (stageLimit 10: Chrome on Apple).
+      const packing: SceneCopyPacking = chunkLog2 === undefined ? base : chooseSceneCopyPacking(device, copy, { base, chunkWordsLog2: chunkLog2, otherStorageBuffers: 2, stageLimit: Math.min(10, device.limits.maxStorageBuffersPerShaderStage) });
       const key = `${packing}/${copy.layout.normals}/${copy.layout.uvs}/${copy.layout.positions}`;
       let runner = runners.get(key);
       if (!runner) {
         // The full inline module: bvh walk (never called here), core, scene copy at group 2, then the test kernels (rewritten for the packed binding).
-        const code = rtModuleWgsl(caps, { scene: { slot: { group: 2, firstBinding: 0 }, layout: copy.layout, packing } }) + (packing === 'packed' ? rtPackSceneAccess(KERNELS) : KERNELS);
+        const code = rtModuleWgsl(caps, { scene: { slot: { group: 2, firstBinding: 0 }, layout: copy.layout, packing } }) + rtApplyScenePacking(KERNELS, packing);
         runner = await makeRunner(device, code, packing);
         runners.set(key, runner);
         moduleBytes = Math.max(moduleBytes, runner.bytes);
       }
       const gpu = uploadSceneCopy(device, copy, { label: `${name} ${packing}`, packing });
+      tally.expectEqual('chunk_count', `${name}/${packing}`, [gpu.dataChunks ? gpu.dataChunks.length : 0], [parseScenePacking(packing).chunks]);
       const before = tally.mismatches.length;
       await checkScene(`${name}/${packing}`, copy, input, runner, gpu, tally);
       // In-place rewrite (reflections' `setTransforms` / `setLights` pattern): a rebuilt copy with a brighter sun into the same buffers, every check again.

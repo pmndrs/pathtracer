@@ -131,6 +131,7 @@ try {
     ...(args['pt_alpha_policy'] ? { alphaPolicy: args['pt_alpha_policy'] as 'exact' | 'opaqueShadow' | 'opaqueIndirect' | 'opaqueSecondary' } : {}),
     ...(args['pt_mode'] ? { mode: args['pt_mode'] as 'reference' | 'preview' | 'realtime' } : {}),
     ...(args['pt_packing'] ? { scenePacking: args['pt_packing'] as 'split' | 'packed' } : {}),
+    ...(args['pt_scene_chunk'] ? { sceneChunkLog2: numberArg(args, 'pt_scene_chunk', 14) } : {}),
     ...(args['pt_bvh'] || args['pt_bvh_decode'] || args['pt_bvh_walk'] ? { bvh: { ...(args['pt_bvh'] ? { nodeFormat: args['pt_bvh'] as NodeFormat } : {}), ...(args['pt_bvh_decode'] ? { decode: args['pt_bvh_decode'] as 'exact' | 'folded' } : {}), ...(args['pt_bvh_walk'] ? { walk: args['pt_bvh_walk'] as 'nested' | 'single' } : {}) } } : {}),
     ...(args['pt_mips'] ? { mips: args['pt_mips'] as 'cpu' | 'gpu' } : {}),
     ...(args['pt_tex_binding'] ? { textureBinding: args['pt_tex_binding'] as 'arrays' | 'table' } : {}),

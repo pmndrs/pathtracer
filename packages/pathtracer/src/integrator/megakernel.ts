@@ -20,7 +20,7 @@
  *     const { accum, planes } = pt.frameBuffers;                                              // or: const frame = await pt.readFrame();
  */
 import { ptRenderAllocated, ptRenderUntil, type PtAllocatedOptions, type PtAllocatedResult, type PtRenderUntilResult, type PtStopOptions } from './render-until.ts';
-import { loadBlueNoise, rtLightSampleWgsl, rtModuleWgsl, rtOwenSobolWgsl, rtPackSceneAccess, DEFAULT_SCENE_PACKING, type SceneCopyPacking, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtMinifyWgsl, rtCreateComputePipelineAsync, rtSceneBindGroupEntries, sceneFormatOf, rtTransformWgsl, rtWalkEntries, stripWgslComments, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
+import { loadBlueNoise, rtLightSampleWgsl, rtModuleWgsl, rtOwenSobolWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, type SceneCopyPacking, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtMinifyWgsl, rtCreateComputePipelineAsync, rtSceneBindGroupEntries, sceneFormatOf, rtTransformWgsl, rtWalkEntries, stripWgslComments, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
 import type { RtWgslBuild } from '@pmndrs/raytracer';
 import type { BlueNoiseTexture, Caps, SceneCopyBuffers, SceneFormat, SurfaceLayout, TextureLayout, RtResourceTable } from '@pmndrs/raytracer';
 import { ptBsdfAdapterWgsl, ptBsdfReducedWgsl, ptLayeredDispatchWgsl, ptReducedKernelFeatures } from '../bsdf/adapter.ts';
@@ -190,9 +190,8 @@ export function ptMegakernelBuild(caps: Caps, options: Pick<PtMegakernelOptions,
   // Optional outputs (hooks, counters, AOVs; `outputs-wgsl.ts`) are appended only when asked, so a kernel without them keeps its text.
   const outputs = ptOutputsWgsl(resolved, PT_MEGAKERNEL_COUNTERS_BINDING);
   const ours = [...parts, ...(outputs ? [outputs] : []), ...(resolved.primary === 'vbuffer' ? [ptVbufferWgsl()] : resolved.restirShared ? [ptVbufferWgsl('restir')] : []), ptIntegratorWgsl(integratorOptions)].join('\n');
-  const packed = (options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed';
   // `raytracer` already went through the caps preprocessor (its `enable` lines are first); ours has no `#if`.
-  const { code, map } = rtTransformWgsl(`${raytracer}\n${packed ? rtPackSceneAccess(ours) : ours}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: ['ptMain'] });
+  const { code, map } = rtTransformWgsl(`${raytracer}\n${rtApplyScenePacking(ours, options.scenePacking ?? DEFAULT_SCENE_PACKING)}`, { prune: options.prune, shorten: options.shortenNames, minify: options.minify, keep: ['ptMain'] });
   return { code, map };
 }
 
@@ -380,6 +379,7 @@ export class PtMegakernel {
     const spectral = resolvedOptions.spectral;
     const specTable = spectral ? (options.spectralTable ?? defaultRgb2SpecTable(spectral?.res)) : null;
     if (spectral && specTable && specTable.res !== spectral.res) throw new Error(`PtMegakernel: integrator.spectral.res is ${spectral.res} but the spectral table has res ${specTable.res} (pass \`spectral: { res: ${specTable.res} }\`)`);
+    device.pushErrorScope('validation');
     const layouts = [
       device.createBindGroupLayout({ label: `${label} walk`, entries: withBindings(rtWalkEntries(options.format)) }),
       device.createBindGroupLayout({ label: `${label} scene`, entries: rtSceneCopyLayoutEntries(0, options.textures, options.scenePacking) }),
@@ -408,8 +408,11 @@ export class PtMegakernel {
       }),
       ...(options.integrator?.hooks ? [device.createBindGroupLayout({ label: `${label} hooks`, entries: options.integrator.hooks.bindings ?? [] })] : []),
     ];
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts, ...(rtUsesResourceTable(options.textures) ? { usesResourceTable: true } : {}) } as GPUPipelineLayoutDescriptor);
+    const layoutError = await device.popErrorScope();
+    if (layoutError) throw new Error(`PtMegakernel: invalid bind group / pipeline layout: ${layoutError.message}${scenePackingChunks(options.scenePacking ?? DEFAULT_SCENE_PACKING) > 0 ? ` (the scene copy is chunked, '${options.scenePacking}': ${sceneCopyStorageBuffers(options.scenePacking)} storage buffers; fewer, larger chunks, or ask chooseSceneCopyPacking with otherStorageBuffers / stageLimit)` : ''}`);
     // On a compile error this throws with original line numbers, names and source text (rtCreateComputePipelineAsync).
-    const pipeline = await rtCreateComputePipelineAsync(device, { label, layout: device.createPipelineLayout({ bindGroupLayouts: layouts, ...(rtUsesResourceTable(options.textures) ? { usesResourceTable: true } : {}) } as GPUPipelineLayoutDescriptor), code, map, entryPoint: 'ptMain', sourceMap: options.sourceMap });
+    const pipeline = await rtCreateComputePipelineAsync(device, { label, layout: pipelineLayout, code, map, entryPoint: 'ptMain', sourceMap: options.sourceMap });
     let fuzzTable: GPUBuffer | null = null;
     if (options.integrator?.materials?.features.fuzz) {
       const table = ptFuzzTableF32();

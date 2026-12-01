@@ -15,7 +15,7 @@ import { surfaceVertexOffsets, type SurfaceLayout } from './surface-table.ts';
 import { RT_CORE_WGSL, rtBatchArgsWgsl, rtBatchWgsl, rtSurfaceWgsl } from './wgsl-source.ts';
 import { RT_INTERVAL_WGSL } from './interval.ts';
 import { DEFAULT_SCENE_PACKING, SCENE_HEADER_VEC4S, sceneCopyStorageBuffers, type SceneCopyPacking } from '../scene/constants.ts';
-import { rtPackSceneAccess, rtSceneWgsl, rtTextureTableEnable } from '../scene/scene-wgsl.ts';
+import { rtApplyScenePacking, rtSceneWgsl, rtTextureTableEnable } from '../scene/scene-wgsl.ts';
 import type { TextureLayout } from '../scene/texture.ts';
 import { rtShadeWgsl } from '../shade/shade-wgsl.ts';
 import type { RtShadeOptions } from '../shade/shade.ts';
@@ -328,7 +328,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
   }
   if (options.shade) source += rtShadeWgsl(options.shade === true ? {} : options.shade);
   // The surface and shade text is written against the split bindings: point it at the packed buffer (the scene part already is).
-  if (options.scene && (options.scene.packing ?? DEFAULT_SCENE_PACKING) === 'packed') source = rtPackSceneAccess(source);
+  if (options.scene) source = rtApplyScenePacking(source, options.scene.packing ?? DEFAULT_SCENE_PACKING);
   return source;
 }
 
@@ -353,10 +353,10 @@ export function rtWalkEntries(options: SceneFormat = {}): readonly ModuleBinding
   return traceModuleEntries({ triangleLeaves: sceneFormatOf(options).triangleLeaves });
 }
 
-/** The scene copy's bindings, in order: table, data (one binding, the packed buffer, with `packing: 'packed'`). */
+/** The scene copy's bindings, in order: table, data (one binding, the packed buffer, with `packing: 'packed'`; table + one per chunk with chunked data). */
 export function rtSceneEntries(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): readonly ModuleBindingEntry[] {
   const entry: ModuleBindingEntry = { visibility: 0x4 /* GPUShaderStage.COMPUTE */, buffer: { type: 'read-only-storage' } };
-  return packing === 'packed' ? [entry] : [entry, entry];
+  return Array.from({ length: sceneCopyStorageBuffers(packing) }, () => entry);
 }
 
 /** Storage buffers the module adds to a kernel (spec section 3 binding budget). */

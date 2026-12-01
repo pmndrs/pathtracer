@@ -10,8 +10,8 @@ import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene } from '@pmndrs
 import type { NodeFormat, TraceSceneBuffers } from '@pmndrs/bvh';
 import { sceneFormatOf } from '../trace/modules.ts';
 import type { ResolvedSceneFormat } from '../trace/modules.ts';
-import { uploadSceneCopy } from './gpu.ts';
-import type { RtMipGenerator, SceneCopyBuffers } from './gpu.ts';
+import { chooseSceneCopyPacking, uploadSceneCopy } from './gpu.ts';
+import type { ChooseScenePackingOptions, RtMipGenerator, SceneCopyBuffers } from './gpu.ts';
 import { buildSceneCopy } from './scene-copy.ts';
 import type { SceneCopy, SceneCopyInput } from './scene-copy.ts';
 import type { SceneCopyPacking } from './constants.ts';
@@ -23,6 +23,12 @@ export interface GpuSceneOptions {
   nodeFormat?: NodeFormat;
   /** Scene copy binding (`DEFAULT_SCENE_PACKING` when omitted). Kernels must be compiled with the same `scenePacking`. */
   packing?: SceneCopyPacking;
+  /**
+   * Opt in to chunked data (P1.4e): when the scene copy does not fit one storage binding, split the data over K bindings (`chooseSceneCopyPacking`, base = `packing`'s table placement).
+   * `true` = defaults; an object passes `chunkWordsLog2` / `otherStorageBuffers` / `stageLimit` / `bindingLimit`. Kernels then must be built with `scene.packing` (they are, through `ptSceneOptions`).
+   * Without it a scene over the binding limit throws as before. Ignored with an explicit chunked `packing`.
+   */
+  chunkData?: boolean | Omit<ChooseScenePackingOptions, 'base'>;
   /** Hit positions from the triangle's vertices (default true) or from `origin + t * direction` (false: a smaller scene copy). */
   positions?: boolean;
   /** Fills texture mip levels 1+ (default: a per-device `@pmndrs/downsampler`). */
@@ -60,7 +66,11 @@ export async function buildGpuScene(device: GPUDevice, input: SceneCopyInput, op
   }
   const trace = uploadTraceScene(device, data, label);
   const copy = buildSceneCopy({ ...input, options: { ...input.options, surface: { ...input.options?.surface, positions: options.positions ?? true } } });
-  const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(options.packing ? { packing: options.packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });
+  const chunk = options.chunkData
+    ? chooseSceneCopyPacking(device, copy, { ...(options.chunkData === true ? {} : options.chunkData), ...(options.packing === 'split' || options.packing === 'packed' ? { base: options.packing } : {}) })
+    : undefined;
+  const packing = options.packing && options.packing !== 'split' && options.packing !== 'packed' ? options.packing : chunk ?? options.packing;
+  const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(packing ? { packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });
   return {
     input, copy, trace, buffers, packing: buffers.packing,
     format: sceneFormatOf({ nodeFormat: trace.nodeFormat, triangleLeaves: trace.triangleLeaves, positionLayout: trace.positionLayout }),
