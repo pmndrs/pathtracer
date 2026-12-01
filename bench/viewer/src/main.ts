@@ -11,6 +11,7 @@ import type { PairMetrics } from '../../metrics/metrics.ts';
 import { readPFM } from '../../metrics/pfm.ts';
 import type { Image } from '../../src/adapter.ts';
 import { GLView, LAYOUT, type ViewState } from './renderer.ts';
+import { heatRange, heatTicks, isHeatmapName, mergeHeatRanges, type HeatRange } from './heatmap.ts';
 import { showReport, type ReportPick } from './report.ts';
 import { COVERAGE_URL, showCoverage } from './coverage.ts';
 import type { FromWorker, ToWorker } from './worker.ts';
@@ -19,7 +20,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const canvas = $<HTMLCanvasElement>('gl');
 const stage = $('stage');
 
-interface Loaded { name: string; url?: string; img: Image; gen: number }
+interface Loaded { name: string; url?: string; img: Image; gen: number; /** R4: a `counter_*` image, drawn as a heatmap; its value range. */ heat?: HeatRange }
 const loaded: Array<Loaded | undefined> = [undefined, undefined, undefined];
 const SLOT_NAME = ['A', 'B', 'R'];
 const PAIRS: Array<[number, number]> = [[0, 1], [0, 2], [1, 2]]; // (test, ref)
@@ -34,6 +35,8 @@ const st = {
   content: 0, layout: 0, toggle: 0, showR: false, abDiff: false, split: 0.5, ev: 0, tonemap: 2, hdrFlip: false,
   cx: 0, cy: 0, zoom: 1, // zoom in CSS px per image px
   fitted: true,
+  /** R4: logarithmic heatmap scale (key L, `?log=1`). */
+  heatLog: false,
 };
 
 let gl: GLView;
@@ -153,7 +156,7 @@ function assign(slot: number, name: string, img: Image, url?: string): boolean {
   }
   try { gl.setImage(slot, img); } catch (e) { toast((e as Error).message); return false; }
   const wasEmpty = !loaded.some(Boolean);
-  loaded[slot] = { name, url, img, gen: ++gen };
+  loaded[slot] = { name, url, img, gen: ++gen, ...(isHeatmapName(name) ? { heat: heatRange(img.data, img.channels) } : {}) };
   gl.size = [img.width, img.height];
   send({ type: 'image', slot, width: img.width, height: img.height, data: img.data.slice() });
   document.body.dataset.screen = 'viewer';
@@ -214,8 +217,20 @@ function viewState(): ViewState {
   const d = derived();
   return {
     layout: st.layout, content: d.effContent, toggle: st.toggle, split: st.split, ev: st.ev, tonemap: st.tonemap,
-    cx: st.cx, cy: st.cy, zoom: st.zoom * dpr(), img: d.img, pair: d.pair,
+    cx: st.cx, cy: st.cy, zoom: st.zoom * dpr(), img: d.img, pair: d.pair, ...heatState(d),
   };
+}
+
+/** R4: the heatmap uniforms for the images on screen: counter images share one value range (the union of those shown), so two of them compare on one scale. */
+function heatState(d: ReturnType<typeof derived>): { heat?: NonNullable<ViewState['heat']> } {
+  if (d.effContent !== 0) return {};
+  const shown = [d.img[0], d.img[1]].filter((i) => i >= 0);
+  const on: [boolean, boolean, boolean] = [false, false, false];
+  const ranges: HeatRange[] = [];
+  for (const i of shown) if (loaded[i]?.heat) { on[i] = true; ranges.push(loaded[i]!.heat!); }
+  if (!ranges.length) return {};
+  const r = mergeHeatRanges(ranges);
+  return { heat: { on, lo: r.lo, hi: r.hi, log: st.heatLog } };
 }
 
 let rafPending = false;
@@ -280,8 +295,13 @@ function refreshUI() {
   $('labR').textContent = d.two && st.layout !== LAYOUT.flip ? d.labels[1] : '';
   const lg = $('legend');
   const c = d.effContent;
-  lg.hidden = !(c >= 2) || document.body.dataset.screen !== 'viewer';
-  if (c >= 2) {
+  const heat = heatState(d).heat;
+  lg.hidden = !(c >= 2 || heat) || document.body.dataset.screen !== 'viewer';
+  if (heat) {
+    // R4 heatmap legend: the turbo ramp, five ticks from the shared range, the scale
+    lg.querySelector<HTMLElement>('.bar')!.style.background = `linear-gradient(90deg, ${STOPS.turbo.map((s, i) => `rgb(${s.map((v) => Math.round(v * 255)).join(',')}) ${(i / (STOPS.turbo.length - 1)) * 100}%`).join(',')})`;
+    lg.querySelector('.ticks')!.innerHTML = heatTicks(heat.lo, heat.hi, heat.log).map((t) => `<span>${t}</span>`).join('') + `<span class="scale">${heat.log ? 'log' : 'linear'} (L)</span>`;
+  } else if (c >= 2) {
     const stops = c === 3 ? STOPS.magma : c === 2 ? STOPS.turbo : null;
     const css = stops
       ? `linear-gradient(90deg, ${stops.map((s, i) => `rgb(${s.map((v) => Math.round(v * 255)).join(',')}) ${(i / (stops.length - 1)) * 100}%`).join(',')})`
@@ -306,6 +326,7 @@ function updateURL() {
   q.set('layout', LAYOUT_KEYS[st.layout]!);
   q.set('ev', String(st.ev));
   q.set('tm', TONEMAP_KEYS[st.tonemap]!);
+  if (st.heatLog) q.set('log', '1'); else q.delete('log');
   history.replaceState(null, '', `${location.pathname}?${decodeURIComponent(q.toString()).replace(/ /g, '%20')}`);
 }
 
@@ -454,6 +475,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === ']') setEV(st.ev + 0.5);
   else if (k === '\\') setEV(0);
   else if (k === 't') setTonemap((st.tonemap + 1) % 4);
+  else if (k === 'l') { st.heatLog = !st.heatLog; refreshUI(); }
   else if (k === '0') fit();
   else if (k === 'z') { if (st.fitted) { const sz = imgSize(); if (sz) { st.zoom = 1 / dpr(); st.fitted = false; requestDraw(); } } else fit(); }
   else if (k === 'h') setFlipKind(!st.hdrFlip);
@@ -507,6 +529,7 @@ async function boot() {
   const ci = CONTENT_KEYS.indexOf(q.get('view') as never); if (ci >= 0) st.content = ci;
   const ti = TONEMAP_KEYS.indexOf(q.get('tm') as never); if (ti >= 0) setTonemap(ti);
   if (q.has('ev')) setEV(Number(q.get('ev')));
+  if (q.get('log') === '1') st.heatLog = true;
   else setEV(0);
   const cov = q.get('coverage');
   if (cov !== null) {

@@ -14,9 +14,13 @@
  *  3. AOVs on a plane with a red mirror sphere above it: albedo = the plane's base colour (the mirror's red never shows: the guide follows the specular bounce),
  *     normal = the plane's exactly, viewZ of the plane equals the closed form per pixel, megakernel = wavefront.
  *
+ *  5. Alpha-step counters (R4, `check=alpha`): k fully transparent alpha-MASK cards over a ground under a camera looking straight down. Camera steps = k per sample
+ *     per pixel; shadow-ray steps = k x the shadow rays traced (the sun direction crosses every card); a mirror ground sends the bounce straight back up: bounce steps = k per
+ *     sample. Megakernel = wavefront word for word; a scene without alpha MASK counts 0 (the three words).
+ *
  * Args: spp=16 (hooks, counters), tol=1e-4
  */
-import { PT_TERM_NAMES, PT_VERTEX_UPDATE, type PtAovs, type PtCounters } from '@pmndrs/pathtracer';
+import { PT_COUNTER, PT_COUNTER_WORDS, PT_TERM_NAMES, PT_VERTEX_UPDATE, type PtAovs, type PtCounters } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
@@ -347,6 +351,118 @@ async function checkCounters(spp: number): Promise<void> {
   }
 }
 
+/** k horizontal, fully transparent alpha-MASK cards (40 m wide) at heights 0.5, 1.0, ... over a ground (diffuse, or a smooth mirror), seen from above through a narrow field of view. */
+function cardsScene(k: number, mirror: boolean): SceneDesc {
+  const lift = (h: number): number[] => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, h, 0, 1];
+  return {
+    version: 1,
+    name: `alpha-cards-${k}${mirror ? '-mirror' : ''}`,
+    purpose: 'Alpha-step counter check: k transparent cutout cards over a ground.',
+    tier: 0,
+    camera: { type: 'perspective', position: [0, 4, 0], target: [0, 0, 0], up: [0, 0, -1], yFovDeg: 10 },
+    film: { width: 16, height: 16, filter: 'box' },
+    integrator: { maxDepth: 2 },
+    ...(k === 0 ? {} : { textures: { hole: { generator: 'checker', cells: 2, a: [200, 200, 200], b: [100, 100, 100], alphaA: 0, alphaB: 0, width: 8, height: 8, colorSpace: 'srgb' } } }),
+    materials: {
+      ground: mirror ? { type: 'conductor', eta: [0.2, 0.2, 0.2], k: [3, 3, 3], roughness: 0 } : { type: 'diffuse', reflectance: [0.5, 0.5, 0.5] },
+      ...(k === 0 ? {} : { card: { type: 'openpbr', baseColor: [1, 1, 1], baseMetalness: 0, specularWeight: 0, baseColorTexture: 'hole', alphaMode: 'mask', alphaCutoff: 0.5, doubleSided: true } }),
+    },
+    meshes: [
+      { name: 'ground', geometry: { type: 'quad', size: [40, 40] }, material: 'ground' },
+      ...Array.from({ length: k }, (_, i) => ({ name: `card${i}`, geometry: { type: 'quad' as const, size: [40, 40] as [number, number] }, material: 'card', transform: lift(0.5 + 0.5 * i) as never, uv: {} })),
+    ],
+    lights: [{ type: 'directional', direction: [-0.35, -0.8, -0.3], irradiance: [3, 3, 3] }], // no sky: a sky light's shadow rays leave the 40 m cards sideways at grazing angles
+  };
+}
+
+/** R4 alpha-step counters: closed forms per pixel on both schedulers, and word-for-word agreement of the two. */
+async function checkAlpha(spp: number): Promise<void> {
+  const raws: Record<string, Uint32Array> = {};
+  for (const scheduler of SCHEDULERS) {
+    for (const k of [0, 1, 3]) {
+      for (const mirror of [false, true]) {
+        const label = `${scheduler}_k${k}${mirror ? '_mirror' : ''}`;
+        const run = await render(cardsScene(k, mirror), { scheduler, counters: true, nee: !mirror }, spp);
+        const c = run.counters!;
+        const bad: string[] = [];
+        let shadowRays = 0;
+        for (let p = 0; p < c.width * c.height; p++) {
+          const w = (i: number) => c.raw[p * PT_COUNTER_WORDS + i] as number;
+          if (w(PT_COUNTER.alphaCamera) !== k * spp) bad.push(`pixel ${p} camera ${w(PT_COUNTER.alphaCamera)} != ${k * spp}`);
+          if (w(PT_COUNTER.alphaShadow) !== k * w(PT_COUNTER.shadowRays)) bad.push(`pixel ${p} shadow ${w(PT_COUNTER.alphaShadow)} != ${k} x ${w(PT_COUNTER.shadowRays)}`);
+          // a mirror sends the bounce straight back up through every card (the camera is at most 5 degrees off the vertical); a diffuse bounce may leave the 40 m cards sideways
+          if (mirror ? w(PT_COUNTER.alphaBounce) !== k * spp : w(PT_COUNTER.alphaBounce) > k * spp) bad.push(`pixel ${p} bounce ${w(PT_COUNTER.alphaBounce)} vs ${k * spp}`);
+          shadowRays += w(PT_COUNTER.shadowRays);
+          if (bad.length > 3) break;
+        }
+        if (!mirror && k > 0 && shadowRays === 0) bad.push('no shadow rays traced');
+        const s = c.summary;
+        metrics[`alpha_${label}_steps_per_sample`] = s.alphaSteps;
+        metrics[`alpha_${label}_mismatch`] = bad.length ? 1 : 0;
+        if (bad.length) note(`alpha steps ${label}: ${bad.slice(0, 4).join('; ')}`);
+        raws[label] = c.raw;
+        run.adapter.dispose();
+      }
+    }
+  }
+  for (const name of Object.keys(raws).filter((n) => n.startsWith('megakernel_'))) {
+    const a = raws[name]!;
+    const b = raws[name.replace('megakernel_', 'wavefront_')]!;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff++;
+    metrics[`alpha_agreement_${name.slice(11)}_differing_words`] = diff;
+    metrics[`alpha_agreement_${name.slice(11)}_mismatch`] = diff === 0 ? 0 : 1;
+    if (diff) note(`alpha steps megakernel vs wavefront ${name.slice(11)}: ${diff} differing words`);
+  }
+}
+
+/**
+ * R4 BVH walk counters (`countWalk`: bvh's counted walk compiled in beside the production walk, no change in bvh). Checks, per scene (the closed room, the sphere under a
+ * sky, three alpha cards): the image is bit-identical with and without the counters (the hits are the production walk's); the node-visit and triangle-test words are 0
+ * without `countWalk`, positive with it, and per-ray means are plausible (>= 1 step per ray); megakernel = wavefront word for word.
+ */
+async function checkWalk(spp: number): Promise<void> {
+  const scenes: { name: string; scene: SceneDesc; settings: PtAdapterSettings }[] = [
+    { name: 'room', scene: room(4), settings: { nee: true } },
+    { name: 'sky', scene: skySphere(), settings: { nee: true } },
+    { name: 'cards', scene: cardsScene(3, false), settings: { nee: true } },
+  ];
+  for (const sc of scenes) {
+    const raws: Record<string, Uint32Array> = {};
+    for (const scheduler of SCHEDULERS) {
+      const plain = await render(sc.scene, { ...sc.settings, scheduler, counters: true }, spp);
+      const walk = await render(sc.scene, { ...sc.settings, scheduler, counters: true, countWalk: true }, spp);
+      const bad: string[] = [];
+      let off = 0;
+      for (let i = 0; i < plain.data.length; i++) if (plain.data[i] !== walk.data[i]) off++;
+      if (off) bad.push(`${off} image values differ with countWalk`);
+      const pc = plain.counters!;
+      const wc = walk.counters!;
+      if (pc.summary.nodeVisits !== 0 || pc.summary.triangleTests !== 0) bad.push('walk words nonzero without countWalk');
+      const rays = wc.summary.extensionRays + wc.summary.shadowRays;
+      if (!(wc.summary.nodeVisits >= rays) || !(wc.summary.triangleTests > 0)) bad.push(`implausible counts: ${wc.summary.nodeVisits} steps, ${wc.summary.triangleTests} triangle tests for ${rays} rays`);
+      // every other word is what the plain counters read (the walk counters add nothing to them)
+      let other = 0;
+      for (let p = 0; p < pc.width * pc.height; p++) for (let w = 0; w < PT_COUNTER_WORDS; w++) if (w !== PT_COUNTER.nodeVisits && w !== PT_COUNTER.triangleTests && pc.raw[p * PT_COUNTER_WORDS + w] !== wc.raw[p * PT_COUNTER_WORDS + w]) other++;
+      if (other) bad.push(`${other} other counter words changed`);
+      metrics[`walk_${scheduler}_${sc.name}_steps_per_ray`] = wc.summary.nodeVisits / Math.max(rays, 1e-9);
+      metrics[`walk_${scheduler}_${sc.name}_tri_tests_per_ray`] = wc.summary.triangleTests / Math.max(rays, 1e-9);
+      metrics[`walk_${scheduler}_${sc.name}_mismatch`] = bad.length ? 1 : 0;
+      if (bad.length) note(`walk counters ${scheduler} ${sc.name}: ${bad.join('; ')}`);
+      raws[scheduler] = wc.raw;
+      plain.adapter.dispose();
+      walk.adapter.dispose();
+    }
+    const a = raws.megakernel!;
+    const b = raws.wavefront!;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff++;
+    metrics[`walk_agreement_${sc.name}_differing_words`] = diff;
+    metrics[`walk_agreement_${sc.name}_mismatch`] = diff === 0 ? 0 : 1;
+    if (diff) note(`walk counters megakernel vs wavefront ${sc.name}: ${diff} differing words of ${a.length}`);
+  }
+}
+
 async function checkAovs(): Promise<void> {
   const scene = planeScene();
   const spp = 32;
@@ -538,6 +654,8 @@ try {
   const only = args.check ? args.check.split(',') : ['hooks', 'counters', 'aovs', 'radiance'];
   if (only.includes('hooks')) await checkHooks(spp, tol);
   if (only.includes('counters')) await checkCounters(spp);
+  if (only.includes('alpha')) await checkAlpha(spp);
+  if (only.includes('walk')) await checkWalk(spp);
   if (only.includes('aovs')) await checkAovs();
   if (only.includes('aovs')) await checkCornell();
   if (only.includes('budget')) await checkBudget();

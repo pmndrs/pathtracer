@@ -105,6 +105,36 @@ export interface RtModuleOptions extends SceneFormat {
   triangleFilter?: string | null;
   /** Any-hit child order (bvh's `anyHitOrder`). Default 'far'. */
   anyHitOrder?: AnyHitOrder;
+  /**
+   * Count the walk's work (R4 instrumentation, `rtWalkCounts`): bvh's counted walk is compiled in beside the production walk, and `rtClosest` / `rtVisible` also run it
+   * and add its `steps` (nodes and leaves processed) and `triangleTests` to the module-private counters `rtWalkSteps` / `rtWalkTriTests`, which the host reads and
+   * zeroes (`ptCountWalk` in the path tracer). The hits are still the production walk's, so images do not change; the ray is traced twice, so a counted run is never a
+   * timing. Default false: the module text is unchanged. Needs no change in bvh (its `counters` option, bvh 0.1.1).
+   */
+  walkCounts?: boolean;
+}
+
+/**
+ * The text of L0 / L1 with the counted walk (`RtModuleOptions.walkCounts`): each query first runs bvh's counted twin and accounts for its counts. Anchored on the
+ * four walk calls of `rtVisible` / `rtClosest` (each must occur once, or the rewrite throws).
+ */
+export function rtWalkCountsCoreWgsl(core: string): string {
+  const swap = (from: string, to: string): void => {
+    if (core.split(from).length !== 2) throw new Error(`rtWalkCountsCoreWgsl: anchor not found exactly once: ${from}`);
+    core = core.replace(from, to);
+  };
+  swap('    return !bvhTraceAnyMasked(rtBvhRay(ray), mask);', '    rtWalkAccount(bvhTraceAnyCountedMasked(rtBvhRay(ray), mask));\n    return !bvhTraceAnyMasked(rtBvhRay(ray), mask);');
+  swap('    return !bvhTraceAny(rtBvhRay(ray));', '    rtWalkAccount(bvhTraceAnyCounted(rtBvhRay(ray)));\n    return !bvhTraceAny(rtBvhRay(ray));');
+  swap('    let hit = bvhTraceClosestMasked(rtBvhRay(ray), mask);', '    rtWalkAccount(bvhTraceClosestCountedMasked(rtBvhRay(ray), mask));\n    let hit = bvhTraceClosestMasked(rtBvhRay(ray), mask);');
+  swap('    let hit = bvhTraceClosest(rtBvhRay(ray));', '    rtWalkAccount(bvhTraceClosestCounted(rtBvhRay(ray)));\n    let hit = bvhTraceClosest(rtBvhRay(ray));');
+  return `// ---- walk counters (RtModuleOptions.walkCounts): bvh's counted walk, accumulated per invocation ----
+var<private> rtWalkSteps: u32 = 0u;
+var<private> rtWalkTriTests: u32 = 0u;
+fn rtWalkAccount(c: BvhWalkCounts) {
+    rtWalkSteps += c.steps;
+    rtWalkTriTests += c.triangleTests;
+}
+${core}`;
 }
 
 /** Spec section 3: check the bvh layout version before generating any walk. Throws on a bvh build we were not written for. */
@@ -125,6 +155,7 @@ function bvhWalk(options: RtModuleOptions & { traceSlot: BindingSlot }): string 
   const walk = traceModuleWgsl({
     traceSlot: options.traceSlot,
     rayMasks: options.rayMasks ?? true,
+    ...(options.walkCounts ? { counters: true } : {}),
     triangleFilter: options.triangleFilter,
     anyHitOrder: options.anyHitOrder,
     triangleLeaves: format.triangleLeaves,
@@ -307,7 +338,7 @@ function coreDefines(options: RtModuleOptions): Defines {
 }
 
 function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): string {
-  let source = `${bvhWalk(options)}\n${RT_CORE_WGSL}`;
+  let source = `${bvhWalk(options)}\n${options.walkCounts ? rtWalkCountsCoreWgsl(RT_CORE_WGSL) : RT_CORE_WGSL}`;
   if (options.intervals) source += RT_INTERVAL_WGSL;
   const layout = surfaceLayoutOf(options);
   if (options.scene) {

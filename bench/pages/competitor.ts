@@ -136,6 +136,7 @@ try {
     ...(args['pt_tex_binding'] ? { textureBinding: args['pt_tex_binding'] as 'arrays' | 'table' } : {}),
     ...(args['pt_primary'] ? { primary: args['pt_primary'] as 'trace' | 'vbuffer' } : {}),
     ...(args['pt_counters'] ? { counters: args['pt_counters'] === '1' } : {}),
+    ...(args['pt_count_walk'] ? { countWalk: args['pt_count_walk'] === '1' } : {}),
     ...(args['pt_aovs'] ? { aovs: args['pt_aovs'] === '1' } : {}),
     ...(args['pt_denoise'] ? { denoise: args['pt_denoise'] as 'oidn' } : {}),
     ...(args['pt_passes'] ? { passesPerSubmit: numberArg(args, 'pt_passes', 8) } : {}),

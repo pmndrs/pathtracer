@@ -46,7 +46,8 @@ body:not([data-screen="viewer"]) .lab { display: none; }
 
 #legend { position: absolute; right: 12px; bottom: 12px; width: 200px; padding: 6px 8px; background: rgba(0,0,0,.65); border-radius: 6px; pointer-events: none; }
 #legend .bar { height: 10px; border-radius: 3px; }
-#legend .ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
+#legend .ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; flex-wrap: wrap; }
+#legend .ticks .scale { flex-basis: 100%; text-align: right; opacity: .8; }
 
 #inspector { position: absolute; left: 10px; bottom: 10px; background: rgba(20,21,23,.9); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; pointer-events: none; }
 #inspector table { border-collapse: collapse; }

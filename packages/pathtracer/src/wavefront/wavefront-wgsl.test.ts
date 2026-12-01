@@ -129,8 +129,31 @@ describe('wavefront WGSL (P3.1)', () => {
     expect(classified.shadow.code).toContain('@group(1) @binding(0)');
     expect(ptWavefrontBuild(caps, { ...tex, integrator: { alphaMask: true, alphaShadow: 'policy' } }).shadow.code).toBe(exact.shadow.code);
     expect(ptwfUnsupported({ alphaMask: true, textures: true })).toBeNull();
-    expect(ptwfUnsupported({ alphaMask: true, textures: true, counters: true })).toMatch(/counters/);
-    expect(() => ptWavefrontBuild(caps, { ...tex, integrator: { alphaMask: true, counters: true } })).toThrow(/counters/);
+    // R4: counters with alpha MASK are supported: the intersect kernel counts camera / bounce pass-throughs, the shadow kernel the shadow rays' (both bind the counters, 8); shade is unchanged
+    expect(ptwfUnsupported({ alphaMask: true, textures: true, counters: true })).toBeNull();
+    const counted = ptWavefrontBuild(caps, { ...tex, integrator: { alphaMask: true, counters: true } });
+    expect(counted.intersect.code).toMatch(/@group\(2\)\s*@binding\(8\)/);
+    expect(counted.intersect.code).toMatch(/ptCountAlpha\(/);
+    expect(counted.shadow.code).toMatch(/@group\(2\)\s*@binding\(8\)/);
+    expect(counted.shadow.code).toMatch(/ptCountAlpha\(/);
+    expect(exact.intersect.code).not.toMatch(/ptCountAlpha|ptCounters/);
+    expect(exact.shadow.code).not.toMatch(/ptCountAlpha|ptCounters/);
+  });
+
+  it('R4 countWalk: intersect and shadow bind the counters and flush the walk counts; shade (no walk) does not; off = no trace of it', () => {
+    const readable = { shortenNames: false, minify: false }; // pruned: shade never calls the counted walk, so its text equals the counters-only one
+    const plain = ptWavefrontBuild(caps, { ...variants.plain!, ...readable });
+    const walk = ptWavefrontBuild(caps, { ...variants.plain!, ...readable, integrator: { counters: true, countWalk: true } });
+    const countersOnly = ptWavefrontBuild(caps, { ...variants.plain!, ...readable, integrator: { counters: true } });
+    for (const k of ['intersect', 'shadow'] as const) {
+      expect(walk[k].code).toMatch(/bvhTraceClosestCounted|bvhTraceAnyCounted/);
+      expect(walk[k].code).toMatch(/@group\(2\)\s*@binding\(8\)/);
+      expect(walk[k].code).toMatch(/ptCountWalk\(/);
+      expect(plain[k].code).not.toMatch(/Counted|rtWalk|ptCountWalk/);
+      expect(countersOnly[k].code).not.toMatch(/Counted|rtWalk|ptCountWalk/); // counters alone leave the walk kernels untouched
+    }
+    expect(walk.shade.code).not.toMatch(/ptCountWalk/);
+    expect(walk.shade.code).toBe(countersOnly.shade.code);
   });
 
   it('the shade kernel carries the same estimator constants and sampler pairs as the megakernel', () => {
