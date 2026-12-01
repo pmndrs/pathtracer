@@ -27,15 +27,18 @@ export interface CanvasLabels {
 }
 
 const CSS = `
-.ex-labels { position: fixed; inset: 0; z-index: 50; pointer-events: none; --split: 50%; }
+.ex-labels { position: fixed; inset: 0; z-index: 50; pointer-events: none; --split: 50%; --inset: 0px; }
 .ex-labels[hidden] { display: none; }
 .ex-labels .ex-label { position: absolute; top: 60px; box-sizing: border-box; max-width: calc(100vw - 24px); padding: 4px 10px; border-radius: 8px;
   /* A dark pill with light text and a light rim reads on a white wall and on a night sky alike. */
   background: rgba(14, 14, 12, 0.78); color: #ecebe4; border: 1px solid rgba(255, 255, 240, 0.28); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(6px); font: 12px/1.4 var(--mono, ui-monospace, Menlo, monospace); overflow-wrap: anywhere; }
 /* A half's label sits against the divider (the info panel opens over the left edge on a first visit), a whole-view label is centred. */
-.ex-labels .ex-label.full { left: 50%; transform: translateX(-50%); width: max-content; text-align: center; }
-.ex-labels .ex-label.left { right: calc(100% - var(--split) + 12px); max-width: calc(var(--split) - 24px); text-align: right; }
+/* --inset is the width the open info panel covers (set from its box), so a label centres in the part of the canvas that is visible. */
+.ex-labels .ex-label.full { left: calc(var(--inset) + (100vw - var(--inset)) / 2); max-width: calc(100vw - var(--inset) - 24px); transform: translateX(-50%); width: max-content; text-align: center; }
+/* Beside the open panel the label starts at the panel's edge and leaves room for the controls pane on the right (about 300px), wrapping if it must. */
+.ex-labels.beside .ex-label.full { left: calc(var(--inset) + 12px); transform: none; text-align: left; max-width: max(220px, calc(100vw - var(--inset) - 324px)); }
+.ex-labels .ex-label.left { right: calc(100% - var(--split) + 12px); max-width: max(120px, calc(var(--split) - var(--inset) - 24px)); text-align: right; }
 .ex-labels .ex-label.right { left: calc(var(--split) + 12px); max-width: calc(100vw - var(--split) - 24px); }
 @media (max-width: 720px) { .ex-labels .ex-label { font-size: 11px; padding: 3px 8px; } }
 `;
@@ -60,6 +63,19 @@ export function canvasLabels(pane?: Pane): CanvasLabels {
   layer.setAttribute('role', 'note');
   layer.setAttribute('aria-label', 'Comparison labels');
   document.body.append(layer);
+
+  // The info panel (`.ex-info`, opens over the left edge on a first visit) sits above the labels: measure it and keep clear of it.
+  // On a phone it spans the width, so there is no room beside it and the labels stay where they are (it is closed by the first tap).
+  const place = () => {
+    const panel = document.querySelector<HTMLElement>('.ex-info:not([hidden])');
+    const right = panel ? panel.getBoundingClientRect().right : 0;
+    const beside = right > 0 && right < innerWidth * 0.7;
+    layer.style.setProperty('--inset', beside ? `${Math.ceil(right)}px` : '0px');
+    layer.classList.toggle('beside', beside);
+  };
+  new MutationObserver(place).observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true, childList: true });
+  addEventListener('resize', place);
+  place();
 
   let shown = '';
   const state = { visible: !startsHidden() };
