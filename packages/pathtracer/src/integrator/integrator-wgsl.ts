@@ -95,6 +95,13 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    */
   alphaMask?: boolean;
   /**
+   * The scene has `alphaMode` BLEND materials with opacity below 1 (S12; set by the adapter / `ptSceneOptions`; implies `alphaMask`): a hit is KEPT with probability
+   * `opacity` (base colour alpha x opacity with textures) and passed through otherwise, without costing a bounce, exactly like a MASK cutout but stochastic (pbrt's `alpha`
+   * and Mitsuba's `mask`). Unbiased for straight-through transparency (camera, bounce and shadow rays: L = a L_card + (1 - a) L_behind); the random numbers are hashed from
+   * the pixel, sample, depth and skip ordinal (shadow rays: from the ray itself). Default false: no blend code, every other kernel's text is unchanged.
+   */
+  alphaBlend?: boolean;
+  /**
    * Which rays honour the cutout of an alpha MASK hit (R2; only with `alphaMask`). `'exact'` (default): all of them, the reference behaviour.
    * The other three are BIASED speed settings, never for reference renders: a masked-out texel is treated as solid for the named ray class,
    * so those rays stop at the leaf card instead of passing through its holes.
@@ -284,6 +291,8 @@ export interface ResolvedIntegratorOptions {
   textures: boolean;
   textureLod: 'cone' | 0;
   alphaMask: boolean;
+  /** Stochastic pass-through of BLEND hits (S12); implies `alphaMask`. */
+  alphaBlend: boolean;
   /** Always 'exact' without `alphaMask`. */
   alphaPolicy: PtAlphaPolicy;
   /** Shadow handling of cutouts (R2b). Always 'exact' without `alphaMask`. */
@@ -343,7 +352,8 @@ export function ptRestirVolumeUnsupported(r: PtRestirOptions, v: PtVolumeOptions
 }
 
 export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedIntegratorOptions {
-  const alphaMask = (o.alphaMask ?? false) && (o.textures ?? false);
+  const alphaBlend = o.alphaBlend ?? false;
+  const alphaMask = (o.alphaMask ?? false) || alphaBlend; // S12: no `textures` needed (a constant opacity is cut out too)
   const alphaPolicy: PtAlphaPolicy = alphaMask ? o.alphaPolicy ?? 'exact' : 'exact';
   const override = o.alphaShadow ?? 'policy';
   const alphaShadow: PtAlphaShadowMode = !alphaMask ? 'exact' : override !== 'policy' ? override : alphaPolicy === 'exact' || alphaPolicy === 'opaqueIndirect' ? 'exact' : 'solid';
@@ -391,7 +401,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   const spectral = resolveSpectralOptions(o.spectral);
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -438,6 +448,7 @@ const PT_SCENE_ERR_SCALE: f32 = ${PT_SCENE_ERR_SCALE};
 const PT_FLOAT_SCALE: f32 = 0.0000152587890625;
 const PT_INT_SCALE: f32 = 256.0;
 ${mask ? `const PT_MASK_SKIPS: u32 = 64u;
+` : ''}${o.alphaBlend ? `${PT_BLEND_RAND_WGSL}
 ` : ''}${tex ? `const PT_TEX_CONE: bool = ${o.textureLod === 'cone'};
 const PT_CONE_DIFFUSE_SPREAD: f32 = 0.5;
 ` : ''}${o.lod !== 'off' ? `const PT_LOD_DEPTH: u32 = ${o.lodDepth}u;
@@ -463,6 +474,31 @@ fn ptSideNormal(n: vec3f, w: vec3f) -> vec3f {
     return select(-n, n, dot(n, w) > 0.0);
 }`;
 }
+
+/** Hash for the stochastic pass-through of BLEND hits (pcg4d, Jarzynski and Olano 2020), uniform in [0, 1). `ptBlendRand` is the path form (pixel, sample, seed, key), `ptBlendRay` the shadow-ray form. */
+export const PT_BLEND_RAND_WGSL = /* wgsl */ `fn ptBlendHash(a: u32, b: u32, c: u32, d: u32) -> f32 {
+    var v = vec4u(a, b, c, d) * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v ^= v >> vec4u(16u);
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    return f32(v.x >> 8u) * 5.9604644775390625e-8;
+}
+
+fn ptBlendRand(px: vec2u, sampleIndex: u32, seed: u32, key: u32) -> f32 {
+    return ptBlendHash(px.x, px.y, sampleIndex ^ (seed * 0x9e3779b9u), key);
+}
+
+fn ptBlendRay(ray: RtRay) -> f32 {
+    let o = bitcast<vec3u>(ray.origin);
+    let d = bitcast<vec3u>(ray.direction);
+    return ptBlendHash(o.x ^ (o.y * 0x9e3779b1u), o.z ^ (d.x * 0x85ebca6bu), d.y ^ (d.z * 0xc2b2ae35u), 0x51ed270bu);
+}`;
 
 export const PT_MIS_WGSL = /* wgsl */ `fn ptMis(pThis: f32, pOther: f32) -> f32 {
     if (!(pThis > 0.0)) {
@@ -499,8 +535,14 @@ export const PT_ESCAPED_WGSL = /* wgsl */ `fn ptEscaped(dir: vec3f, direct: bool
     return le;
 }`;
 
-/** Shadow-ray visibility through cutouts (alpha MASK): closest-hit loop that steps over masked-out texels. Shared by the megakernel and the wavefront shadow kernel. */
-export const PT_VISIBLE_MASKED_WGSL = /* wgsl */ `fn ptMaskedOut(hit: RtHit, ray: RtRay) -> bool {
+/**
+ * Shadow-ray visibility through cutouts (alpha MASK, and BLEND with `alphaBlend`): closest-hit loop that steps over masked-out texels. Shared by the megakernel and the wavefront shadow kernel.
+ * With textures the base colour alpha is read (level 0); without, the material's constant opacity decides. A BLEND hit is passed with probability 1 - opacity (`ptBlendRay`).
+ */
+export function ptVisibleMaskedWgsl(o: { textures: boolean; alphaBlend: boolean }): string {
+  const maskedOut = !o.alphaBlend
+    ? o.textures
+      ? `fn ptMaskedOut(hit: RtHit, ray: RtRay) -> bool {
     let m = rtMaterial(hit.material);
     if (m.alphaMode != RT_ALPHA_MASK) {
         return false;
@@ -510,7 +552,32 @@ export const PT_VISIBLE_MASKED_WGSL = /* wgsl */ `fn ptMaskedOut(hit: RtHit, ray
     return a.opacity < a.alphaCutoff;
 }
 
-fn ptVisibleMasked(ray0: RtRay, mask: u32) -> bool {
+`
+      : `fn ptMaskedOut(hit: RtHit, ray: RtRay) -> bool {
+    let m = rtMaterial(hit.material);
+    return m.alphaMode == RT_ALPHA_MASK && m.opacity < m.alphaCutoff;
+}
+
+`
+    : `fn ptMaskedOut(hit: RtHit, ray: RtRay) -> bool {
+    let m = rtMaterial(hit.material);
+    if (m.alphaMode != RT_ALPHA_MASK && m.alphaMode != RT_ALPHA_BLEND) {
+        return false;
+    }
+${o.textures ? `    let s = rtSurface(hit, ray, RT_SURF_UV);
+    let a = rtApplyMaterialTextures(m, s.uv, 0.0);
+` : `    let a = m;
+`}    if (m.alphaMode == RT_ALPHA_BLEND) {
+        return ptBlendRay(ray) >= a.opacity;
+    }
+    return a.opacity < a.alphaCutoff;
+}
+
+`;
+  return maskedOut + PT_VISIBLE_LOOP_WGSL;
+}
+
+const PT_VISIBLE_LOOP_WGSL = /* wgsl */ `fn ptVisibleMasked(ray0: RtRay, mask: u32) -> bool {
     var ray = ray0;
     for (var i = 0u; i < PT_MASK_SKIPS; i++) {
         let hit = rtClosest(ray, mask);
@@ -665,6 +732,7 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const spec = o.spectral;
   const tex = o.textures;
   const mask = o.alphaMask;
+  const blend = o.alphaBlend;
   const maskShadow = ptMaskShadow(o);
   const maskIndirect = ptMaskIndirect(o);
   const shadowWeighted = ptShadowWeighted(o);
@@ -868,7 +936,7 @@ ${restir ? `@group(2) @binding(${PT_RESTIR_SHADE_BINDING}) var<storage, read> pt
 ` : ''}
 ${spec ? `${ptSpectralWgsl(spec)}\n` : ''}${ptCommonHeadWgsl(o)}
 
-${maskShadow || shadowWeightedScene || (o.restir && mask) ? PT_VISIBLE_MASKED_WGSL : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
+${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
 ${restir ? `
 ${PT_RESTIR_UNPACK_WGSL}
 
@@ -998,6 +1066,8 @@ ${onRadiance ? `    let ptHookFlags = ptHookUpdateFlag(px.x, px.y, sampleIndex);
 ${sd ? `    var mdepth = 0u;
 ` : ''}    var etaScale = 1.0;
 ${mask ? `    var skips = 0u;
+` : ''}${blend ? `    var skipDepth = 0u;
+    var skipRun = 0u;
 ` : ''}    var prevP = origin;
     var prevPdf = 0.0;
 ${medium ? `    var sigma = vec3f(0.0);
@@ -1102,14 +1172,17 @@ ${frame ? `        if (depth == 1u && fBounce == 0.0) {
         }` : ''}` : `        let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL${aniso ? ' | RT_SURF_TANGENT' : ''});
         let mat = ${spec ? 'ptSpecMaterial(rtMaterial(hit.material), hit.material)' : 'rtMaterial(hit.material)'};`}
 ${medium ? `        beta = beta * exp(-sigma * hit.t);
-` : ''}${mask ? `        if (${maskIndirect ? '' : 'depth == 0u && '}mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff) {
+` : ''}${mask ? `${blend ? `        let alphaOrd = select(0u, skipRun, skipDepth == depth);
+` : ''}        if (${maskIndirect ? '' : 'depth == 0u && '}${blend ? `(mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff) || (mat.alphaMode == RT_ALPHA_BLEND && ptBlendRand(px, sampleIndex, dims.w, depth * 65u + alphaOrd) >= mat.opacity)` : 'mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff'}) {
             skips += 1u;
             if (skips > PT_MASK_SKIPS) {
 ${counters ? `                termReason = 6u;
 ` : ''}                break;
             }
-            cone = RtCone(coneW, cone.spread);
-            ray = RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError), 0.0, ray.direction, PT_FAR);
+${blend ? `            skipDepth = depth;
+            skipRun = alphaOrd + 1u;
+` : ''}${tex ? `            cone = RtCone(coneW, cone.spread);
+` : ''}            ray =RtRay(ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError), 0.0, ray.direction, PT_FAR);
             continue;
         }
 ` : ''}
