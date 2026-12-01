@@ -60,6 +60,18 @@ export interface OpenPbrParams {
   metallicRoughnessTexture?: string;
   normalTexture?: string;
   emissiveTexture?: string;
+  /**
+   * Extension maps (P1.4c5), glTF names and channels; each multiplies the factor above it. transmission R, clearcoat R (`coatWeight`), clearcoat roughness G (`coatRoughness`),
+   * specular A (`specularWeight`), specular colour RGB (sRGB), sheen colour RGB (sRGB, `fuzzColor`), sheen roughness A (`fuzzRoughness`). Not mapped (a note says so): the
+   * clearcoat normal map, the volume thickness map, the iridescence maps, anisotropy and diffuse transmission maps, occlusion.
+   */
+  transmissionTexture?: string;
+  clearcoatTexture?: string;
+  clearcoatRoughnessTexture?: string;
+  specularTexture?: string;
+  specularColorTexture?: string;
+  sheenColorTexture?: string;
+  sheenRoughnessTexture?: string;
 }
 
 /** Every parameter with its OpenPBR 1.1.2 default (`coatIor` is OpenPBR's own 1.6; the glTF mapping overrides it with 1.5). */
@@ -102,7 +114,13 @@ export const OPENPBR_DEFAULTS = {
 } as const;
 
 /** The numeric / colour / boolean fields that have defaults (the texture names have none). */
-export type OpenPbrResolved = { [K in keyof typeof OPENPBR_DEFAULTS]: (typeof OPENPBR_DEFAULTS)[K] extends readonly number[] ? Rgb : K extends 'alphaMode' ? 'opaque' | 'mask' | 'blend' : (typeof OPENPBR_DEFAULTS)[K] extends boolean ? boolean : number } & Pick<OpenPbrParams, 'baseColorTexture' | 'metallicRoughnessTexture' | 'normalTexture' | 'emissiveTexture'>;
+export type OpenPbrResolved = { [K in keyof typeof OPENPBR_DEFAULTS]: (typeof OPENPBR_DEFAULTS)[K] extends readonly number[] ? Rgb : K extends 'alphaMode' ? 'opaque' | 'mask' | 'blend' : (typeof OPENPBR_DEFAULTS)[K] extends boolean ? boolean : number } & Pick<OpenPbrParams, 'baseColorTexture' | 'metallicRoughnessTexture' | 'normalTexture' | 'emissiveTexture' | OpenPbrExtTextureKey>;
+
+/** The extension map keys of `OpenPbrParams` (P1.4c5). */
+export const OPENPBR_EXT_TEXTURE_KEYS = ['transmissionTexture', 'clearcoatTexture', 'clearcoatRoughnessTexture', 'specularTexture', 'specularColorTexture', 'sheenColorTexture', 'sheenRoughnessTexture'] as const;
+export type OpenPbrExtTextureKey = (typeof OPENPBR_EXT_TEXTURE_KEYS)[number];
+/** Every texture key of `OpenPbrParams`: the four base maps, then the extension maps. */
+export const OPENPBR_TEXTURE_KEYS = ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture', ...OPENPBR_EXT_TEXTURE_KEYS] as const;
 
 /** Fills every missing field with its OpenPBR default (colours are copied). */
 export function resolveOpenPbr(p: OpenPbrParams): OpenPbrResolved {

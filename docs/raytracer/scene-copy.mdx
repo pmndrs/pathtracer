@@ -46,7 +46,7 @@ Each material is a 128-byte record of OpenPBR parameters. `RtMaterial` decodes i
 | Sheen | `sheenWeight`, `sheenColor`, `sheenRoughness` |
 | Emission | `emissionColor`, `emissionLuminance`, `emissionTwoSided` |
 | Alpha | `opacity`, `alphaCutoff`, `alphaMode` (`RT_ALPHA_OPAQUE`, `RT_ALPHA_MASK`, `RT_ALPHA_BLEND`), `doubleSided` |
-| Textures | `baseColorTexture`, `roughnessMetalTexture`, `normalTexture`, `emissionTexture` (`RT_TEXTURE_NONE` when unused) |
+| Textures | `baseColorTexture`, `roughnessMetalTexture`, `normalTexture`, `emissionTexture` (`RT_TEXTURE_NONE` when unused). Extension maps (glTF `KHR_materials_*`, P1.4c5): `transmissionTexture`, `coatTexture`, `coatRoughnessTexture`, `specularWeightTexture`, `specularColorTexture`, `sheenColorTexture`, `sheenRoughnessTexture`; they sit in a side table (the record is full), read from R / R / G / A / RGB / RGB / A, and multiply the matching factor. Transmission and coat act as masks at 0.5 in the path tracer. Occlusion, the coat normal map and the volume thickness map are not read. |
 
 `baseColor` and `emissionColor` are stored as f32; most other weights and colours are 16-bit unorm. `readMaterial(copy, id)` and `unpackMaterial(words)` are the CPU twins. How the parameters combine into a BSDF is up to you; `rtShade` has a simple one, and `@pmndrs/pathtracer` has the full OpenPBR model.
 

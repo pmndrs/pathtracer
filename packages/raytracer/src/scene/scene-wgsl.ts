@@ -28,7 +28,7 @@
  *       fn rtApplyMaterialTextures(m, uv, uvFootprint) -> RtMaterial   glTF semantics: baseColor * rgb, opacity * a, roughness * g, metalness * b, emission * rgb
  *       fn rtApplyNormalMap(n, tangent, texel) -> vec3f         tangent-space normal map (glTF: +Y up) around the shading normal
  */
-import { INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
+import { EXT_TEXTURE_FIELDS, EXT_TEXTURE_VEC4S, INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
 import { MATERIAL_FLAG, MATERIAL_RECORD_VEC4S } from './material.ts';
 import { rtLightSampleWgsl } from './light-sample.ts';
 import { SURFACE_TABLE } from '../trace/constants.ts';
@@ -132,7 +132,12 @@ fn rtSceneInfo() -> RtSceneInfo {
 `;
 }
 
-export function rtMaterialWgsl(): string {
+/**
+ * `ext` (P1.4c5, `TextureLayout.ext`): the struct also carries the extension texture slots (`EXT_TEXTURE_FIELDS`) and `rtMaterial` reads them from the
+ * extension table behind the texture records. Off, the text is byte-identical to before.
+ */
+export function rtMaterialWgsl(o: { ext?: boolean } = {}): string {
+  const ext = o.ext === true;
   const f = (v: string) => `bitcast<f32>(${v})`;
   return /* wgsl */ `
 const RT_UNORM16_SCALE: f32 = ${Math.fround(1 / 65535)};
@@ -179,7 +184,7 @@ struct RtMaterial {
     baseColorTexture: u32,
     roughnessMetalTexture: u32,
     normalTexture: u32,
-    emissionTexture: u32,
+    emissionTexture: u32,${ext ? '\n' + EXT_TEXTURE_FIELDS.map((n) => `    ${n}: u32,`).join('\n') : ''}
 }
 
 fn rtLo(w: u32) -> f32 {
@@ -243,7 +248,10 @@ fn rtMaterialAt(base: u32) -> RtMaterial {
 fn rtMaterial(id: u32) -> RtMaterial {
     let h1 = rtSceneTable[1];
     let slot = select(h1.x, id, id < h1.x);
-    return rtMaterialAt(h1.y + slot * ${MATERIAL_RECORD_VEC4S}u);
+${ext ? `    var m = rtMaterialAt(h1.y + slot * ${MATERIAL_RECORD_VEC4S}u);
+    let e = rtSceneTable[rtSceneTable[3].z + rtSceneTable[3].w + slot * ${EXT_TEXTURE_VEC4S}u];
+${EXT_TEXTURE_FIELDS.map((n, i) => `    m.${n} = ${i & 1 ? `e.${'xyzw'[i >> 1]} >> 16u` : `e.${'xyzw'[i >> 1]} & 0xffffu`};`).join('\n')}
+    return m;` : `    return rtMaterialAt(h1.y + slot * ${MATERIAL_RECORD_VEC4S}u);`}
 }
 
 fn rtMaterialAlpha(m: RtMaterial) -> f32 {
@@ -440,6 +448,26 @@ export function rtTextureTableEnable(featureName: string | undefined): string {
   return featureName?.startsWith('chromium-experimental') ? 'enable chromium_experimental_resource_table;' : 'enable resource_table;';
 }
 
+/** P1.4c5: the extension maps, glTF channels (see `EXT_TEXTURE_FIELDS`). */
+const EXT_APPLY = [
+  ['transmissionTexture', 'transmissionWeight', 'm.transmissionWeight * t.r'],
+  ['coatTexture', 'coatWeight', 'm.coatWeight * t.r'],
+  ['coatRoughnessTexture', 'coatRoughness', 'm.coatRoughness * t.g'],
+  ['specularWeightTexture', 'specularWeight', 'm.specularWeight * t.a'],
+  ['specularColorTexture', 'specularColor', 'm.specularColor * t.rgb'],
+  ['sheenColorTexture', 'sheenColor', 'm.sheenColor * t.rgb'],
+  ['sheenRoughnessTexture', 'sheenRoughness', 'm.sheenRoughness * t.a'],
+]
+  .map(
+    ([slot, field, value]) => `
+    if (m.${slot} != RT_TEXTURE_NONE) {
+        let r = rtTexRecord(m.${slot});
+        let t = rtTexSampleRecord(r, uv, rtTexLodOf(r, footprint));
+        o.${field} = ${value};
+    }`,
+  )
+  .join('');
+
 /**
  * The texture arrays, their samplers and the lookups. `arrays`: one `texture_2d_array` + sampler pair per bucket; `rtTexSample` switches on
  * the slot's bucket. `table` (P1.4c2): no bindings; the bucket indexes a resource table (`getResource`), its sampler sits `buckets` entries later.
@@ -503,7 +531,7 @@ fn rtApplyMaterialTextures(m: RtMaterial, uv: vec2f, footprint: f32) -> RtMateri
         let r = rtTexRecord(m.emissionTexture);
         let t = rtTexSampleRecord(r, uv, rtTexLodOf(r, footprint));
         o.emissionColor = m.emissionColor * t.rgb;
-    }
+    }${o.layout.ext ? EXT_APPLY : ''}
     return o;
 }
 
@@ -525,7 +553,7 @@ fn rtApplyNormalMap(n: vec3f, tangent: vec4f, texel: vec3f) -> vec3f {
 /** The scene module's WGSL, without `rtSurface` (modules.ts adds it with `rtSurfaceWgsl`). */
 export function rtSceneWgsl(o: SceneWgslOptions): string {
   let source = rtSceneBindingsWgsl(o);
-  if (o.materials ?? true) source += rtMaterialWgsl();
+  if (o.materials ?? true) source += rtMaterialWgsl({ ext: o.textures?.ext === true });
   if (o.lights ?? true) source += rtLightsWgsl();
   if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl();
   if (o.textures) {

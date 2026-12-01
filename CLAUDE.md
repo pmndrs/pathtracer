@@ -282,6 +282,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   `--page texture-check` (closed-form normal-map planes to 1e-7), not by eye.
 - A texture bucket is one binding + one sampler (wrap mode is part of the bucket); 8 buckets by default, merged when more. WGSL has no
   sampler arrays. `rtSceneCopyLayoutEntries(0, copy.textureLayout)` must be used for the layout, or the bind group will not match the kernel.
+- Extension maps (P1.4c5, V575-V579): the material record is full, so transmission / clearcoat / clearcoat roughness / specular / specular colour / sheen colour / sheen roughness slots live in a per-material side table behind the texture records
+  (`EXT_TEXTURE_FIELDS`; `TextureLayout.ext` turns on the struct fields, the `rtMaterial` fetch and the `rtApplyMaterialTextures` lines, all JS-gated, so other kernels keep their bytes). A new map is one more entry in `EXT_TEXTURE_FIELDS` / `EXT_TEXTURE_SPACE`
+  (lane 7 is spare), `GLTF_EXT_TEXTURE_SLOTS`, `OPENPBR_EXT_TEXTURE_KEYS`, `openPbrToRtMaterial` and the `EXT_APPLY` table in scene-wgsl.ts. Check one with `--page ext-map-check`: a SOLID texel map must equal the factor-only render per pixel (same seed), a checker must not.
+  The pathtracer thresholds `coatWeight` and `transmissionWeight` at 0.5 (bsdf/adapter.ts), so a texel of 96 in a coat map renders no coat at all; use 200 (on) / 50 (off) in tests. `bench/pages/scene-copy.ts` lists RtMaterial fields from `defaultMaterial()`: it filters the ext slots.
 - `rtTexSample` hardware filtering has 8-bit weights: compare against the f32 twin with 1e-2 absolute, never exact.
 - A textured emitter (`emissionTexture`) is left out of the light table on purpose (V52); a kernel built with `textures` and a scene copy
   without (or the reverse) throws in `PtMegakernel.setScene`.

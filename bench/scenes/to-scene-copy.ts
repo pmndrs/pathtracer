@@ -19,7 +19,7 @@
  * resolved by the caller (`resolveFile`); the bench's async glb loaders live elsewhere.
  */
 import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh, RtMaterialInput, SceneCopyOptions } from '@pmndrs/raytracer';
-import { buildSceneCopy, envMapMean, openPbrToRtMaterial, rotationTurns, type SceneCopy } from '@pmndrs/raytracer';
+import { buildSceneCopy, envMapMean, openPbrToRtMaterial, OPENPBR_EXT_TEXTURE_KEYS, rotationTurns, type SceneCopy } from '@pmndrs/raytracer';
 import { compose, tessellate, type TriangleMesh } from './geometry.ts';
 import type { EnvironmentDesc, GeometryDesc, MaterialDesc, MeshDesc, Rgb, SceneDesc } from './schema.ts';
 import { generateTexture } from './textures.ts';
@@ -93,7 +93,7 @@ export function materialFromDesc(desc: MaterialDesc, texture: (name: string) => 
 /** Does the material read any texture (so its meshes need uvs)? */
 export function materialUsesTexture(desc: MaterialDesc): boolean {
   if (desc.type === 'diffuse') return !!desc.reflectanceTexture;
-  if (desc.type === 'pbr' || desc.type === 'openpbr') return !!((desc.type === 'openpbr' && desc.materialx) || desc.baseColorTexture || desc.metallicRoughnessTexture || desc.normalTexture || desc.emissiveTexture);
+  if (desc.type === 'pbr' || desc.type === 'openpbr') return !!((desc.type === 'openpbr' && desc.materialx) || desc.baseColorTexture || desc.metallicRoughnessTexture || desc.normalTexture || desc.emissiveTexture || (desc.type === 'openpbr' && OPENPBR_EXT_TEXTURE_KEYS.some((k) => desc[k])));
   return false;
 }
 

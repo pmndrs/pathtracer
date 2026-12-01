@@ -22,6 +22,9 @@ import { buildSurfaceTable, type SurfaceHitInput, type SurfaceInstanceInput, typ
 import { SURFACE_TABLE } from '../trace/constants.ts';
 import { BVH_MAX_MATERIAL } from '../contract/ray.ts';
 import {
+  EXT_TEXTURE_FIELDS,
+  EXT_TEXTURE_SPACE,
+  EXT_TEXTURE_VEC4S,
   INSTANCE_LIGHT,
   LIGHT_MAP_MODE,
   LIGHT_RECORD_VEC4S,
@@ -55,7 +58,7 @@ import {
   type UnpackedLight,
 } from './lights.ts';
 import { buildEnvMapTable, envMapMean } from './env-map.ts';
-import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialTable, unpackMaterial, type RtMaterial, type RtMaterialInput } from './material.ts';
+import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialExt, packMaterialTable, unpackMaterial, unpackMaterialExt, usesExtTextures, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { TEXTURE_RECORD_VEC4S, buildSceneTextures, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 
 export interface SceneCopyMesh extends SurfaceMeshInput {
@@ -232,6 +235,13 @@ function checkMaterialTextures(materials: readonly RtMaterial[], textures: reado
       if (!texture) throw new RangeError(`scene copy: material ${index} ${field} = ${slot}, but there are ${textures.length} textures`);
       if (texture.colorSpace !== space) throw new RangeError(`scene copy: material ${index} ${field} uses texture ${slot}${texture.label ? ` (${texture.label})` : ''}, which is ${texture.colorSpace}; this field needs ${space}`);
     }
+    for (const field of EXT_TEXTURE_FIELDS) {
+      const slot = material[field];
+      if (slot === TEXTURE_SLOT_NONE) continue;
+      const texture = textures[slot];
+      if (!texture) throw new RangeError(`scene copy: material ${index} ${field} = ${slot}, but there are ${textures.length} textures`);
+      if (texture.colorSpace !== EXT_TEXTURE_SPACE[field]) throw new RangeError(`scene copy: material ${index} ${field} uses texture ${slot}${texture.label ? ` (${texture.label})` : ''}, which is ${texture.colorSpace}; this field needs ${EXT_TEXTURE_SPACE[field]}`);
+    }
   });
 }
 
@@ -250,7 +260,9 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const requested = input.materials.map((m) => createMaterial(m));
   const fallback = defaultMaterial();
   const materialWords = packMaterialTable(requested, fallback);
-  const materials = requested.map((_, i) => unpackMaterial(materialWords, i * MATERIAL_RECORD_WORDS));
+  // P1.4c5: the extension texture slots are not in the record; they are carried over from the request and written to the extension table below.
+  const materials = requested.map((r, i) => ({ ...unpackMaterial(materialWords, i * MATERIAL_RECORD_WORDS), ...Object.fromEntries(EXT_TEXTURE_FIELDS.map((f) => [f, r[f]])) }) as RtMaterial);
+  const extUsed = requested.some((m) => usesExtTextures(m));
   const decodedDefault = unpackMaterial(materialWords, requested.length * MATERIAL_RECORD_WORDS);
 
   // Textures: built first because they change the surface layout (positions) and are checked against the materials.
@@ -290,7 +302,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const materialBase = SCENE_HEADER_VEC4S + surfaceBodyVec4s;
   const lightBase = materialBase + (materials.length + 1) * MATERIAL_RECORD_VEC4S;
   const textureBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
-  const totalVec4s = textureBase + (textures ? textures.slots.length * TEXTURE_RECORD_VEC4S : 0);
+  const extBase = textureBase + (textures ? textures.slots.length * TEXTURE_RECORD_VEC4S : 0);
+  const totalVec4s = extBase + (extUsed ? (materials.length + 1) * EXT_TEXTURE_VEC4S : 0);
   const table = new Uint32Array(Math.max(totalVec4s, 1) * 4);
   table.set(surface.table.subarray(SURFACE_TABLE.HEADER_VEC4S * 4), SCENE_HEADER_VEC4S * 4);
 
@@ -333,6 +346,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
 
   textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * TEXTURE_RECORD_VEC4S) * 4));
+  if (extUsed) for (let i = 0; i <= materials.length; i++) packMaterialExt(i < materials.length ? (materials[i] as RtMaterial) : fallback, table, (extBase + i * EXT_TEXTURE_VEC4S) * 4);
 
   // Header.
   const h = (word: number, value: number) => {
@@ -349,7 +363,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   h(SCENE_HEADER.triangleLightCount, triangleLightCount);
   h(SCENE_HEADER.sunLight, sunLight);
   h(SCENE_HEADER.envLight, environmentLight);
-  h(SCENE_HEADER.flags, surface.layout.positions ? SCENE_FLAG.positions : 0);
+  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (extUsed ? SCENE_FLAG.extTextures : 0));
   h(SCENE_HEADER.totalPower, f32Bits(totalPower));
   h(SCENE_HEADER.sceneRadius, f32Bits(bounds.radius));
   if (textures) {
@@ -389,7 +403,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     storageBuffers: SCENE_COPY_STORAGE_BUFFERS,
     fingerprint,
     textures,
-    textureLayout: textures ? textureLayoutOf(textures) : null,
+    textureLayout: textures ? { ...textureLayoutOf(textures), ...(extUsed ? { ext: true as const } : {}) } : null,
   };
 }
 
@@ -450,7 +464,10 @@ export function readPackedTableVec4(words: Uint32Array, i: number): Uint32Array 
 export function readMaterial(copy: SceneCopy, id: number): RtMaterial {
   const count = copy.table[SCENE_HEADER.materialCount] as number;
   const slot = id >>> 0 < count ? id : count;
-  return unpackMaterial(copy.table, ((copy.table[SCENE_HEADER.materialBase] as number) + slot * MATERIAL_RECORD_VEC4S) * 4);
+  const record = unpackMaterial(copy.table, ((copy.table[SCENE_HEADER.materialBase] as number) + slot * MATERIAL_RECORD_VEC4S) * 4);
+  if (((copy.table[SCENE_HEADER.flags] as number) & SCENE_FLAG.extTextures) === 0) return record;
+  const extBase = (copy.table[SCENE_HEADER.textureBase] as number) + (copy.table[SCENE_HEADER.textureCount] as number);
+  return { ...record, ...unpackMaterialExt(copy.table, (extBase + slot * EXT_TEXTURE_VEC4S) * 4) };
 }
 
 /** Twin of WGSL `rtLight(index)`; throws for an index past the table. */

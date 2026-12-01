@@ -462,6 +462,7 @@ export class PtMegakernel {
     if (rtUsesResourceTable(this.options.textures) !== rtUsesResourceTable(scene.textures?.layout)) throw new Error(`PtMegakernel.setScene: the kernel reads textures through ${rtUsesResourceTable(this.options.textures) ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${scene.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
     this.walkGroup = this.device.createBindGroup({ label: 'pt walk', layout: this.walkLayout, entries: rtSceneBindGroupEntries(trace) });
     this.sceneGroup = this.device.createBindGroup({ label: 'pt scene', layout: this.sceneLayout, entries: rtSceneCopyBindGroupEntries(scene) });
+    if (!!this.options.textures?.ext !== !!scene.textures?.layout.ext) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.textures?.ext ? 'with' : 'without'} the extension texture maps (TextureLayout.ext) but the scene copy has ${scene.textures?.layout.ext ? 'some' : 'none'}`);
     this.textureTable = scene.textures?.table ?? null;
   }
 

@@ -33,11 +33,11 @@ const EXPECTED: Record<string, { fileTriangles: number; degenerate: number; text
   MetalRoughSpheres: { fileTriangles: 501_776, degenerate: 0, textures: 2, materials: 1 },
   TransmissionThinwallTestGrid: { fileTriangles: 13_982, degenerate: 0, textures: 1, materials: 13 },
   TransmissionRoughnessTest: { fileTriangles: 77_792, degenerate: 0, textures: 9, materials: 9 },
-  TransmissionTest: { fileTriangles: 128_775, degenerate: 0, textures: 8, materials: 14 },
+  TransmissionTest: { fileTriangles: 128_775, degenerate: 0, textures: 9, materials: 14 }, // P1.4c5: + the transmission map
   AttenuationTest: { fileTriangles: 292, degenerate: 0, textures: 2, materials: 18 },
   IORTestGrid: { fileTriangles: 30_945, degenerate: 0, textures: 1, materials: 23 },
-  SpecularTest: { fileTriangles: 44_828, degenerate: 0, textures: 1, materials: 24 },
-  ClearCoatTest: { fileTriangles: 37_116, degenerate: 0, textures: 5, materials: 19 },
+  SpecularTest: { fileTriangles: 44_828, degenerate: 0, textures: 4, materials: 24 }, // P1.4c5: + specular map, two specular colour maps
+  ClearCoatTest: { fileTriangles: 37_116, degenerate: 0, textures: 6, materials: 19 }, // P1.4c5: + clearcoat (R) and clearcoat roughness (G) maps as linear entries
   SheenTestGrid: { fileTriangles: 21_646, degenerate: 0, textures: 1, materials: 19 },
   IridescenceDielectricSpheres: { fileTriangles: 617_406, degenerate: 16_212, textures: 1, materials: 344 },
   IridescenceMetallicSpheres: { fileTriangles: 617_406, degenerate: 16_212, textures: 1, materials: 344 },

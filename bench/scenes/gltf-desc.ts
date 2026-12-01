@@ -6,6 +6,7 @@
  * either from the committed golden tables (`tier1/golden/*.json`, static scenes) or from `loadGltfScene` (`gltfSceneDescFromFile` in
  * `gltf-scene-desc.ts`, reads the downloaded model); a test asserts the two agree.
  */
+import { OPENPBR_EXT_TEXTURE_KEYS } from '@pmndrs/raytracer';
 import { scaling } from './geometry.ts';
 import type { CameraDesc, EnvironmentDesc, FilmDesc, IntegratorDesc, LightDesc, MaterialDesc, MeshDesc, SceneDesc, TextureDesc } from './schema.ts';
 
@@ -44,7 +45,7 @@ const slug = (s: string): string => s.replace(/[^A-Za-z0-9._-]+/g, '_').replace(
 export const gltfMaterialKey = (index: number, name?: string): string => (index < 0 ? 'default' : `m${index}${name ? `_${slug(name)}` : ''}`);
 
 export function materialUsesTexture(m: MaterialDesc): boolean {
-  return (m.type === 'openpbr' || m.type === 'pbr') && !!(m.baseColorTexture || m.metallicRoughnessTexture || m.normalTexture || m.emissiveTexture);
+  return (m.type === 'openpbr' || m.type === 'pbr') && !!(m.baseColorTexture || m.metallicRoughnessTexture || m.normalTexture || m.emissiveTexture || (m.type === 'openpbr' && OPENPBR_EXT_TEXTURE_KEYS.some((k) => m[k])));
 }
 
 /** An `openpbr` material with `specularRoughnessAnisotropy > 0` (needs the mesh tangent frame, P2.26). */
@@ -86,7 +87,7 @@ export function buildGltfSceneDesc(b: GltfSceneBuild): SceneDesc {
   if (b.defaultMaterial) mesh(-1, undefined, b.defaultMaterial);
 
   const used = new Set<string>();
-  for (const m of Object.values(materials)) if (m.type === 'openpbr' || m.type === 'pbr') for (const k of [m.baseColorTexture, m.metallicRoughnessTexture, m.normalTexture, m.emissiveTexture]) if (k) used.add(k);
+  for (const m of Object.values(materials)) if (m.type === 'openpbr' || m.type === 'pbr') for (const k of [m.baseColorTexture, m.metallicRoughnessTexture, m.normalTexture, m.emissiveTexture, ...(m.type === 'openpbr' ? OPENPBR_EXT_TEXTURE_KEYS.map((f) => m[f]) : [])]) if (k) used.add(k);
   const textures: Record<string, TextureDesc> = {};
   for (const k of [...used].sort()) {
     const t = b.textures?.[k];
