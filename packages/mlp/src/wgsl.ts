@@ -38,18 +38,38 @@ export function rowStride(shape: MlpShape): number {
   return Math.max(shape.inputs, shape.width);
 }
 
+/**
+ * `count` work items over the workgroup's lanes with a CONSTANT trip count (`name` = item, default `i`): a
+ * `for (var i = lid; i < N; i += wg)` loop has a runtime START, so Tint gives it a 64-bit loop counter, which cost the
+ * blocked sgm kernel's ReLU passes ~4x at 64 records on NVIDIA (N2r-c, as P-W1). A tail guard is emitted when `count`
+ * is not a multiple of `wg`. The body must not `continue` or `break`.
+ */
+export function laneLoop(count: number, wg: number, body: string, name = 'i'): string {
+  const trips = Math.ceil(count / wg);
+  const guarded = count % wg ? `if (${name} < ${count}u) {
+    ${body}
+    }` : body;
+  return `  for (var j = 0u; j < ${trips}u; j++) {
+    let ${name} = lid + j * ${wg}u;
+    ${guarded}
+  }`;
+}
+
+/**
+ * Stages `n4` vec4s of weights from vec4 `off4` into `nnLayer` (workgroup memory), with the barriers around the copy. Inline
+ * text (not a function) so the loop bound is a literal; uniform control flow only. N2r-e.
+ */
+export function stageWgsl(off4: number, n4: number, wg: number): string {
+  return `  workgroupBarrier();
+${laneLoop(n4, wg, `nnLayer[i] = nnWeights[${off4}u + i];`)}
+  workgroupBarrier();`;
+}
+
 function layerHelpers(o: MlpWgslOptions): string {
   const { shape } = o;
   const maxLayer = Math.max(...Array.from({ length: layerCount(shape) }, (_, l) => layerIn(shape, l) * layerOut(shape, l)));
   return /* wgsl */ `
 var<workgroup> nnLayer: array<T4, ${maxLayer / 4}>;
-
-// Copies \`n4\` vec4s of weights starting at vec4 \`off4\` into workgroup memory. Uniform control flow only.
-fn nnStage(off4: u32, n4: u32, lid: u32) {
-  workgroupBarrier();
-  for (var k = lid; k < n4; k += NN_WG) { nnLayer[k] = nnWeights[off4 + k]; }
-  workgroupBarrier();
-}
 
 // Row \`o\` of the staged layer (nIn4 vec4s per row) times \`a\`.
 fn nnDotRow(o: u32, nIn4: u32, a: ptr<function, array<T4, NN_S4>>) -> f32 {
@@ -112,7 +132,7 @@ function forwardBody(shape: MlpShape, store: boolean): string {
     const nOut = layerOut(shape, l);
     const off4 = layerOffset(shape, l) / 4;
     if (store) lines.push(`  if (valid) { for (var k = 0u; k < ${nIn4}u; k++) { nnActs[(${l}u * params.capacity + r) * NN_S4 + k] = a[k]; } }`);
-    lines.push(`  nnStage(${off4}u, ${(layerIn(shape, l) * nOut) / 4}u, lid);`);
+    lines.push(stageWgsl(off4, (layerIn(shape, l) * nOut) / 4, NN_WORKGROUP));
     if (l < shape.hidden) {
       lines.push(`  {
     var b: array<T4, NN_S4>;
@@ -165,7 +185,7 @@ export function trainWgsl(o: MlpWgslOptions, hooks: string): string {
     const nOut = layerOut(shape, l);
     back.push(`  if (valid) { for (var k = 0u; k < ${Math.ceil(nOut / 4)}u; k++) { nnDeltas[(${l}u * params.capacity + r) * NN_S4 + k] = T4(d[k]); } }`);
     if (l === 0) break;
-    back.push(`  nnStage(${layerOffset(shape, l) / 4}u, ${(nIn * nOut) / 4}u, lid);
+    back.push(`${stageWgsl(layerOffset(shape, l) / 4, (nIn * nOut) / 4, NN_WORKGROUP)}
   {
     var nd: array<vec4f, NN_S4>;
     for (var i = 0u; i < ${nIn}u; i++) {
