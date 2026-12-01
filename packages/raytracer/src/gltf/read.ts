@@ -9,12 +9,15 @@
 /** Column-major 4x4. */
 type Mat4 = readonly number[];
 
+/** An `extensions` object: extension name -> its (extension-specific) properties. */
+export type GltfExtensionMap = Record<string, Record<string, unknown> | undefined>;
+
 export interface GltfAccessor {
   bufferView?: number; byteOffset?: number; componentType: number; count: number; type: string; normalized?: boolean;
   sparse?: { count: number; indices: { bufferView: number; byteOffset?: number; componentType: number }; values: { bufferView: number; byteOffset?: number } };
 }
-export interface GltfBufferView { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number }
-export interface GltfPrimitive { attributes: Record<string, number>; indices?: number; mode?: number; material?: number }
+export interface GltfBufferView { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number; extensions?: GltfExtensionMap }
+export interface GltfPrimitive { attributes: Record<string, number>; indices?: number; mode?: number; material?: number; extensions?: GltfExtensionMap }
 export interface GltfNode {
   mesh?: number; children?: number[]; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; name?: string; camera?: number;
   extensions?: { KHR_lights_punctual?: { light: number }; [k: string]: unknown };
@@ -25,7 +28,7 @@ export interface GltfTexture { source?: number; sampler?: number; name?: string;
 export interface GltfCameraJson { type: 'perspective' | 'orthographic'; name?: string; perspective?: { yfov: number; aspectRatio?: number; znear: number; zfar?: number }; orthographic?: unknown }
 export interface GltfLightJson { type: 'directional' | 'point' | 'spot'; name?: string; color?: number[]; intensity?: number; range?: number; spot?: unknown }
 export interface GltfJson {
-  accessors?: GltfAccessor[]; bufferViews?: GltfBufferView[]; buffers?: { uri?: string; byteLength: number }[];
+  accessors?: GltfAccessor[]; bufferViews?: GltfBufferView[]; buffers?: { uri?: string; byteLength: number; extensions?: GltfExtensionMap }[];
   meshes?: { primitives: GltfPrimitive[]; name?: string }[]; nodes?: GltfNode[]; scenes?: { nodes?: number[] }[]; scene?: number;
   materials?: import('./material.ts').GltfMaterialJson[]; textures?: GltfTexture[]; images?: GltfImage[]; samplers?: GltfSampler[];
   cameras?: GltfCameraJson[]; extensionsUsed?: string[]; extensionsRequired?: string[];

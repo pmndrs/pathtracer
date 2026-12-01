@@ -14,6 +14,8 @@ import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { compose, cross3, determinant3, multiply, transformPoint } from './geometry.ts';
 import type { TriangleMesh } from './geometry.ts';
+import { gltfDecompress, gltfNeedsDecompress } from '@pmndrs/raytracer';
+import { benchGltfDecoders } from './gltf-decoders.ts';
 import { localMatrix, readAccessor, rootNodes } from './gltf-read.ts';
 import type { GltfJson } from './gltf-read.ts';
 import type { Mat4, Vec3 } from './schema.ts';
@@ -107,7 +109,7 @@ export function triangulateGltf(json: GltfJson, buffers: readonly Uint8Array[]):
 }
 
 /** Read a .glb or .gltf (with external .bin or data: URIs): its JSON and buffers. `sha256` (hex of the main file) is verified when given. */
-export function readGltfFile(path: string, opts: { sha256?: string } = {}): { json: GltfJson; buffers: Buffer[]; glbBin?: Buffer } {
+export function readGltfFile(path: string, opts: { sha256?: string } = {}): { json: GltfJson; buffers: Uint8Array[]; glbBin?: Buffer } {
   const file = readFileSync(path);
   if (opts.sha256) {
     const got = createHash('sha256').update(file).digest('hex');
@@ -119,12 +121,19 @@ export function readGltfFile(path: string, opts: { sha256?: string } = {}): { js
   else json = JSON.parse(file.toString('utf8')) as GltfJson;
   const buffers = (json.buffers ?? []).map((b, i) => {
     if (b.uri === undefined) {
+      // A meshopt fallback buffer carries no data (its views are all compressed ones, decoded below).
+      if (b.extensions?.EXT_meshopt_compression?.fallback || b.extensions?.KHR_meshopt_compression?.fallback) return Buffer.alloc(0);
       if (i !== 0 || !glbBin) throw new Error(`buffer ${i} has no uri and no GLB BIN chunk`);
       return glbBin;
     }
     if (b.uri.startsWith('data:')) return Buffer.from(b.uri.slice(b.uri.indexOf(',') + 1), 'base64');
     return readFileSync(resolve(dirname(path), decodeURIComponent(b.uri)));
   });
+  // Draco / meshopt geometry and KTX2 / WebP image sources are rewritten to plain glTF (`gltfDecompress`: the same objects back when the file uses none).
+  if (gltfNeedsDecompress(json)) {
+    const decompressed = gltfDecompress(json, buffers, benchGltfDecoders);
+    return { json: decompressed.json, buffers: [...decompressed.buffers], ...(glbBin ? { glbBin } : {}) };
+  }
   return { json, buffers, ...(glbBin ? { glbBin } : {}) };
 }
 

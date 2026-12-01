@@ -25,7 +25,29 @@ pt.setCamera(input.cameras[0]?.camera ?? { position: [0, 0, 3], target: [0, 0, 0
 - a URL (string or `URL`): external buffers and images resolve next to it.
 - bytes (`ArrayBuffer` or `Uint8Array`): a dropped file or an upload. Pass `baseUrl` if a `.gltf` names external files.
 
-GLB, `.gltf` with external files and `data:` URIs are all read. Files that require `KHR_draco_mesh_compression`, `EXT_meshopt_compression` or `KHR_mesh_quantization` are refused with an error. Decompress them first, for example with `gltf-transform`.
+GLB, `.gltf` with external files and `data:` URIs are all read. `KHR_mesh_quantization` needs nothing: integer and normalized accessors are read as they are.
+
+## Compressed files
+
+`KHR_draco_mesh_compression`, `EXT_meshopt_compression` / `KHR_meshopt_compression`, `KHR_texture_basisu` (KTX2) and `EXT_texture_webp` are read when you pass the decoders. None is a dependency of `@pmndrs/raytracer`: you hand in initialised modules, as with three's `GLTFLoader`.
+
+```ts
+import draco3d from 'draco3d'; // Apache-2.0
+import { MeshoptDecoder } from 'meshoptimizer'; // MIT
+import { createBasisKtx2Decoder, loadGltf } from '@pmndrs/raytracer';
+
+await MeshoptDecoder.ready;
+const input = await loadGltf(url, {
+  decoders: {
+    draco: await draco3d.createDecoderModule(),
+    meshopt: MeshoptDecoder,
+    ktx2: createBasisKtx2Decoder(await BASIS({ wasmBinary })), // Basis Universal transcoder (Apache-2.0), e.g. three/examples/jsm/libs/basis
+    webp: (bytes) => decodeWebpToRgba8(bytes), // any (bytes) => { width, height, data } RGBA8 decoder
+  },
+});
+```
+
+Pass only what the files you load need. A file that **requires** an extension without its decoder is refused with an error that names the option; a file that merely lists it (`extensionsUsed`) is read from its uncompressed fallback data, and `notes` says so. Decoded geometry is rewritten to plain glTF before the loader reads it, so everything below applies unchanged. KTX2 images are transcoded to RGBA8 (level 0): Basis is lossy, so the texels differ from the PNG a model also ships by 33-52 dB PSNR on the Khronos CarConcept.
 
 ## What it returns
 

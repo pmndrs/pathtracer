@@ -15,6 +15,8 @@ import type { SunInput } from '../scene/lights.ts';
 import type { RtMaterialInput } from '../scene/material.ts';
 import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh } from '../scene/scene-copy.ts';
 import type { TextureInput } from '../scene/texture.ts';
+import { gltfDecodersReady, gltfDecompress, gltfImageDecoder } from './decompress.ts';
+import type { GltfDecoders } from './decompress.ts';
 import { isGlb, parseGlb } from './glb.ts';
 import { openPbrToRtMaterial } from './material.ts';
 import type { GltfJson } from './read.ts';
@@ -36,6 +38,13 @@ export interface LoadGltfOptions {
   tangents?: boolean;
   /** Image decoder. Default: `createImageBitmap` + `OffscreenCanvas` (see the module comment); required where those do not exist (Node). */
   decodeImage?: GltfImageDecoder;
+  /**
+   * Opt-in decoders for compressed files (none is a dependency of this package): `draco` (draco3d's decoder module, `KHR_draco_mesh_compression`),
+   * `meshopt` (meshoptimizer's `MeshoptDecoder`, `EXT_meshopt_compression` / `KHR_meshopt_compression`), `ktx2` (`createBasisKtx2Decoder(basis)`,
+   * `KHR_texture_basisu`) and `webp` (`EXT_texture_webp`). A file that REQUIRES an extension without its decoder throws and names the option;
+   * one that merely lists it falls back to its uncompressed data when it has any.
+   */
+  decoders?: GltfDecoders;
   /** Base URL of relative `uri`s when `source` is bytes. Default: the source URL, else the page location. */
   baseUrl?: string | URL;
   /** `fetch` to use (default the global one): add credentials, caching or progress reporting. */
@@ -132,21 +141,24 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
   let bin: Uint8Array | undefined;
   if (isGlb(bytes)) ({ json, bin } = parseGlb(bytes));
   else json = JSON.parse(new TextDecoder().decode(bytes)) as GltfJson;
-  for (const ext of json.extensionsRequired ?? []) {
-    if (ext === 'KHR_draco_mesh_compression' || ext === 'EXT_meshopt_compression' || ext === 'KHR_mesh_quantization') throw new Error(`loadGltf: the file requires ${ext}, which this loader does not decode`);
-  }
-  const buffers = await Promise.all((json.buffers ?? []).map(async (b, i) => {
+  const rawBuffers = await Promise.all((json.buffers ?? []).map(async (b, i) => {
     if (b.uri === undefined) {
+      // A meshopt fallback buffer is declared without data: its views are all compressed ones (decoded below), or the file is broken.
+      if (b.extensions?.EXT_meshopt_compression?.fallback || b.extensions?.KHR_meshopt_compression?.fallback) return new Uint8Array(0);
       if (i !== 0 || !bin) throw new Error(`loadGltf: buffer ${i} has no uri and no GLB BIN chunk`);
       return bin;
     }
     return resolve(b.uri);
   }));
+  await gltfDecodersReady(options.decoders);
+  const decompressed = gltfDecompress(json, rawBuffers, options.decoders);
+  json = decompressed.json;
+  const buffers = decompressed.buffers;
 
-  const notes: string[] = [];
+  const notes: string[] = [...decompressed.notes];
   const images = new Map<number, GltfDecodedImage>();
   if (options.textures ?? true) {
-    const decode = options.decodeImage ?? decodeImageWithCanvas;
+    const decode = gltfImageDecoder(options.decoders, options.decodeImage ?? decodeImageWithCanvas);
     await Promise.all(usedImages(json).map(async (i) => {
       try {
         const { bytes: data, mimeType } = await imageBytes(json, buffers, i, resolve);
