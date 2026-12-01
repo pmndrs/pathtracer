@@ -154,7 +154,7 @@ export function ptShadingModulesWgsl(options: Pick<PtMegakernelOptions, 'layout'
   const layered = mats?.features.layered ? [stripWgslComments(ptLayeredWgsl({ ...mats.layered, vndf: bsdfOptions.vndf, transport: bsdfOptions.transport, ...(mats.features.coatedMetal ? { conductorBase: true } : {}), ...(mats.features.thinFilm ? { thinFilm: true } : {}) })), ptLayeredDispatchWgsl(!!mats.features.coatedMetal)] : [];
   const film = mats?.features.thinFilm ? [stripWgslComments(ptThinFilmWgsl())] : [];
   const fuzz = mats?.features.fuzz ? [stripWgslComments(ptFuzzWgsl({ layered: !!mats.features.layered }))] : [];
-  const parts = [rtLightSampleWgsl({ envMap: integrator.envMap, envImportance: integrator.envSampling !== 'uniform' }), rtOwenSobolWgsl(), stripWgslComments(ptBsdfWgsl(bsdfOptions)), ...layered, ptBsdfAdapterWgsl(mats ?? undefined), ...(integrator.lod !== 'off' && mats ? [ptBsdfReducedWgsl(mats)] : []), ...film, ...fuzz, ...(integrator.mtlx && options.integrator?.materialx ? [options.integrator.materialx.wgsl] : []), ptSamplerWgsl(integrator.sampler, integrator.blueNoise)];
+  const parts = [rtLightSampleWgsl({ envMap: integrator.envMap, envImportance: integrator.envSampling !== 'uniform', envSampler: integrator.envSampler }), rtOwenSobolWgsl(), stripWgslComments(ptBsdfWgsl(bsdfOptions)), ...layered, ptBsdfAdapterWgsl(mats ?? undefined), ...(integrator.lod !== 'off' && mats ? [ptBsdfReducedWgsl(mats)] : []), ...film, ...fuzz, ...(integrator.mtlx && options.integrator?.materialx ? [options.integrator.materialx.wgsl] : []), ptSamplerWgsl(integrator.sampler, integrator.blueNoise)];
   return { integratorOptions, parts };
 }
 
@@ -454,10 +454,17 @@ export class PtMegakernel {
     return (this.corrTextureView ??= this.corrTexture.createView());
   }
 
+  /** An alias-sampling kernel reads the alias tables after the map's CDFs: both sides must agree on `envSampler` (P2.8a). */
+  private checkEnvSampler(scene: SceneCopyBuffers): void {
+    const kernel = resolveIntegratorOptions({ ...this.options.integrator });
+    if (kernel.envMap && kernel.envSampler !== scene.envSampler) throw new Error(`PtMegakernel.setScene: the kernel was built for envSampler '${kernel.envSampler}' but the scene copy is '${scene.envSampler}' (build both with the same envSampler)`);
+  }
+
   setScene(trace: TraceScene, scene: SceneCopyBuffers): void {
     // A wide scene read by a binary walk (or the reverse) is garbage, not an error: the node formats must agree (X1.i).
     if (trace.nodeFormat !== sceneFormatOf(this.options.format).nodeFormat) throw new Error(`PtMegakernel.setScene: the kernel walks '${sceneFormatOf(this.options.format).nodeFormat}' nodes but the scene is '${trace.nodeFormat}'`);
     if ((this.options.scenePacking ?? DEFAULT_SCENE_PACKING) !== scene.packing) throw new Error(`PtMegakernel.setScene: the kernel was built for scene packing '${this.options.scenePacking ?? DEFAULT_SCENE_PACKING}' but the scene copy is '${scene.packing}' (build both with the same packing)`);
+    this.checkEnvSampler(scene);
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     if (rtUsesResourceTable(this.options.textures) !== rtUsesResourceTable(scene.textures?.layout)) throw new Error(`PtMegakernel.setScene: the kernel reads textures through ${rtUsesResourceTable(this.options.textures) ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${scene.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
     this.walkGroup = this.device.createBindGroup({ label: 'pt walk', layout: this.walkLayout, entries: rtSceneBindGroupEntries(trace) });

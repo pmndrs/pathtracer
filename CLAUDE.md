@@ -250,6 +250,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Environment map (P1.4d): an alias table over all pixels of a 512x256 map fails in f32 (a 17-bit index leaves ~7 bits for the
   alias coin, so the sampled probabilities deviate from the table); use row-marginal + conditional CDFs (u.y rows, u.x columns).
   A stratified-grid test of a sin θ-weighted sampler needs many strata in the row dimension (4096) or its quadrature error is 1%.
+- Environment map samplers (P2.8a, `envSampler: 'cdf' | 'alias2d' | 'aliasHier'`, `pt_env_sampler=`): the scene copy and the kernel must agree (`setScene` throws; the alias tables sit right after the map's CDF words). The P1.4d trap is about taking the alias COIN from the
+  same `u` as a 17-bit index: `alias2d` takes the bin from `u.x` and the full-precision coin from `u.y`, `aliasHier` keeps both indices at 8-9 bits. A bin count that is not a power of two is wrong in f32 (bins differ by one 2^-24 grid point, 2% at 2^18 bins): the flat table is padded to a
+  power of two. An alias sample whose leftover is exactly 0 sits on a pixel edge or, in the top row, on the pole (pdf 0, sample lost): the alias paths clamp the in-pixel coordinates (V447). A stratified (u0, u1) grid cannot test an alias sampler (fewer strata than bins = most bins never hit; a 64-column map with 64
+  strata reads chi-square 27 per dof even for the CDF sampler): `env-map-check` histograms 4.2M random pairs. Alias maps are not monotone in `u`, so they lose the CDF sampler's Owen-Sobol stratification (env-sphere 1.25x / 2.1x relMSE at equal spp, same bias).
 - The bench adapters run in the page: they fetch assets as `/bench/assets/<path>` (the Vite server serves the repo root); never
   `readFileSync` an environment PFM there. `pt-megakernel` records `envSampling: 'auto'` in its config (importance with a map).
 - `matrix.ts` queues on the shared GPU lock: another agent's long `trace-timing` run made a 2.6 s render take 4 minutes of wall

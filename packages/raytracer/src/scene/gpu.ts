@@ -4,6 +4,7 @@
  */
 import { Downsampler } from '@pmndrs/downsampler/webgpu';
 import { DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
+import type { EnvSampler } from './env-map.ts';
 import { packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
 import { textureTableSize, type SceneTextures, type TextureLayout, type TextureWrap } from './texture.ts';
 
@@ -49,6 +50,8 @@ export interface SceneTextureBuffers {
 
 export interface SceneCopyBuffers {
   readonly packing: SceneCopyPacking;
+  /** How the environment map is sampled (`SceneCopyOptions.envSampler`): a kernel compiled for another sampler reads garbage, `setScene` throws. */
+  readonly envSampler: EnvSampler;
   /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`). */
   readonly table?: GPUBuffer;
   readonly data?: GPUBuffer;
@@ -124,6 +127,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
     return {
       packing,
+      envSampler: copy.envSampler,
       packed,
       storageBytes: packedCopy.byteLength,
       layout: copy.layout,
@@ -147,6 +151,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
   return {
     packing,
+    envSampler: copy.envSampler,
     table,
     data,
     storageBytes: table.size + data.size,
