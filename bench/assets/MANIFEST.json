@@ -725,6 +725,607 @@
           "bytes": 2511715
         }
       ]
+    },
+    {
+      "id": "gltf-decoders-Box",
+      "name": "Box (glTF-Sample-Assets: glTF, glTF-Draco; compressed-glTF decoder checks)",
+      "homepage": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box",
+      "sourceCommit": "8f492390ddc7a2ae221a1369ef560589cf8c70fb",
+      "licence": {
+        "model": "CC-BY-4.0",
+        "metadata": "CC-BY-4.0",
+        "redistribution": "Do not commit or redistribute the model files; download locally (bench/assets/downloads/ is git-ignored). Used only by the decoder checks.",
+        "attribution": "Box: authors and licence in downloads/gltf-decoders/Box/LICENSE.md, via Khronos glTF-Sample-Assets"
+      },
+      "usedBy": [
+        "bench/scenes/gltf-decoders.test.ts"
+      ],
+      "files": [
+        {
+          "path": "downloads/gltf-decoders/Box/LICENSE.md",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box/LICENSE.md",
+          "sha256": "2759bbffe3b8aebe789958875a098045fe4039eb3e2291ef0fd09c65994bdddc",
+          "bytes": 771
+        },
+        {
+          "path": "downloads/gltf-decoders/Box/metadata.json",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box/metadata.json",
+          "sha256": "f5867d1cb319a739e434cce40177c7da65701e747198eef97da025610eac9af6",
+          "bytes": 624
+        },
+        {
+          "path": "downloads/gltf-decoders/Box/glTF/Box.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box/glTF/Box.gltf",
+          "sha256": "4a0d69eecfce0672a50b71dc218cbacec6c53fe2445040c235c6314b1b2c41b9",
+          "bytes": 2898
+        },
+        {
+          "path": "downloads/gltf-decoders/Box/glTF/Box0.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box/glTF/Box0.bin",
+          "sha256": "3266a8e39b9f425b3341cbe5eec7849f44310256bfa651e6b8b40c85ce0ccafb",
+          "bytes": 648
+        },
+        {
+          "path": "downloads/gltf-decoders/Box/glTF-Draco/Box.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box/glTF-Draco/Box.bin",
+          "sha256": "610dc6e08aba7c2720c8e4ec0578efd91cf2d88a5e638dab7811a22f0235bf2e",
+          "bytes": 120
+        },
+        {
+          "path": "downloads/gltf-decoders/Box/glTF-Draco/Box.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Box/glTF-Draco/Box.gltf",
+          "sha256": "3c46acecdfa90b012ec9052d8a1dfa61358e6d56a9e333504189cc78a2de4d1b",
+          "bytes": 2427
+        }
+      ]
+    },
+    {
+      "id": "gltf-decoders-Duck",
+      "name": "Duck (glTF-Sample-Assets: glTF, glTF-Draco, glTF-Quantized; compressed-glTF decoder checks)",
+      "homepage": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck",
+      "sourceCommit": "8f492390ddc7a2ae221a1369ef560589cf8c70fb",
+      "licence": {
+        "model": "SCEA Shared Source License 1.0 (downloads/gltf-decoders/Duck/LICENSE.md)",
+        "metadata": "CC-BY-4.0",
+        "redistribution": "Do not commit or redistribute the model files; download locally (bench/assets/downloads/ is git-ignored). Used only by the decoder checks.",
+        "attribution": "Duck: authors and licence in downloads/gltf-decoders/Duck/LICENSE.md, via Khronos glTF-Sample-Assets"
+      },
+      "usedBy": [
+        "bench/scenes/gltf-decoders.test.ts"
+      ],
+      "files": [
+        {
+          "path": "downloads/gltf-decoders/Duck/LICENSE.md",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/LICENSE.md",
+          "sha256": "acb64e58f2d3807a9e58413f9537b788f6cc5abee755034c8dc7bb6bd7c31765",
+          "bytes": 696
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/metadata.json",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/metadata.json",
+          "sha256": "103f16d29c6256a87b058c6de3dba86094f4c2e19a473fad633bfceb9083018b",
+          "bytes": 495
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF/Duck.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF/Duck.gltf",
+          "sha256": "98009069c87b165df92dbc8213d7c2b4f296074097ad2ec4efddf3dbc50cdcb0",
+          "bytes": 4964
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF/Duck0.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF/Duck0.bin",
+          "sha256": "4c851f5909095ecf77e66e0968c31d5354f17a49b62e1fad0c341e1635145ee9",
+          "bytes": 102040
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF/DuckCM.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF/DuckCM.png",
+          "sha256": "8aedb428cbb815dffea650fe75bff032ea240f00ccad2f64dc8f62a0c5e30313",
+          "bytes": 16302
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF-Draco/Duck.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Draco/Duck.bin",
+          "sha256": "f59b26a8caf37e4f8a2fac83407bc4f2a78fe76b24f943ca48f3add34462744e",
+          "bytes": 10368
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF-Draco/Duck.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Draco/Duck.gltf",
+          "sha256": "022457ac914363a8a175b3f28bb2539f90315b7e44a03157cc0f9e5a651c56df",
+          "bytes": 3797
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF-Draco/DuckCM.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Draco/DuckCM.png",
+          "sha256": "8aedb428cbb815dffea650fe75bff032ea240f00ccad2f64dc8f62a0c5e30313",
+          "bytes": 16302
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF-Quantized/Duck.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Quantized/Duck.bin",
+          "sha256": "a8f5a07454ca7bf0e6f8e029c7c626b71b6b60703b9e8240b78d849f01c3dbcb",
+          "bytes": 63656
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF-Quantized/Duck.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Quantized/Duck.gltf",
+          "sha256": "a0522c4c01b3a9f168ca95ed18810947c730d0bedb9ce8c3b46c7a58ba196821",
+          "bytes": 3512
+        },
+        {
+          "path": "downloads/gltf-decoders/Duck/glTF-Quantized/DuckCM.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Quantized/DuckCM.png",
+          "sha256": "8aedb428cbb815dffea650fe75bff032ea240f00ccad2f64dc8f62a0c5e30313",
+          "bytes": 16302
+        }
+      ]
+    },
+    {
+      "id": "gltf-decoders-BrainStem",
+      "name": "BrainStem (glTF-Sample-Assets: glTF, glTF-Meshopt, glTF-Meshopt-EXT; compressed-glTF decoder checks)",
+      "homepage": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem",
+      "sourceCommit": "8f492390ddc7a2ae221a1369ef560589cf8c70fb",
+      "licence": {
+        "model": "Poser EULA (downloads/gltf-decoders/BrainStem/LICENSE.md)",
+        "metadata": "CC-BY-4.0",
+        "redistribution": "Do not commit or redistribute the model files; download locally (bench/assets/downloads/ is git-ignored). Used only by the decoder checks.",
+        "attribution": "BrainStem: authors and licence in downloads/gltf-decoders/BrainStem/LICENSE.md, via Khronos glTF-Sample-Assets"
+      },
+      "usedBy": [
+        "bench/scenes/gltf-decoders.test.ts"
+      ],
+      "files": [
+        {
+          "path": "downloads/gltf-decoders/BrainStem/LICENSE.md",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/LICENSE.md",
+          "sha256": "50f1bf958ebd970c771eb9afb2f70ac661b24469adbbf18a8da76f03fba1f354",
+          "bytes": 689
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/metadata.json",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/metadata.json",
+          "sha256": "4fdb798e43d5bdeb3c91eff1fd04674a216ee9cdf713e969889ef0063774bd78",
+          "bytes": 528
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/glTF/BrainStem.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/glTF/BrainStem.gltf",
+          "sha256": "8fc99ed74161aa79573236f9a457e238b0649993dfb41234fd7f6eafad696b75",
+          "bytes": 232477
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/glTF/BrainStem0.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/glTF/BrainStem0.bin",
+          "sha256": "1418d04d972655b9b1907d3d51438cd150e19016716e107bb949cd4379ac5cdb",
+          "bytes": 3105104
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/glTF-Meshopt/BrainStem.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/glTF-Meshopt/BrainStem.bin",
+          "sha256": "e18cbda514dd7626dcdf36730881a3f9c26def1d84c55b178b932e5c533c44c5",
+          "bytes": 328492
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/glTF-Meshopt/BrainStem.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/glTF-Meshopt/BrainStem.gltf",
+          "sha256": "a011abbef412e2eb7269dc4f5c3be10dac0145e3c6ef39ff239afacd7d402990",
+          "bytes": 81499
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/glTF-Meshopt-EXT/BrainStem.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/glTF-Meshopt-EXT/BrainStem.bin",
+          "sha256": "ac004b976aa36cd65e03c485cae40aa85341f6653c9795aef2f223cefe14c8c2",
+          "bytes": 347840
+        },
+        {
+          "path": "downloads/gltf-decoders/BrainStem/glTF-Meshopt-EXT/BrainStem.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/BrainStem/glTF-Meshopt-EXT/BrainStem.gltf",
+          "sha256": "75901f9abeff5bf01cff350d08843cc2e93eabd9f99dc52e9552462a26bbd6e0",
+          "bytes": 81504
+        }
+      ]
+    },
+    {
+      "id": "gltf-decoders-MeshoptCubeTest",
+      "name": "Meshopt Cube Test (glTF-Sample-Assets: glTF, glTF-Meshopt; compressed-glTF decoder checks)",
+      "homepage": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest",
+      "sourceCommit": "8f492390ddc7a2ae221a1369ef560589cf8c70fb",
+      "licence": {
+        "model": "CC0-1.0",
+        "metadata": "CC-BY-4.0",
+        "redistribution": "Do not commit or redistribute the model files; download locally (bench/assets/downloads/ is git-ignored). Used only by the decoder checks.",
+        "attribution": "MeshoptCubeTest: authors and licence in downloads/gltf-decoders/MeshoptCubeTest/LICENSE.md, via Khronos glTF-Sample-Assets"
+      },
+      "usedBy": [
+        "bench/scenes/gltf-decoders.test.ts"
+      ],
+      "files": [
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/LICENSE.md",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/LICENSE.md",
+          "sha256": "e1bc648cc7d7c387332d82e73431b7e0c79ac40fbae051d2bedeefcaee769c0d",
+          "bytes": 779
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/metadata.json",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/metadata.json",
+          "sha256": "8c0754180256099118dd9cfe9e49bc4673ef5d6f9a813a992824c4ba5de43f48",
+          "bytes": 672
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/MeshoptCubeTest.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/MeshoptCubeTest.bin",
+          "sha256": "6578c1d82c5cc2b228e9513e37f348ca89cdb24b5985aa0567efef8d3c014360",
+          "bytes": 10528
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/MeshoptCubeTest.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/MeshoptCubeTest.gltf",
+          "sha256": "8721150e3409425acf83aa21986e55880360ab084c17e96409c25fac53477f72",
+          "bytes": 68047
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/MeshoptCubeTestFallback.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/MeshoptCubeTestFallback.bin",
+          "sha256": "8d3d779653780e85a75eda988110ab235ea85cd3d174361ffb318c6b657dee07",
+          "bytes": 9984
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/col0.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/col0.png",
+          "sha256": "250410286de74c532ee877b51b039228742a2e4d7fd611dce29230e841ab75f7",
+          "bytes": 1511
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/col1.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/col1.png",
+          "sha256": "10a6db3432385dceaacb15a66f94ce79c6c2460d9b1ef1f25c3399bd2d0ee521",
+          "bytes": 1563
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/col2.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/col2.png",
+          "sha256": "28f15b21a88b213315e13cdcb7914007934e69f3ed8b8dc9495f469d865d57e7",
+          "bytes": 1458
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/col3.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/col3.png",
+          "sha256": "d518c528b85d9c2c5915c5822b152ac8c162da1bc11a9581e5486d53ebaeb11a",
+          "bytes": 1586
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/col4.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/col4.png",
+          "sha256": "8f5659a0451392c567217b432a6c83f65a6c22eb3a225e853daa45ec847abdb3",
+          "bytes": 1062
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/row0.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/row0.png",
+          "sha256": "a26715d56e91e83b19e336174494bd3e39cfc3a5f1b6f1166951a9ec38bf6baa",
+          "bytes": 1568
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/row1.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/row1.png",
+          "sha256": "8b005615419b1efb98d3cce2fd9529fc53bd34337a317aece8cd4a7558053ec4",
+          "bytes": 3268
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/row2.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/row2.png",
+          "sha256": "b4e1d53d2a5492adc2d148b19b421733fb23edf1a0aded6fea1ec11c710f11b0",
+          "bytes": 3324
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/row3.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/row3.png",
+          "sha256": "ae96accde34a0a35ffe63a2fa4f777eaeacf6d3157e6ef69ba5da285949d7f77",
+          "bytes": 3026
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF/row4.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF/row4.png",
+          "sha256": "689cf0ae16c22125a4a1ad44e0431aed1a92a101def096161d133ec56906bca3",
+          "bytes": 2884
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/MeshoptCubeTest.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/MeshoptCubeTest.bin",
+          "sha256": "6578c1d82c5cc2b228e9513e37f348ca89cdb24b5985aa0567efef8d3c014360",
+          "bytes": 10528
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/MeshoptCubeTest.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/MeshoptCubeTest.gltf",
+          "sha256": "b5947609f3d8aba58de3d43101df3b635ffaaab5849431f8518af6a98a040433",
+          "bytes": 68034
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/col0.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/col0.png",
+          "sha256": "250410286de74c532ee877b51b039228742a2e4d7fd611dce29230e841ab75f7",
+          "bytes": 1511
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/col1.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/col1.png",
+          "sha256": "10a6db3432385dceaacb15a66f94ce79c6c2460d9b1ef1f25c3399bd2d0ee521",
+          "bytes": 1563
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/col2.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/col2.png",
+          "sha256": "28f15b21a88b213315e13cdcb7914007934e69f3ed8b8dc9495f469d865d57e7",
+          "bytes": 1458
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/col3.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/col3.png",
+          "sha256": "d518c528b85d9c2c5915c5822b152ac8c162da1bc11a9581e5486d53ebaeb11a",
+          "bytes": 1586
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/col4.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/col4.png",
+          "sha256": "8f5659a0451392c567217b432a6c83f65a6c22eb3a225e853daa45ec847abdb3",
+          "bytes": 1062
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/row0.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/row0.png",
+          "sha256": "a26715d56e91e83b19e336174494bd3e39cfc3a5f1b6f1166951a9ec38bf6baa",
+          "bytes": 1568
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/row1.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/row1.png",
+          "sha256": "8b005615419b1efb98d3cce2fd9529fc53bd34337a317aece8cd4a7558053ec4",
+          "bytes": 3268
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/row2.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/row2.png",
+          "sha256": "b4e1d53d2a5492adc2d148b19b421733fb23edf1a0aded6fea1ec11c710f11b0",
+          "bytes": 3324
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/row3.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/row3.png",
+          "sha256": "ae96accde34a0a35ffe63a2fa4f777eaeacf6d3157e6ef69ba5da285949d7f77",
+          "bytes": 3026
+        },
+        {
+          "path": "downloads/gltf-decoders/MeshoptCubeTest/glTF-Meshopt/row4.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/MeshoptCubeTest/glTF-Meshopt/row4.png",
+          "sha256": "689cf0ae16c22125a4a1ad44e0431aed1a92a101def096161d133ec56906bca3",
+          "bytes": 2884
+        }
+      ]
+    },
+    {
+      "id": "gltf-decoders-CarConcept",
+      "name": "Car Concept (glTF-Sample-Assets: glTF, glTF-KTX-BasisU-Draco; compressed-glTF decoder checks)",
+      "homepage": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept",
+      "sourceCommit": "8f492390ddc7a2ae221a1369ef560589cf8c70fb",
+      "licence": {
+        "model": "CC-BY-4.0 (Khronos trademarks excluded, see LICENSE.md)",
+        "metadata": "CC-BY-4.0",
+        "redistribution": "Do not commit or redistribute the model files; download locally (bench/assets/downloads/ is git-ignored). Used only by the decoder checks.",
+        "attribution": "CarConcept: authors and licence in downloads/gltf-decoders/CarConcept/LICENSE.md, via Khronos glTF-Sample-Assets"
+      },
+      "usedBy": [
+        "bench/scenes/gltf-decoders.test.ts"
+      ],
+      "files": [
+        {
+          "path": "downloads/gltf-decoders/CarConcept/LICENSE.md",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/LICENSE.md",
+          "sha256": "e11477f29eab33d1a5c9fc8534f931556faeb2e11a7fee9e4723d917fcfaee50",
+          "bytes": 943
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/metadata.json",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/metadata.json",
+          "sha256": "89555a6cb9dc0a4f300abe3cc6476c2d8d77c6f3f2cbde9bf790c1bd320027ed",
+          "bytes": 1334
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/CarConcept.data.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/CarConcept.data.bin",
+          "sha256": "5cd6ceb6a502dc3c79863c2f11c06f6aa7474e53367bb212b3e3c3f1e7611d20",
+          "bytes": 8670516
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/CarConcept.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/CarConcept.gltf",
+          "sha256": "1a2395a86bdef0a1e9b3d3875bb056f688c624c19cf27c867b6d5cde6f37722f",
+          "bytes": 333111
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Dash_E.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Dash_E.png",
+          "sha256": "23c7ee30e1bf5e2c243330d4d5be7624f96befca8a224a8eec0b9438a64b09a4",
+          "bytes": 27423
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Dot_C.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Dot_C.png",
+          "sha256": "ac7ca6bf9ee840b78e4a27c82c3c529a1063bba16b9eea120c981a041d922a40",
+          "bytes": 321
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Dot_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Dot_N.png",
+          "sha256": "ca9ef95997b387a597738e2f3e9dfa6e9f140c38d2f0baa7aadf226ce05c3635",
+          "bytes": 7969
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Hex_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Hex_N.png",
+          "sha256": "738427eb37d929a8a9dff41783cea37a10fd2dc98f53d6d320d9aa5c648beea7",
+          "bytes": 3331
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Khronos_C.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Khronos_C.png",
+          "sha256": "50f16c5a514079b8ea27ba4eb03046b63cd0a9c29686423a2940a8fb2898f1b5",
+          "bytes": 7087
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Mechanical_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Mechanical_N.png",
+          "sha256": "bc5865f15bffc94e5248cf0a4bb1beaec06150a640b5ca65ad6de3d58d394ca9",
+          "bytes": 251901
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Mechanical_ORM.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Mechanical_ORM.png",
+          "sha256": "1e026202e92d8b701550d1a6803cb3597f1c0d89adce256b0e360a0f547e4da9",
+          "bytes": 69809
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Occlusion.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Occlusion.png",
+          "sha256": "766c01462c9b344871711c6af66bcd1f75371fc25f7c392a0185f6b62b2dd4f8",
+          "bytes": 1411879
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Powdercoat_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Powdercoat_N.png",
+          "sha256": "3f1bf8d127374684c89b0d1963ca57d36a8ea59de96bef752b62daebc6362eeb",
+          "bytes": 41240
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Rib_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Rib_N.png",
+          "sha256": "516aada2d1c574c59352e1221aaf75cc8fa48104aafe05716f02f30b7349c59f",
+          "bytes": 143
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Thickness.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Thickness.png",
+          "sha256": "09d0606c1f90caf3cc5d578d1f695e908df1c10288c9918971890d2d98dc5eae",
+          "bytes": 137601
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Tireside_C.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Tireside_C.png",
+          "sha256": "871509e74cc44ca8fa3b664e59460e62f0edf30007b035bb9f21ad957d6336c1",
+          "bytes": 8094
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Tireside_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Tireside_N.png",
+          "sha256": "a7335b72bf59441a4e1856c819c1e1655a5bb6c72661429f70cf5857eb26f1c2",
+          "bytes": 396724
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF/Tiretread_N.png",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF/Tiretread_N.png",
+          "sha256": "cc8dd22a4b78dfcebdca12270e3db8a9c381d9b1b40b00d7a0043373abd0f72f",
+          "bytes": 49131
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/CarConcept.data.bin",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/CarConcept.data.bin",
+          "sha256": "157d1a7ba13b1aa512db25c36cb805c95ec5a96709e9de1a5fa084dd7487658e",
+          "bytes": 1944620
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/CarConcept.gltf",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/CarConcept.gltf",
+          "sha256": "8bdd76afb00f6b430a0bfb4112ecf67c3c6307d27ebd8298ab92047aefca6cfd",
+          "bytes": 216508
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Dash_E.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Dash_E.ktx2",
+          "sha256": "f9b0811444153459ca28d9211bf8cb6fbe97665071e6257b8c5b56b0edaef525",
+          "bytes": 15812
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Dot_C.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Dot_C.ktx2",
+          "sha256": "08968e9d7d9855ae8d201cfaea889e2748fc9049a95838aa18ce689d29c041ca",
+          "bytes": 1374
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Dot_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Dot_N.ktx2",
+          "sha256": "4a10cfb6134015d6897264fa7e52bc08acb41cd77b64f65726cb6716616b679e",
+          "bytes": 7011
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Hex_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Hex_N.ktx2",
+          "sha256": "5b1949805e65f218f4bddd0bcce889f45d195db4f8d33eb77244524d134b9ec1",
+          "bytes": 2858
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Khronos_C.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Khronos_C.ktx2",
+          "sha256": "627acc26f726e7539967cd27f7b9ca5f84c327e5408b870243b45a49c600e62e",
+          "bytes": 7081
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Mechanical_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Mechanical_N.ktx2",
+          "sha256": "341db23ec51698720db958677c27def788e8a7e297c7eb05d9f9677b3fbfd693",
+          "bytes": 226345
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Mechanical_ORM.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Mechanical_ORM.ktx2",
+          "sha256": "e38d981fe93ea6d0d95137a968b141e3919938addf4f1236b1fd6fe0e8b006d6",
+          "bytes": 153752
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Occlusion.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Occlusion.ktx2",
+          "sha256": "905008376f6701af044e11f15cbc35abad7fa92300b3be6e8c9346fa3a4926b0",
+          "bytes": 545443
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Powdercoat_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Powdercoat_N.ktx2",
+          "sha256": "518dce1ade4f1d354ffd8d804bb01a899054af909eb70fe6655372e4414d4753",
+          "bytes": 21698
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Rib_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Rib_N.ktx2",
+          "sha256": "7bbd1d7776a087b48d3f7d50395d24840fd00dc5ab2622f8dce5685995df94d3",
+          "bytes": 622
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Thickness.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Thickness.ktx2",
+          "sha256": "6cf5fefa01ce9817f207a72536717cc491f0f2534df236f05e92596546d20722",
+          "bytes": 51521
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Tireside_C.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Tireside_C.ktx2",
+          "sha256": "d90617659d164fd126d08061cf962aecd43b6f73990ffa3874094a4f3e022935",
+          "bytes": 7607
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Tireside_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Tireside_N.ktx2",
+          "sha256": "a0379569aef88f88e7b43faf17c93469affbd4bfdd9c923e30136e40b4b451c1",
+          "bytes": 316900
+        },
+        {
+          "path": "downloads/gltf-decoders/CarConcept/glTF-KTX-BasisU-Draco/Tiretread_N.ktx2",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/CarConcept/glTF-KTX-BasisU-Draco/Tiretread_N.ktx2",
+          "sha256": "4abedc34a3ecde5d14e232d2b3c8a59c42d55bab60ae854aaf11230dbc981f69",
+          "bytes": 53888
+        }
+      ]
     }
   ]
 }

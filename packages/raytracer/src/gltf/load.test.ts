@@ -137,6 +137,8 @@ describe('loadGltf', () => {
 
   it('refuses compressed geometry it cannot decode', async () => {
     const { json, bin } = triangleGltf();
-    await expect(loadGltf(glb({ ...json, extensionsRequired: ['KHR_draco_mesh_compression'] }, bin), { decodeImage })).rejects.toThrow(/KHR_draco_mesh_compression/);
+    // A primitive that carries the Draco extension, the file requires it and no decoder is given: refused, and the message names the option.
+    const draco = { ...json, extensionsUsed: ['KHR_draco_mesh_compression'], extensionsRequired: ['KHR_draco_mesh_compression'], meshes: json.meshes!.map((m) => ({ ...m, primitives: m.primitives.map((p) => ({ ...p, extensions: { KHR_draco_mesh_compression: { bufferView: 0, attributes: {} } } })) })) };
+    await expect(loadGltf(glb(draco, bin), { decodeImage })).rejects.toThrow(/KHR_draco_mesh_compression.*options\.decoders\.draco/);
   });
 });

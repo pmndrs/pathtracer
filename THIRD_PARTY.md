@@ -107,6 +107,10 @@ in our packages. Versions, hashes and adapter ids are kept in [bench/adapters/CO
 | `three` / `@types/three` | 0.187.0 | MIT | dependency of the above |
 | `@meimu/mutracer` (github.com/pissang/mutracer, Yi Shen) | 0.3.1 | MIT | `bench/adapters/mutracer` (we never copy its code, CLAUDE.md) |
 | `oidn-webgpu` | pulled by mutracer | Apache-2.0 | not loaded: we never attach a denoiser |
+| `draco3d` (Google) | 1.5.9 | Apache-2.0 | `bench/scenes/gltf-decoders.ts`: `KHR_draco_mesh_compression` (decoder; the test also uses its encoder). `@types/draco3d` 1.4.10 (MIT) |
+| `meshoptimizer` (Arseny Kapoulkine) | 1.3.0 | MIT | `bench/scenes/gltf-decoders.ts`: `EXT_meshopt_compression` / `KHR_meshopt_compression` (decoder; the test also uses its encoder) |
+| Basis Universal transcoder `basis_transcoder.{js,wasm}` (Binomial LLC), the copy shipped in `three/examples/jsm/libs/basis/` | with `three` 0.187.0 | Apache-2.0 | `bench/scenes/gltf-decoders.ts`: `KHR_texture_basisu` (KTX2 -> RGBA8 through `createBasisKtx2Decoder`) |
+| `@cwasm/webp` (libwebp compiled to WebAssembly; libwebp is BSD-3-Clause) | 0.1.5 | MIT | `bench/scenes/gltf-decoders.ts`: `EXT_texture_webp` (synchronous decode, no native build) |
 | `jpeg-js` (Eugene Ware; baseline/progressive decoder derived from pdf.js, Apache-2.0) | 0.4.4 | BSD-3-Clause | `bench/scenes/image-decode.ts` (JPEG textures of glTF models, Node only; PNG is our own decoder) |
 
 Tooling (dev only, not shipped): vite, vitest, typescript, eslint, `@webgpu/types` (all MIT/Apache-2.0/BSD under their own
@@ -164,6 +168,14 @@ Not downloaded: textures other than `guides.png` of the two iridescence models (
 READMEs, screenshots. `DragonAttenuation`/`DragonDispersion` (Stanford licence) are not fetched.
 
 Generated assets (`bench/assets/generated/`, env maps and noise made by our own scripts) are ours.
+
+### 3.2 Compressed-model test pairs (glTF-Sample-Assets, S8 / P1.4c3)
+
+Box, Duck, BrainStem, MeshoptCubeTest and CarConcept from Khronos glTF-Sample-Assets (same commit as 3.1), each with its uncompressed variant and the
+Draco / meshopt / quantized / KTX2 one, for `bench/scenes/gltf-decoders.test.ts` and `node bench/gltf-decoders-check.ts`. Downloaded by
+`node bench/assets/fetch.ts --only gltf-decoders-<Model>` into `bench/assets/downloads/gltf-decoders/` (git-ignored, **not committed**, 19 MB), sha256
+pinned in the manifest (ids `gltf-decoders-<Model>`) with each model's `LICENSE.md`. Licences: Box and CarConcept CC-BY-4.0, MeshoptCubeTest CC0-1.0,
+Duck SCEA Shared Source License 1.0, BrainStem Poser EULA (read each `LICENSE.md` before redistributing a render of them). Used unmodified.
 
 ## 4. Not yet in the tree, with a licence plan
 

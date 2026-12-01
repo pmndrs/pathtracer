@@ -127,7 +127,7 @@ describe('PNG decoder', () => {
   it('imageSize reads PNG and JPEG headers; unknown data is rejected', () => {
     expect(imageSize(makePng({ width: 21, height: 5, ctype: 2, depth: 8, sample: () => 0 }))).toEqual({ width: 21, height: 5 });
     expect(imageSize(Buffer.from(JPEG_QUADRANTS_B64, 'base64'))).toEqual({ width: 16, height: 16 });
-    expect(() => decodeImage(Buffer.from('GIF89a......'))).toThrow(/only PNG and JPEG/);
+    expect(() => decodeImage(Buffer.from('GIF89a......'))).toThrow(/PNG, JPEG, KTX2 and WebP are decoded/);
   });
 });
 
