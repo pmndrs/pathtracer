@@ -12,6 +12,7 @@
 import { PtMegakernel, ptSceneOptions, type PtSamplerKind } from '@pmndrs/pathtracer';
 import { buildGpuScene, type GpuScene } from '@pmndrs/raytracer';
 import { CORNELL_CAMERA, cornellBox } from '../../shared/cornell.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { LAMPS_CAMERA, lampsScene } from '../../shared/lamps.ts';
 import { AccumulationView } from '../../shared/present.ts';
@@ -69,6 +70,7 @@ defineExample(async (ctx) => {
   panel.className = 'conv';
   document.body.append(panel);
   const view = new AccumulationView(device, ctx.format);
+  const labels = canvasLabels(pane);
   stats.set('image', 'path traced, accumulated · no raster · no denoiser · no upscaler');
 
   let run = 0;
@@ -114,6 +116,7 @@ defineExample(async (ctx) => {
       }
       // The reference: Owen-Sobol at `reference` spp with its own seed.
       ctx.progress(`Rendering the reference (${params.reference} spp)…`);
+      labels.set([{ text: `Image: the reference, Owen-Sobol at ${params.reference} spp` }]);
       start(kernels[0]!, 9001);
       await add(kernels[0]!, params.reference);
       if (mine !== run) return;
@@ -128,6 +131,7 @@ defineExample(async (ctx) => {
         for (let target = 1; target <= params.reference / 4 && mine === run; target *= 2) {
           await add(pt, target - done);
           done = target;
+          labels.set([{ text: `Image: ${SAMPLERS[s]!}, ${target} spp (the chart plots every checkpoint)` }]);
           const img = (await pt.readImage()).data;
           lastImage = img;
           checkpoints++;

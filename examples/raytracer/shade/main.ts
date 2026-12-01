@@ -7,6 +7,7 @@
  */
 import type { GpuScene } from '@pmndrs/raytracer';
 import { Accumulation, exposeForChecks } from '../../shared/accumulation.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { scenePicker } from '../../shared/scene-picker.ts';
 import { ioEntries, TraceKernel } from '../../shared/trace-kernel.ts';
@@ -55,6 +56,7 @@ defineExample(async (ctx) => {
 
   const shading = pane.addFolder({ title: 'Shading' });
   shading.addBinding(params, 'mode', { options: MODES }).on('change', () => accumulation.reset());
+  const labels = canvasLabels(pane);
   const view = pane.addFolder({ title: 'View' });
   view.addBinding(accumulation.view, 'exposure', { min: 0, max: 4, step: 0.01 });
   view.addBinding(accumulation.view, 'toneMapping', { label: 'tone mapping', options: { ACES: 'aces', Reinhard: 'reinhard', 'None (clamp)': 'clamp' } });
@@ -67,6 +69,7 @@ defineExample(async (ctx) => {
         group = device.createBindGroup({ layout: k.ioLayout, entries: [{ binding: 0, resource: { buffer: viewBuffer } }, { binding: 1, resource: { buffer: accumulation.buffer! } }] });
         bound = accumulation.buffer;
       }
+      labels.set([{ text: `Mode: ${Object.entries(MODES).find(([, v]) => v === params.mode)![0]}` }]);
       writeView(device, viewBuffer, picker.orbit.camera, accumulation.width, accumulation.height, frame, params.mode);
       k.dispatch(enc, 'shade', group!, Math.ceil(accumulation.width / 8), Math.ceil(accumulation.height / 8));
     });

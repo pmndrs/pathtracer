@@ -8,6 +8,7 @@
  */
 import { ptMegakernelWgsl, ptSceneOptions, ptwfAutoPolicy, type PtLookAtCamera } from '@pmndrs/pathtracer';
 import type { GpuScene } from '@pmndrs/raytracer';
+import { canvasLabels, type CanvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { ProgressiveRenderer, type SchedulerChoice } from '../../shared/progressive.ts';
 import { scenePicker, type ScenePicker } from '../../shared/scene-picker.ts';
@@ -24,6 +25,8 @@ defineExample(async (ctx) => {
     suggestion: '',
   };
   let renderer: ProgressiveRenderer | null = null;
+  let built = '';
+  let labels: CanvasLabels | null = null; // created with the pane's controls, after the first build
   let scene: GpuScene | null = null;
   let camera: PtLookAtCamera = { position: [0, 0, 3], target: [0, 0, 0], up: [0, 1, 0], yFovDeg: 40 };
 
@@ -49,6 +52,10 @@ defineExample(async (ctx) => {
     next.settings.maxDepth = params.maxDepth;
     const old = renderer;
     renderer = next;
+    // The label names the scheduler that is drawing, so it changes when the rebuild lands, not when the control does.
+    const c = choice();
+    built = c.scheduler === 'wavefront' ? `Scheduler: Wavefront${c.refill ? `, refill ${c.refill}` : ''}${c.sort && c.sort !== 'none' ? `, sort ${c.sort}` : ''}` : 'Scheduler: Megakernel';
+    labels?.set([{ text: built }]);
     ctx.progress(null);
     suggest();
     await ctx.device.queue.onSubmittedWorkDone();
@@ -74,6 +81,8 @@ defineExample(async (ctx) => {
   sched.addBinding(params, 'sort', { label: 'sort (wavefront)', options: { None: 'none', 'By material': 'material', 'By ray octant': 'octant', Both: 'both' } }).on('change', () => params.scheduler === 'wavefront' && void rebuild());
   sched.addBinding(params, 'appends', { label: 'appends (wavefront)', options: { Auto: 'auto', Atomic: 'atomic', Subgroup: 'subgroup' } }).on('change', () => params.scheduler === 'wavefront' && void rebuild());
 
+  labels = canvasLabels(pane);
+  if (built) labels.set([{ text: built }]);
   const render = pane.addFolder({ title: 'Render' });
   render.addBinding(params, 'samplesPerFrame', { label: 'samples / frame', min: 1, max: 16, step: 1 }).on('change', () => renderer && (renderer.settings.samplesPerFrame = params.samplesPerFrame));
   render.addBinding(params, 'maxDepth', { label: 'max bounces', min: 1, max: 32, step: 1 }).on('change', () => {

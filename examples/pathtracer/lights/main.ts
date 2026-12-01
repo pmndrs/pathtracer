@@ -11,6 +11,7 @@
  * previous frame and from neighbours: far less noise per sample with many lights, at the cost of extra passes.
  */
 import { buildGpuScene, type GpuScene, type LightSelection } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { LAMPS_CAMERA, lampsScene } from '../../shared/lamps.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
@@ -26,6 +27,8 @@ defineExample(async (ctx) => {
   let renderer: ProgressiveRenderer | null = null;
   stats.set('lights', '64 lamps, sun, sky');
 
+  // The selection lives in the scene copy, ReSTIR in the kernel: the label names both, whichever just changed.
+  const showLabel = () => labels.set([{ text: `Light selection: ${params.strategy} · ReSTIR DI ${params.restir ? 'on' : 'off'}` }]);
   const rebuild = async () => {
     ctx.progress('Compiling…');
     try {
@@ -34,6 +37,7 @@ defineExample(async (ctx) => {
       next.settings.samplesPerFrame = 1;
       const old = renderer;
       renderer = next;
+      showLabel();
       ctx.progress(null);
       await device.queue.onSubmittedWorkDone();
       old?.destroy();
@@ -49,6 +53,7 @@ defineExample(async (ctx) => {
     const old = scene;
     scene = await buildGpuScene(device, lampsScene(STRATEGIES[params.strategy]!), { label: 'lamps' });
     renderer?.setScene(scene);
+    showLabel();
     await device.queue.onSubmittedWorkDone();
     old.destroy();
   });
@@ -59,6 +64,7 @@ defineExample(async (ctx) => {
     renderer.restart();
   });
 
+  const labels = canvasLabels(pane);
   await rebuild();
   ctx.loop((encoder) => renderer?.frame(encoder) ?? false);
 });

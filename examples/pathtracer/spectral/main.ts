@@ -8,6 +8,7 @@
  * In RGB mode the same scene renders without them (dispersion is ignored).
  */
 import { buildGpuScene, type GpuScene, type RtMaterialInput, type SceneCopyInput, type SceneCopyMesh } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
 import { ProgressiveRenderer } from '../../shared/progressive.ts';
@@ -102,6 +103,7 @@ defineExample(async (ctx) => {
       if (renderer) next.settings.samplesPerFrame = renderer.settings.samplesPerFrame;
       const old = renderer;
       renderer = next;
+      labels.set([{ text: params.spectral ? 'Spectral: on' : 'Spectral: off (RGB transport)' }]);
       ctx.progress(null);
       await device.queue.onSubmittedWorkDone();
       old?.destroy();
@@ -123,6 +125,7 @@ defineExample(async (ctx) => {
     old.destroy();
   });
 
+  const labels = canvasLabels(pane);
   await rebuild();
   ctx.loop((encoder) => renderer?.frame(encoder) ?? false);
 });
