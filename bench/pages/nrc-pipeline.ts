@@ -89,6 +89,13 @@ let fps = 0;
 let lastFrameEnd = 0;
 let lastFrameMs = 0;
 let lastTick = 0;
+/** `performance.now()` of the previous frame's start: the real frame time handed to the upscaler with `?upDelta=real` (issue #40 item 5). */
+let lastRenderStart = 0;
+function upscalerDelta(now: number): { deltaTime?: number } {
+  const dt = lastRenderStart ? (now - lastRenderStart) / 1000 : 0;
+  lastRenderStart = now;
+  return value('upDelta') === 'real' && dt > 0 ? { deltaTime: Math.min(1 / 10, Math.max(1 / 240, dt)) } : {};
+}
 /**
  * While the camera moves (N11.13) the page trains less and keeps a shorter upscaler history. "Moving" is from the first frame whose
  * camera differs from the last one until MOVING_HOLD_MS after the last such frame, so a pause between two key presses does not flap.
@@ -149,7 +156,7 @@ function backendOptions(device: GPUDevice): void {
 async function build(): Promise<void> {
   if (building) return;
   building = true;
-  const rebuildControls = ['scene', 'res', 'backend', 'trainLayout', 'maxDepth', 'displayScale'];
+  const rebuildControls = ['scene', 'res', 'backend', 'trainLayout', 'maxDepth', 'displayScale', 'clampMoving'];
   for (const id of rebuildControls) $<HTMLInputElement>(id).disabled = true;
   try {
     while (busy) await new Promise((r) => setTimeout(r, 5));
@@ -174,6 +181,7 @@ async function build(): Promise<void> {
       ...(num('maxDepth') ? { maxDepth: Math.max(1, Math.min(32, Math.round(num('maxDepth')))) } : {}),
       infer: kind === 'sgm' ? 'sgm' : kind === 'portable' ? 'portable' : 'tiled',
       precision: prec === 'f32' ? 'f32' : 'f16',
+      ...(num('clampMoving') > 0 ? { movingClamp: { max: num('clampMoving') } } : {}),
       cache: {
         network,
         ...(backend === 'hash' ? { model: 'hash' as const } : preset ?? materialArgs(args.get('factorization'), args.get('materialInputs'), args.get('directionInput'))),
@@ -339,6 +347,7 @@ function applyCacheSettings(session: NrcPipelineSession): void {
   const history = Math.max(1, Math.min(64, num('upHistory')));
   const cap = moving ? Math.min(history, Math.max(1, num('upHistoryMoving') || history)) : history;
   for (const arm of Object.values(session.arms)) if (arm.upscaler.settings.maxAccumulation !== cap) arm.upscaler.settings.maxAccumulation = cap;
+  session.setMovingClamp(moving);
   session.accumulateStill = checked('accumulateStill');
   session.svgfHistoryLimit = Math.max(0, Math.min(4096, Math.round(num('svgfHistoryLimit'))));
   session.nrcSpp = Math.max(1, Math.min(16, Math.round(num('nrcSpp')) || 1));
@@ -360,7 +369,7 @@ function frame(now: number): void {
   const t0 = performance.now();
   // OIDN is awaited inside frame(); one frame in flight.
   void l.session
-    .frame(fly.camera, { arms: armsOnScreen(), train: checked('train') })
+    .frame(fly.camera, { arms: armsOnScreen(), train: checked('train'), ...upscalerDelta(t0) })
     .then(() => {
       encodeDisplay(l);
       return l.session.device.queue.onSubmittedWorkDone();
@@ -475,7 +484,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 $('view').addEventListener('change', () => live?.session.cutNext());
-for (const id of ['scene', 'res', 'backend', 'trainLayout', 'maxDepth', 'displayScale']) $(id).addEventListener('change', () => void build());
+for (const id of ['scene', 'res', 'backend', 'trainLayout', 'maxDepth', 'displayScale', 'clampMoving']) $(id).addEventListener('change', () => void build());
 /** The denoiser selector: both arms switch together (same chain). */
 function applyDenoiser(): void {
   const v = value('denoiserSel');
@@ -581,6 +590,9 @@ if (args.get('stepsMoving')) $<HTMLInputElement>('stepsMoving').value = args.get
 if (args.get('upHistoryMoving')) $<HTMLInputElement>('upHistoryMoving').value = args.get('upHistoryMoving') as string;
 // ?upAutoExposure=1: the upscaler's own pre-exposure metering (the A/B of V344)
 if (args.get('upAutoExposure')) $<HTMLInputElement>('upAutoExposure').checked = args.get('upAutoExposure') === '1';
+// ?clampMoving=<luminance>: firefly clamp while the camera moves (issue #40, 0 = off)  ?upDelta=real|fixed: frame time handed to the upscaler
+if (args.get('clampMoving')) $<HTMLInputElement>('clampMoving').value = args.get('clampMoving') as string;
+if (args.get('upDelta') === 'real' || args.get('upDelta') === 'fixed') $<HTMLSelectElement>('upDelta').value = args.get('upDelta') as string;
 // ?denoiser=svgf|oidn|oidn-fast|oidn-std|none  ?oidnAux=albedo  ?stillSamples=8
 if (args.get('denoiser')) $<HTMLSelectElement>('denoiserSel').value = args.get('denoiser') as string;
 if (args.get('oidnAux')) $<HTMLSelectElement>('oidnAux').value = args.get('oidnAux') as string;
@@ -605,7 +617,7 @@ async function step(n: number): Promise<void> {
     while (busy) await new Promise((r) => setTimeout(r, 5));
     for (let i = 0; i < n; i++) {
       applyCacheSettings(l.session);
-      await l.session.frame(fly.camera, { arms: armsOnScreen(), train: checked('train') });
+      await l.session.frame(fly.camera, { arms: armsOnScreen(), train: checked('train'), ...upscalerDelta(performance.now()) });
       encodeDisplay(l);
       await l.session.device.queue.onSubmittedWorkDone();
     }

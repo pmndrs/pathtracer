@@ -49,6 +49,12 @@ export interface SessionOptions {
    */
   textureLod?: 'cone' | 0;
   textureConeScale?: number;
+  /**
+   * Issue #40 (c): build a second, clamped kernel for each arm (`integrator.sampleClamp: 'indirect'`, limit `max` in scene-referred luminance: the contributions that went through at
+   * least one scattering vertex are limited, the first-vertex direct light and directly seen emitters are not, so the frame planes still sum to the beauty) and let `setMovingClamp(on)`
+   * switch between the two kernels without a reset. Off by default: no second kernel is built, and nothing changes.
+   */
+  movingClamp?: { max: number };
 }
 
 export type ArmName = 'plain' | 'nrc';
@@ -56,7 +62,10 @@ export type ArmName = 'plain' | 'nrc';
 export class NrcPipelineSession {
   readonly adapter!: PtMegakernelAdapter;
   readonly device!: GPUDevice;
-  readonly plain!: PtMegakernel;
+  /** The plain arm's kernel that renders now: the base kernel, or the clamped one while `setMovingClamp(true)`. */
+  plain!: PtMegakernel;
+  private plainBase!: PtMegakernel;
+  private plainClamped: PtMegakernel | null = null;
   cache!: NrcCache;
   readonly arms!: Record<ArmName, PipelineArm>;
   readonly options!: SessionOptions;
@@ -114,12 +123,40 @@ export class NrcPipelineSession {
     const ps: PipelineSettings = { width: o.width, height: o.height, displayWidth: o.displayWidth, displayHeight: o.displayHeight, ...(o.denoiser ? { denoiser: o.denoiser } : {}), ...(o.upscaler ? { upscaler: o.upscaler } : {}), ...(o.denoise ? { denoise: o.denoise } : {}), ...(o.oidn ? { oidn: o.oidn } : {}), ...(o.reactive ? { reactive: o.reactive } : {}), ...(o.jitter ? { jitter: o.jitter } : {}) };
     if ((o.textureLod ?? 'cone') === 'cone') for (const k of [plain, cache.render]) k.setLimits({ ...limits, textureConeScale: NrcPipelineSession.coneScale(o) });
     const [pa, na] = await Promise.all([PipelineArm.create(device, ps, 'plain'), PipelineArm.create(device, ps, 'nrc')]);
-    return new NrcPipelineSession({ adapter, device, plain, cache, arms: { plain: pa, nrc: na }, options: o, bounds, inferDescription: cache.hash ? cache.description : arm.description });
+    let plainClamped: PtMegakernel | null = null;
+    if (o.movingClamp) {
+      const integrator = { sampleClamp: 'indirect' as const, sampleClampMax: o.movingClamp.max };
+      plainClamped = await adapter.createKernel({ integrator });
+      plainClamped.adoptFilm(plain);
+      plainClamped.setLimits({ ...limits, ...((o.textureLod ?? 'cone') === 'cone' ? { textureConeScale: NrcPipelineSession.coneScale(o) } : {}) });
+      await cache.createRenderVariant(integrator);
+    }
+    return new NrcPipelineSession({ adapter, device, plain, plainBase: plain, plainClamped, cache, arms: { plain: pa, nrc: na }, options: o, bounds, inferDescription: cache.hash ? cache.description : arm.description });
   }
 
   static limits(o: SessionOptions): { maxDepth: number; rrStartDepth?: number } {
     const rr = o.scene.integrator.rrStartDepth;
     return { maxDepth: o.maxDepth ?? o.scene.integrator.maxDepth, ...(rr ? { rrStartDepth: rr } : {}) };
+  }
+
+  /** True while the clamped kernels render (`options.movingClamp`; `setMovingClamp`). */
+  get movingClampActive(): boolean {
+    return this.plainClamped !== null && this.plain === this.plainClamped;
+  }
+
+  /**
+   * Issue #40 (c): render with the clamped kernels (true) or the plain ones (false), from the next frame. The frame counter, cameras, seed, accumulator, frame planes, the NRC network,
+   * its hook buffers and both arms' denoiser / upscaler history are shared, so the switch resets nothing. A no-op without `options.movingClamp`. The NRC cache's inline training paths
+   * run in the render kernel, so while the clamp is on their targets are clamped too (the hook reads the same radiance the pixel gets): training should not see it, but cannot yet.
+   */
+  setMovingClamp(on: boolean): void {
+    if (!this.plainClamped) return;
+    const next = on ? this.plainClamped : this.plainBase;
+    if (next !== this.plain) {
+      next.adoptFrameState(this.plain);
+      this.plain = next;
+    }
+    this.cache.useRenderVariant(on);
   }
 
   /** A camera cut on the next frame: zero motion, and both arms drop their denoiser and upscaler history. */
@@ -166,7 +203,7 @@ export class NrcPipelineSession {
    * sends the raw image to the upscaler. An arm whose OIDN still frame is held for this camera neither traces nor denoises.
    * Returns the arms that rendered.
    */
-  async frame(camera: PtLookAtCamera, o: { arms?: readonly ArmName[]; train?: boolean; denoise?: boolean } = {}): Promise<ArmName[]> {
+  async frame(camera: PtLookAtCamera, o: { arms?: readonly ArmName[]; train?: boolean; denoise?: boolean; deltaTime?: number } = {}): Promise<ArmName[]> {
     this.retrace(o.arms ?? ['plain', 'nrc']); // before the kernels learn about this frame: they still hold last frame's camera and jitter
     this.setCamera(camera); // first: a cut resets the arms, which releases a held frame
     const arms = (o.arms ?? ['plain', 'nrc']).filter((a) => o.denoise === false || !this.arms[a].heldFor(camera));
@@ -175,7 +212,7 @@ export class NrcPipelineSession {
     if (arms.includes('plain')) this.encodePlain(encoder, key);
     if (arms.includes('nrc')) this.encodeCache(encoder, o.train !== false, key && key + '/' + this.cache.warming);
     this.device.queue.submit([encoder.finish()]);
-    for (const a of arms) await this.arms[a].post(camera, { progressiveInput: this.accumulateStill, ...(o.denoise === false ? { denoise: false } : {}) });
+    for (const a of arms) await this.arms[a].post(camera, { progressiveInput: this.accumulateStill, ...(o.denoise === false ? { denoise: false } : {}), ...(o.deltaTime !== undefined ? { deltaTime: o.deltaTime } : {}) });
     return arms;
   }
 
@@ -348,6 +385,7 @@ export class NrcPipelineSession {
   destroy(): void {
     for (const g of Object.values(this.grad)) g?.destroy();
     this.counterCopy?.destroy();
+    this.plainClamped?.destroy();
     this.arms.plain.destroy();
     this.arms.nrc.destroy();
     this.cache.destroy();
