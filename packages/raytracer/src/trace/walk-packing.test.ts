@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { traceModuleWgsl } from '@pmndrs/bvh';
 import { buildCaps } from '../caps/index.ts';
 import { rtModuleStorageBuffers, rtModuleWgsl, rtSceneEntries, rtSceneStorageBuffers, rtWalkEntries, rtWalkStorageBuffers, sceneFormatOf, stripWgslComments } from './modules.ts';
-import { rtPackWalkAccess } from './walk-packing.ts';
+import { rtPackWalkAccess, rtSharedLayout } from './walk-packing.ts';
+import { SHARED_TABLE_BASE_VEC4S } from '../scene/constants.ts';
+import { rtPackSceneAccess, rtSceneBufferBindings } from '../scene/scene-wgsl.ts';
+import { rtSceneCopyLayoutEntries } from '../scene/gpu.ts';
 
 const caps = buildCaps({ features: new Set(['subgroups']), limits: {} }, new Set());
 const NAMES = /bvhTrace(?:Nodes|Triangles|TopLevel|Positions)\b/g;
@@ -99,5 +102,89 @@ describe('packed walk module and the storage-buffer budget', () => {
     expect(rtSceneStorageBuffers({ format: indexed, scenePacking: 'packed', walkPacking: 'packed' })).toBe(2);
     expect(rtSceneStorageBuffers({ format: indexed, copy: false })).toBe(4);
     expect(rtSceneStorageBuffers({ format: records, scenePacking: 'packed', walkPacking: 'packed', copy: false })).toBe(1);
+  });
+});
+
+describe('shared walk + scene copy buffer (issue #36 option 2)', () => {
+  const layout = { normals: true, uvs: true, positions: true };
+  const scene = { slot: { group: 1, firstBinding: 0 }, layout };
+
+  it('the module declares ONE storage buffer, walk and scene copy included, and names none of the old buffers', () => {
+    for (const nodeFormat of FORMATS) {
+      for (const shade of [false, true]) {
+        const code = rtModuleWgsl(caps, { nodeFormat, walkPacking: 'shared', scene, ...(shade ? { shade: true } : {}) });
+        expect(code.match(/var<storage[^;]*;/g), `${nodeFormat} shade=${shade}`).toEqual(['var<storage, read> rtShared: array<vec4u>;']);
+        expect(code.match(NAMES)).toBeNull();
+        expect(code).not.toMatch(/\brtScene(?:Table|Data)?\b/);
+        expect(code).toMatch(/rtShared\[rtShared\[1\]\[0\] \+ \(i >> 2u\)\]\[i & 3u\]/);
+        expect(code).toMatch(/rtShared\[(?:record \+ 7u|\w+) \+ 2u\]/);
+      }
+    }
+    const indexed = rtModuleWgsl(caps, { triangleLeaves: 'indexed', walkPacking: 'shared', scene });
+    expect(indexed.match(/var<storage[^;]*;/g)?.length).toBe(1);
+  });
+
+  it('the walk binding sits at traceSlot', () => {
+    const code = rtModuleWgsl(caps, { walkPacking: 'shared', traceSlot: { group: 0, firstBinding: 3 }, scene });
+    expect(code).toContain('@group(0) @binding(3) var<storage, read> rtShared: array<vec4u>;');
+  });
+
+  it('needs a scene, and a scene built for shared needs a shared module', () => {
+    expect(() => rtModuleWgsl(caps, { walkPacking: 'shared' })).toThrow(/needs the scene option/);
+    expect(() => rtModuleWgsl(caps, { scene: { ...scene, packing: 'shared' } })).toThrow(/needs walkPacking: 'shared'/);
+  });
+
+  it('is off by default: split and packed modules are what they were without the option', () => {
+    expect(rtModuleWgsl(caps, { walkPacking: 'split', scene })).toBe(rtModuleWgsl(caps, { scene }));
+  });
+
+  it('rtPackSceneAccess(shared) reads the table 2 vec4s in, and keeps the data accessor', () => {
+    expect(rtPackSceneAccess('let a = rtSceneTable[2].z;', 'shared')).toBe('let a = rtShared[4u].z;');
+    expect(rtPackSceneAccess('let a = rtSceneTable[i & 3u];', 'shared')).toBe('let a = rtShared[(i & 3u) + 2u];');
+    expect(rtPackSceneAccess('rtSceneData[rtSceneTable[record + 7u].x + triangle]', 'shared')).toBe('rtSceneWord(rtShared[record + 7u + 2u].x + triangle)');
+  });
+
+  it('the budget: 1 storage buffer in all, every leaf format', () => {
+    const shared = (extra: object = {}) => ({ walkPacking: 'shared' as const, scene, ...extra });
+    expect(rtModuleStorageBuffers(shared())).toBe(1);
+    expect(rtModuleStorageBuffers(shared({ triangleLeaves: 'indexed' }))).toBe(1);
+    expect(rtModuleStorageBuffers(shared({ scene: { ...scene, packing: 'split' } }))).toBe(1);
+    expect(rtWalkEntries({ walkPacking: 'shared' }).length + rtSceneEntries('shared').length).toBe(1);
+    expect(rtSceneEntries('shared')).toEqual([]);
+    expect(rtSceneStorageBuffers({ format: sceneFormatOf({ triangleLeaves: 'indexed' }), walkPacking: 'shared', scenePacking: 'shared' })).toBe(1);
+    expect(rtSceneStorageBuffers({ format: sceneFormatOf({}), walkPacking: 'shared' })).toBe(1);
+    expect(rtSceneStorageBuffers({ format: sceneFormatOf({}), walkPacking: 'shared', copy: false })).toBe(1);
+  });
+
+  it('scene copy layout entries: no buffers, textures from the first binding', () => {
+    const textures = { buckets: [{ width: 4, height: 4, colorSpace: 'srgb', wrap: 'repeat', layers: 1, mipLevels: 1 }] } as never;
+    expect(rtSceneBufferBindings('shared')).toBe(0);
+    expect(rtSceneCopyLayoutEntries(0, undefined, 'shared')).toEqual([]);
+    expect(rtSceneCopyLayoutEntries(2, textures, 'shared').map((e) => e.binding)).toEqual([2, 3]);
+    expect(rtSceneCopyLayoutEntries(2, textures, 'packed').map((e) => e.binding)).toEqual([2, 3, 4]);
+    const code = rtModuleWgsl(caps, { walkPacking: 'shared', scene: { ...scene, textures, layout: { ...layout } } });
+    expect(code).toMatch(/@group\(1\) @binding\(0\) var rtTex0: texture_2d_array<f32>;/);
+    expect(code).toMatch(/@group\(1\) @binding\(1\) var rtSmp0: sampler;/);
+  });
+});
+
+describe('rtSharedLayout', () => {
+  it('puts the table at a compile-time base, then the data, then the walk parts; the header says where', () => {
+    const l = rtSharedLayout(4 * 10, 4 * 7 + 1, [160, 320, 48, 0]);
+    expect(l.tableBase).toBe(SHARED_TABLE_BASE_VEC4S);
+    expect(l.dataBase).toBe(2 + 10);
+    expect(l.walkBases).toEqual([12 + 8, 12 + 8 + 10, 12 + 8 + 10 + 20, 0]);
+    expect(l.totalVec4s).toBe(12 + 8 + 10 + 20 + 3);
+    expect(Array.from(l.header)).toEqual([...l.walkBases, l.dataBase, l.tableBase, 4 * 7 + 1, l.totalVec4s]);
+    expect(l.byteLength).toBe(l.totalVec4s * 16);
+  });
+  it('parts do not overlap', () => {
+    const l = rtSharedLayout(4 * 3, 5, [100, 200, 300, 400]);
+    const b = l.walkBases as number[];
+    expect(b[0]).toBe(l.dataBase + 2);
+    expect(b[1]).toBe((b[0] as number) + 7);
+    expect(b[2]).toBe((b[1] as number) + 13);
+    expect(b[3]).toBe((b[2] as number) + 19);
+    expect(l.totalVec4s).toBe((b[3] as number) + 25);
   });
 });

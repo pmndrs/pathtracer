@@ -115,7 +115,7 @@ async function main() {
     staging.unmap();
 
     const pt = await PtMegakernel.create(device, caps, {
-      format: sceneFormatOf(provider.traceBuffers), layout: provider.sceneCopy.layout, scenePacking: provider.sceneCopyBuffers.packing,
+      format: sceneFormatOf(provider.traceBuffers), layout: provider.sceneCopy.layout, scenePacking: provider.sceneCopyBuffers.packing as 'split' | 'packed',
     });
     pt.setScene(provider.traceBuffers, provider.sceneCopyBuffers);
     pt.setFilm(size, size);

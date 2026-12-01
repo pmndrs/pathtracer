@@ -380,7 +380,7 @@ async function runScene(device: GPUDevice, caps: Caps, refl: Refl, desc: SceneDe
       layerThickness: 1e-6, transmissionTint: true,
     };
     const pt = await PtMegakernel.create(device, caps, {
-      format: sceneFormatOf(providerB.traceBuffers), layout: providerB.sceneCopy.layout, scenePacking: providerB.sceneCopyBuffers.packing,
+      format: sceneFormatOf(providerB.traceBuffers), layout: providerB.sceneCopy.layout, scenePacking: providerB.sceneCopyBuffers.packing as 'split' | 'packed',
       integrator: materials ? { materials } : {}, label: `reflections-ab pt ${name} ${mode}`,
     });
     pt.setScene(providerB.traceBuffers, providerB.sceneCopyBuffers);

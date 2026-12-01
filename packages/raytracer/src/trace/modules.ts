@@ -14,7 +14,7 @@ import { DEFAULT_BATCH_WORKGROUP_SIZE, STORAGE_BUFFER_BUDGET, type BatchWorkgrou
 import { surfaceVertexOffsets, type SurfaceLayout } from './surface-table.ts';
 import { RT_CORE_WGSL, rtBatchArgsWgsl, rtBatchWgsl, rtSurfaceWgsl } from './wgsl-source.ts';
 import { RT_INTERVAL_WGSL } from './interval.ts';
-import { DEFAULT_SCENE_PACKING, SCENE_HEADER_VEC4S, sceneCopyStorageBuffers, type SceneCopyPacking } from '../scene/constants.ts';
+import { DEFAULT_SCENE_PACKING, SCENE_HEADER_VEC4S, sceneCopyStorageBuffers, type SceneCopyBinding, type SceneCopyPacking } from '../scene/constants.ts';
 import { rtPackSceneAccess, rtSceneWgsl, rtTextureTableEnable } from '../scene/scene-wgsl.ts';
 import type { TextureLayout } from '../scene/texture.ts';
 import { rtShadeWgsl } from '../shade/shade-wgsl.ts';
@@ -74,6 +74,9 @@ export interface RtWalkOptions extends SceneFormat {
   /**
    * `'split'` (default): bvh's own bindings, nodes + triangles + top level (+ positions with indexed leaves) = 3 (4) storage buffers.
    * `'packed'` (issue #36): ONE `rtWalk` buffer made by `rtPackWalk` / `buildGpuScene({ walkPacking: 'packed' })`; the module reads it through a header.
+   * `'shared'` (issue #36 option 2): ONE `rtShared` buffer for the walk AND the scene copy (`rtPackShared`, `buildGpuScene({ walkPacking: 'shared' })`), so the whole
+   * module needs 1 storage buffer. Needs `scene` (its `packing` is ignored: it reads the shared buffer, `rtSceneEntries('shared')` is empty and its textures start
+   * at the scene slot's `firstBinding`); the walk's binding is at `traceSlot`.
    */
   walkPacking?: WalkPacking;
 }
@@ -85,7 +88,7 @@ export interface RtModuleOptions extends RtWalkOptions {
    * Include the scene copy (D4): `rtSurface` (unless `surface: false`), `rtMaterial` and the light functions, over the scene
    * copy's two bindings at `slot` (`rtSceneEntries`). `layout` is `SceneCopy.layout`. Default: no scene, no `rtSurface`.
    */
-  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
+  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. `shared` (what `GpuScene.packing` says with `walkPacking: 'shared'`) needs `walkPacking: 'shared'` too. */ packing?: SceneCopyBinding } | false;
   /**
    * Add L2 `rtShade` (P1.3, `shade/`): one-bounce shading with a hook for the indirect term. Needs `scene` with surface, materials and lights;
    * it adds the light point sampling (`rtSampleLightLi`, as `scene.sampling`), so do not append `rtLightSampleWgsl()` yourself. `true` = defaults.
@@ -318,7 +321,11 @@ function coreDefines(options: RtModuleOptions): Defines {
 
 function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): string {
   const walk = bvhWalk(options);
-  let source = `${(options.walkPacking ?? DEFAULT_WALK_PACKING) === 'packed' ? rtPackWalkAccess(walk) : walk}\n${RT_CORE_WGSL}`;
+  const walkPacking = options.walkPacking ?? DEFAULT_WALK_PACKING;
+  const shared = walkPacking === 'shared';
+  if (!shared && options.scene && options.scene.packing === 'shared') throw new Error("rtModuleWgsl: scene packing 'shared' (a scene built with walkPacking 'shared') needs walkPacking: 'shared' in the module options too");
+  if (shared && !options.scene) throw new Error("rtModuleWgsl: walkPacking 'shared' puts the scene copy in the walk's buffer: it needs the scene option (use 'packed' for a walk-only module)");
+  let source = `${walkPacking === 'packed' ? rtPackWalkAccess(walk) : shared ? rtPackWalkAccess(walk, 'rtShared') : walk}\n${RT_CORE_WGSL}`;
   if (options.intervals) source += RT_INTERVAL_WGSL;
   const layout = surfaceLayoutOf(options);
   if (options.scene) {
@@ -327,7 +334,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
     if (shade && (options.scene.surface === false || options.scene.materials === false || options.scene.lights === false)) {
       throw new Error('rtModuleWgsl: shade needs scene surface, materials and lights');
     }
-    source += rtSceneWgsl({ group: slot.group, firstBinding: slot.firstBinding, materials: options.scene.materials, lights: options.scene.lights, sampling: options.scene.sampling || shade, textures: options.scene.textures, packing: options.scene.packing });
+    source += rtSceneWgsl({ group: slot.group, firstBinding: slot.firstBinding, materials: options.scene.materials, lights: options.scene.lights, sampling: options.scene.sampling || shade, textures: options.scene.textures, packing: shared ? 'shared' : options.scene.packing });
   } else if (options.shade) {
     throw new Error('rtModuleWgsl: shade needs the scene copy (scene option)');
   }
@@ -339,7 +346,8 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
   }
   if (options.shade) source += rtShadeWgsl(options.shade === true ? {} : options.shade);
   // The surface and shade text is written against the split bindings: point it at the packed buffer (the scene part already is).
-  if (options.scene && (options.scene.packing ?? DEFAULT_SCENE_PACKING) === 'packed') source = rtPackSceneAccess(source);
+  if (shared) source = rtPackSceneAccess(source, 'shared');
+  else if (options.scene && (options.scene.packing ?? DEFAULT_SCENE_PACKING) === 'packed') source = rtPackSceneAccess(source);
   return source;
 }
 
@@ -364,22 +372,22 @@ export function rtModuleWgsl(caps: Caps, options: RtModuleOptions = {}): string 
  * `rtWalk` entry with `walkPacking: 'packed'`. Pass the same object you gave `rtModuleWgsl` (`GpuScene.format` plus `walkPacking`).
  */
 export function rtWalkEntries(options: RtWalkOptions = {}): readonly ModuleBindingEntry[] {
-  if ((options.walkPacking ?? DEFAULT_WALK_PACKING) === 'packed') return [{ visibility: 0x4 /* GPUShaderStage.COMPUTE */, buffer: { type: 'read-only-storage' } }];
+  if ((options.walkPacking ?? DEFAULT_WALK_PACKING) !== 'split') return [{ visibility: 0x4 /* GPUShaderStage.COMPUTE */, buffer: { type: 'read-only-storage' } }];
   return traceModuleEntries({ triangleLeaves: sceneFormatOf(options).triangleLeaves });
 }
 
-/** The scene copy's bindings, in order: table, data (one binding, the packed buffer, with `packing: 'packed'`). */
-export function rtSceneEntries(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): readonly ModuleBindingEntry[] {
+/** The scene copy's bindings, in order: table, data (one binding, the packed buffer, with `packing: 'packed'`; none with `'shared'`: the walk's buffer holds it). */
+export function rtSceneEntries(packing: SceneCopyBinding = DEFAULT_SCENE_PACKING): readonly ModuleBindingEntry[] {
   const entry: ModuleBindingEntry = { visibility: 0x4 /* GPUShaderStage.COMPUTE */, buffer: { type: 'read-only-storage' } };
-  return packing === 'packed' ? [entry] : [entry, entry];
+  return packing === 'shared' ? [] : packing === 'packed' ? [entry] : [entry, entry];
 }
 
 /**
  * Storage buffers the walk adds to a kernel: 3 (nodes, triangles, top level), 4 with `triangleLeaves: 'indexed'` (positions), 1 with
- * `walkPacking: 'packed'` (either leaf format). Equals `rtWalkEntries(options).length`.
+ * `walkPacking: 'packed'` or `'shared'` (either leaf format). Equals `rtWalkEntries(options).length`.
  */
 export function rtWalkStorageBuffers(options: RtWalkOptions = {}): number {
-  if ((options.walkPacking ?? DEFAULT_WALK_PACKING) === 'packed') return WALK_PACKED_STORAGE_BUFFERS;
+  if ((options.walkPacking ?? DEFAULT_WALK_PACKING) !== 'split') return WALK_PACKED_STORAGE_BUFFERS;
   return sceneFormatOf(options).triangleLeaves === 'indexed' ? STORAGE_BUFFER_BUDGET.walkIndexed : STORAGE_BUFFER_BUDGET.walk;
 }
 
@@ -387,11 +395,11 @@ export function rtWalkStorageBuffers(options: RtWalkOptions = {}): number {
  * THE number for a host kernel: the storage buffers `rtModuleWgsl(caps, options)` adds to ONE compute stage, i.e. what to add to your own
  * bindings when you paste the module into a kernel (a default WebGPU device allows 8 per stage; Chrome on Apple GPUs 10).
  * It is `rtWalkStorageBuffers(options)` (3; 4 with indexed leaves; 1 with `walkPacking: 'packed'`) plus the scene copy's (`scene.packing`: 2 split,
- * 1 packed; 0 without `scene`). Textures are not storage buffers; `rtShade` and the light sampling add none. Pass the same options you pass to
+ * 1 packed; 0 without `scene`, and 0 with `walkPacking: 'shared'`, whose one buffer holds both: 1 in all). Textures are not storage buffers; `rtShade` and the light sampling add none. Pass the same options you pass to
  * `rtModuleWgsl`, and compare it with `rtWalkEntries` / `rtSceneEntries` (`.length`), which the bind group layouts are made of.
  */
 export function rtModuleStorageBuffers(options: RtModuleOptions = {}): number {
-  return rtWalkStorageBuffers(options) + (options.scene ? sceneCopyStorageBuffers(options.scene.packing) : 0);
+  return rtWalkStorageBuffers(options) + (options.scene ? sceneCopyStorageBuffers(options.walkPacking === 'shared' ? 'shared' : options.scene.packing) : 0);
 }
 
 /**
@@ -399,8 +407,8 @@ export function rtModuleStorageBuffers(options: RtModuleOptions = {}): number {
  * known BEFORE any kernel is compiled: `format` carries the leaf format (`triangleLeaves`), so an indexed scene's extra positions binding is
  * counted. `scenePacking` and `walkPacking` default as in `rtModuleWgsl`; `copy: false` leaves the scene copy out (a walk-only kernel).
  */
-export function rtSceneStorageBuffers(scene: { format: SceneFormat; scenePacking?: SceneCopyPacking; walkPacking?: WalkPacking; copy?: boolean }): number {
-  return rtWalkStorageBuffers({ ...scene.format, ...(scene.walkPacking ? { walkPacking: scene.walkPacking } : {}) }) + (scene.copy === false ? 0 : sceneCopyStorageBuffers(scene.scenePacking));
+export function rtSceneStorageBuffers(scene: { format: SceneFormat; scenePacking?: SceneCopyBinding; walkPacking?: WalkPacking; copy?: boolean }): number {
+  return rtWalkStorageBuffers({ ...scene.format, ...(scene.walkPacking ? { walkPacking: scene.walkPacking } : {}) }) + (scene.copy === false ? 0 : sceneCopyStorageBuffers(scene.walkPacking === 'shared' ? 'shared' : scene.scenePacking));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
