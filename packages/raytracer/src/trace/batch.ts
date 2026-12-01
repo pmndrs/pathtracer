@@ -14,6 +14,7 @@ import {
   rtBatchArgsKernelWgsl,
   rtBatchEntries,
   rtBatchKernelWgsl,
+  RT_BATCH_TRIP_BINDING,
   rtWalkEntries,
   resolveBatchOptions,
   sceneFormatOf,
@@ -24,10 +25,13 @@ import {
 } from './modules.ts';
 import { BATCH_PARAMS_BYTES, dispatchGrid, packBatchParams, resultBytes } from './records.ts';
 import { rtCreateComputePipelineAsync } from './wgsl-source-map.ts';
+import { RT_TRIP_LOG_BYTES, rtDecodeTripLog, rtTripLogInitial, type RtTripLog } from './walk-trip.ts';
 
 // GPUBufferUsage bits, spelled out so this module loads in Node (tests) where the WebGPU globals do not exist.
 const STORAGE = 0x80; // GPUBufferUsage.STORAGE
 const COPY_DST = 0x8; // GPUBufferUsage.COPY_DST
+const COPY_SRC = 0x4; // GPUBufferUsage.COPY_SRC
+const MAP_READ = 0x1; // GPUBufferUsage.MAP_READ
 const UNIFORM = 0x40; // GPUBufferUsage.UNIFORM
 const INDIRECT = 0x100; // GPUBufferUsage.INDIRECT
 
@@ -111,6 +115,8 @@ export class RtBatchTracer {
   private readonly sceneGroups = new WeakMap<TraceSceneBuffers, GPUBindGroup>();
   private readonly shapes = new Map<string, BatchShape>();
   private readonly owned: GPUBuffer[] = [];
+  /** The trip log (`walkTripBudget`): 16 bytes the kernel adds to, null without the option. Read it with `readTripLog()`. */
+  readonly tripLog: GPUBuffer | null;
 
   private constructor(
     device: GPUDevice,
@@ -131,6 +137,11 @@ export class RtBatchTracer {
     this.ioLayout = ioLayout;
     this.argsPipeline = argsPipeline;
     this.resultBytes = resultBytes(options.mode, options.hitRecord);
+    this.tripLog = options.walkTripBudget === null ? null : device.createBuffer({ label: `${label} trip log`, size: RT_TRIP_LOG_BYTES, usage: STORAGE | COPY_DST | COPY_SRC });
+    if (this.tripLog) {
+      this.owned.push(this.tripLog);
+      this.resetTripLog();
+    }
   }
 
   static async create(device: GPUDevice, caps: Caps, options: RtBatchTracerOptions): Promise<RtBatchTracer> {
@@ -177,6 +188,29 @@ export class RtBatchTracer {
       const [x, y] = dispatchGrid(batch.count as number, this.options.workgroupSize, this.options.maxWorkgroupsPerDimension);
       pass.dispatchWorkgroups(x, y);
     }
+  }
+
+  /** Zeroes the trip log (`walkTripBudget` only). Call before a frame you want to count; it is a queue write, ordered before the next submit. */
+  resetTripLog(): void {
+    if (!this.tripLog) throw new Error(`${this.label}: no trip log (create the tracer with walkTripBudget)`);
+    this.device.queue.writeBuffer(this.tripLog, 0, rtTripLogInitial());
+  }
+
+  /**
+   * Reads the trip log (`walkTripBudget` only): how many walks ran to the step budget since `resetTripLog()`. A readback: call it after a
+   * frame (or a validation run), never inside a frame loop.
+   */
+  async readTripLog(): Promise<RtTripLog> {
+    if (!this.tripLog) throw new Error(`${this.label}: no trip log (create the tracer with walkTripBudget)`);
+    const staging = this.device.createBuffer({ label: `${this.label} trip log read`, size: RT_TRIP_LOG_BYTES, usage: MAP_READ | COPY_DST });
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(this.tripLog, 0, staging, 0, RT_TRIP_LOG_BYTES);
+    this.device.queue.submit([encoder.finish()]);
+    await staging.mapAsync(1 /* GPUMapMode.READ */);
+    const words = new Uint32Array(staging.getMappedRange().slice(0));
+    staging.unmap();
+    staging.destroy();
+    return rtDecodeTripLog(words);
   }
 
   /** Frees the uniforms and args buffers the tracer made. The caller's buffers are untouched. */
@@ -250,6 +284,7 @@ export class RtBatchTracer {
     entries.push({ binding: 2, resource: { buffer: batch.results } }, { binding: 3, resource: { buffer: params } });
     if (counted) entries.push({ binding: 4, resource: { buffer: counted } });
     if (batch.cones) entries.push({ binding: 5, resource: { buffer: batch.cones.cones } }, { binding: 6, resource: { buffer: batch.cones.widths } });
+    if (this.tripLog) entries.push({ binding: RT_BATCH_TRIP_BINDING, resource: { buffer: this.tripLog } });
     const shape: BatchShape = { params, io: this.device.createBindGroup({ label: `${this.label} io`, layout: this.ioLayout, entries }) };
     if (counted) {
       const args = this.device.createBuffer({ label: `${this.label} indirect args`, size: 16, usage: STORAGE | INDIRECT });
