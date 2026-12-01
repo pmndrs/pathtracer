@@ -138,7 +138,7 @@ describe('SceneDesc -> scene copy', () => {
     const { copy } = buildSceneCopyFromDesc(sponzaWhite, { resolveFile: () => tessellateQuad([20, 20]) });
     expect(copy.triangleLightCount).toBe(0);
     const sun = copy.lights[copy.sunLight] as RtSunLight;
-    const d = sponzaWhite.lights![0]!.direction;
+    const d = (sponzaWhite.lights![0] as { direction: readonly number[] }).direction;
     d.forEach((v, k) => expect(sun.direction[k]!).toBeCloseTo(-v, 6));
     expect(sun.irradiance).toEqual([50, 46, 40]);
     expect(sun.angularRadius).toBeCloseTo(0.00465, 8);

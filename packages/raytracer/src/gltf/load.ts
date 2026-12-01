@@ -4,14 +4,14 @@
  * One mesh and one instance per glTF material (the triangles of every node that uses it, baked to world space, `gltfSceneFromJson`), one
  * scene-copy material per glTF material (`gltfMaterialToOpenPbr` -> `openPbrToRtMaterial`), plus the glTF default material when a primitive
  * has none. Textures: base colour, metallic-roughness, normal and emissive images, decoded to RGBA8 (row 0 = top). The first
- * `KHR_lights_punctual` directional light becomes the sun; point and spot lights are listed in `notes`. No environment: set
+ * `KHR_lights_punctual` directional light becomes the sun; point and spot lights become `punctualLights` (delta lights in the scene copy: the kernel needs `integrator.punctual`, which `ptSceneOptions` sets from the scene). No environment: set
  * `input.environment` yourself.
  *
  * Images are decoded with `createImageBitmap` + `OffscreenCanvas` by default (browsers and workers): 8 bits per channel, no colour-space
  * conversion, no premultiplication on the bitmap. A 2D canvas may still premultiply internally, so the colour of nearly transparent texels
  * can lose precision; pass `decodeImage` for an exact decoder (and in Node, where there is no default).
  */
-import type { SunInput } from '../scene/lights.ts';
+import type { PunctualLightInput, SunInput } from '../scene/lights.ts';
 import type { RtMaterialInput } from '../scene/material.ts';
 import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh } from '../scene/scene-copy.ts';
 import type { TextureInput } from '../scene/texture.ts';
@@ -49,6 +49,8 @@ export interface GltfSceneInput extends SceneCopyInput {
   materials: RtMaterialInput[];
   textures?: TextureInput[];
   sun: SunInput | null;
+  /** `KHR_lights_punctual` point and spot lights (absent when the file has none). */
+  punctualLights?: PunctualLightInput[];
   /** Name of each entry of `materials` (the glTF material name, `material<i>`, or `glTF default material`). */
   materialNames: string[];
   /** Perspective cameras of the file, in node order (look-at form: hand one to the path tracer's `setCamera`). */
@@ -207,7 +209,7 @@ export function gltfSceneToInput(scene: GltfScene, images: ReadonlyMap<number, G
   if (scene.lights.length > 1) notes.push(`${scene.lights.length} directional lights: the scene copy holds one sun, the first is used`);
   if (scene.unsupportedLights.length) notes.push(`lights not mapped: ${scene.unsupportedLights.join(', ')}`);
   return {
-    meshes, instances, materials, materialNames, ...(textures.length ? { textures } : {}), sun, environment: null,
+    meshes, instances, materials, materialNames, ...(textures.length ? { textures } : {}), sun, ...(scene.punctual.length ? { punctualLights: scene.punctual.map((p): PunctualLightInput => (p.type === 'point' ? { type: 'point', position: p.position, intensity: p.intensity } : { type: 'spot', position: p.position, direction: p.direction, intensity: p.intensity, innerConeAngle: p.innerConeAngle, outerConeAngle: p.outerConeAngle })) } : {}), environment: null,
     cameras: scene.cameras, bounds: scene.stats.bounds, notes, gltf: scene,
   };
 }
