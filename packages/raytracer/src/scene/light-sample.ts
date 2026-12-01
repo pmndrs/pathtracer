@@ -19,7 +19,7 @@
  * Carlo estimates against closed forms, the `pt-check` page compares the GPU against it.
  */
 import type { RtEnvironmentLight, RtLight, RtSunLight, RtTriangleLight, Vec3Tuple } from './lights.ts';
-import { ENV_TEXEL_WORDS } from './env-map.ts';
+import { ENV_TEXEL_WORDS, type EnvSampler } from './env-map.ts';
 import { LUMA } from './constants.ts';
 
 export type Rgb = [number, number, number];
@@ -202,10 +202,105 @@ export interface LightSampleWgslOptions {
   envMap?: boolean;
   /** With `envMap`: sample the map by its luminance (`true`) or uniformly over the sphere (`false`, the A/B baseline). Default true. */
   envImportance?: boolean;
+  /**
+   * With `envMap` and `envImportance`: how a direction is drawn (P2.8a, env-map.ts): `cdf` (default: binary searches over the marginal and
+   * conditional CDFs), `alias2d` (one alias table over the pixels) or `aliasHier` (alias over rows, then over the columns of the row). The
+   * scene copy must be built with the same `envSampler`. The density `rtEnvMapPdf` and the lookup do not depend on it.
+   */
+  envSampler?: EnvSampler;
 }
 
+/** The `rtSampleEnvMap` part of `rtEnvMapWgsl`; the `cdf` text is the original one (default kernels stay byte-identical). */
+function envSampleWgsl(sampler: EnvSampler): string {
+  if (sampler === 'alias2d') return ENV_ALIAS_2D_WGSL;
+  if (sampler === 'aliasHier') return ENV_ALIAS_HIER_WGSL;
+  return `fn rtEnvSearch(base: u32, stride: u32, n: u32, u: f32) -> u32 {
+    var lo = 0u;
+    var hi = n - 1u;
+    while (lo < hi) {
+        let mid = (lo + hi) >> 1u;
+        if (bitcast<f32>(rtSceneData[base + mid * stride]) > u) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    return lo;
+}
+
+fn rtEnvCdfFrac(base: u32, stride: u32, k: u32, u: f32) -> f32 {
+    let lo = select(0.0, bitcast<f32>(rtSceneData[base + (k - 1u) * stride]), k > 0u);
+    let hi = bitcast<f32>(rtSceneData[base + k * stride]);
+    return select(0.5, clamp((u - lo) / (hi - lo), 0.0, 0.99999994), hi > lo);
+}
+
+fn rtSampleEnvMap(e: RtEnvironment, u: vec2f) -> RtLightLi {
+    let j = rtEnvSearch(e.mapBase, 1u, e.mapH, u.y);
+    let dv = rtEnvCdfFrac(e.mapBase, 1u, j, u.y);
+    let rowBase = e.mapBase + e.mapH + j * e.mapW * ${ENV_TEXEL_WORDS}u + 3u;
+    let i = rtEnvSearch(rowBase, ${ENV_TEXEL_WORDS}u, e.mapW, u.x);
+    let du = rtEnvCdfFrac(rowBase, ${ENV_TEXEL_WORDS}u, i, u.x);
+    let phi = RT_TWO_PI * (f32(i) + du) / f32(e.mapW);
+    let theta = RT_PI * (f32(j) + dv) / f32(e.mapH);
+    let st = sin(theta);
+    let wi = rtEnvFromMap(e, vec3f(st * sin(phi), cos(theta), -st * cos(phi)));
+    return RtLightLi(wi, 3.0e38, vec3f(0.0), rtEnvPixelPdf(e, i, j, st), vec3f(0.0), false, rtEnvMapLookup(e, wi) * e.scale, true);
+}
+
+`;
+}
+
+const ENV_ALIAS_PICK_WGSL = /* wgsl */ `struct RtEnvPick {
+    index: u32,
+    frac: f32,
+}
+
+fn rtEnvAliasDecide(at: u32, k: u32, c: f32) -> RtEnvPick {
+    let prob = bitcast<f32>(rtSceneData[at + k * 2u]);
+    if (c < prob) {
+        return RtEnvPick(k, min(c / prob, 0.99999994));
+    }
+    return RtEnvPick(rtSceneData[at + k * 2u + 1u], clamp((c - prob) / (1.0 - prob), 0.0, 0.99999994));
+}
+
+fn rtEnvAliasPick(at: u32, n: u32, u: f32) -> RtEnvPick {
+    let t = u * f32(n);
+    let k = min(u32(t), n - 1u);
+    return rtEnvAliasDecide(at, k, clamp(t - f32(k), 0.0, 0.99999994));
+}
+
+fn rtEnvSampleAt(e: RtEnvironment, i: u32, j: u32, du: f32, dv: f32) -> RtLightLi {
+    let phi = RT_TWO_PI * (f32(i) + clamp(du, 0.000244140625, 0.999755859375)) / f32(e.mapW);
+    let theta = RT_PI * (f32(j) + clamp(dv, 0.000244140625, 0.999755859375)) / f32(e.mapH);
+    let st = sin(theta);
+    let wi = rtEnvFromMap(e, vec3f(st * sin(phi), cos(theta), -st * cos(phi)));
+    return RtLightLi(wi, 3.0e38, vec3f(0.0), rtEnvPixelPdf(e, i, j, st), vec3f(0.0), false, rtEnvMapLookup(e, wi) * e.scale, true);
+}
+
+`;
+
+const ENV_ALIAS_HIER_WGSL = ENV_ALIAS_PICK_WGSL + /* wgsl */ `fn rtSampleEnvMap(e: RtEnvironment, u: vec2f) -> RtLightLi {
+    let at = e.mapBase + e.mapH + e.mapW * e.mapH * ${ENV_TEXEL_WORDS}u;
+    let row = rtEnvAliasPick(at, e.mapH, u.y);
+    let col = rtEnvAliasPick(at + (e.mapH + row.index * e.mapW) * 2u, e.mapW, u.x);
+    return rtEnvSampleAt(e, col.index, row.index, col.frac, row.frac);
+}
+
+`;
+
+const ENV_ALIAS_2D_WGSL = ENV_ALIAS_PICK_WGSL + /* wgsl */ `fn rtSampleEnvMap(e: RtEnvironment, u: vec2f) -> RtLightLi {
+    let at = e.mapBase + e.mapH + e.mapW * e.mapH * ${ENV_TEXEL_WORDS}u;
+    let np = 1u << (32u - countLeadingZeros(e.mapW * e.mapH - 1u));
+    let t = u.x * f32(np);
+    let k = min(u32(t), np - 1u);
+    let pick = rtEnvAliasDecide(at, k, u.y);
+    return rtEnvSampleAt(e, pick.index % e.mapW, pick.index / e.mapW, pick.frac, clamp(t - f32(k), 0.0, 0.99999994));
+}
+
+`;
+
 /** WGSL of the environment map (needs `envMap`): bilinear lookup, solid-angle pdf and importance sampling; twins in env-map.ts. */
-export function rtEnvMapWgsl(importance: boolean): string {
+export function rtEnvMapWgsl(importance: boolean, sampler: EnvSampler = 'cdf'): string {
   return /* wgsl */ `
 const RT_INV_TWO_PI: f32 = ${f32(1 / (2 * Math.PI))};
 const RT_INV_PI: f32 = ${f32(1 / Math.PI)};
@@ -266,40 +361,7 @@ fn rtEnvMapPdf(e: RtEnvironment, d: vec3f) -> f32 {
     return rtEnvPixelPdf(e, i, j, sqrt(max(0.0, 1.0 - m.y * m.y)));
 }
 
-fn rtEnvSearch(base: u32, stride: u32, n: u32, u: f32) -> u32 {
-    var lo = 0u;
-    var hi = n - 1u;
-    while (lo < hi) {
-        let mid = (lo + hi) >> 1u;
-        if (bitcast<f32>(rtSceneData[base + mid * stride]) > u) {
-            hi = mid;
-        } else {
-            lo = mid + 1u;
-        }
-    }
-    return lo;
-}
-
-fn rtEnvCdfFrac(base: u32, stride: u32, k: u32, u: f32) -> f32 {
-    let lo = select(0.0, bitcast<f32>(rtSceneData[base + (k - 1u) * stride]), k > 0u);
-    let hi = bitcast<f32>(rtSceneData[base + k * stride]);
-    return select(0.5, clamp((u - lo) / (hi - lo), 0.0, 0.99999994), hi > lo);
-}
-
-fn rtSampleEnvMap(e: RtEnvironment, u: vec2f) -> RtLightLi {
-    let j = rtEnvSearch(e.mapBase, 1u, e.mapH, u.y);
-    let dv = rtEnvCdfFrac(e.mapBase, 1u, j, u.y);
-    let rowBase = e.mapBase + e.mapH + j * e.mapW * ${ENV_TEXEL_WORDS}u + 3u;
-    let i = rtEnvSearch(rowBase, ${ENV_TEXEL_WORDS}u, e.mapW, u.x);
-    let du = rtEnvCdfFrac(rowBase, ${ENV_TEXEL_WORDS}u, i, u.x);
-    let phi = RT_TWO_PI * (f32(i) + du) / f32(e.mapW);
-    let theta = RT_PI * (f32(j) + dv) / f32(e.mapH);
-    let st = sin(theta);
-    let wi = rtEnvFromMap(e, vec3f(st * sin(phi), cos(theta), -st * cos(phi)));
-    return RtLightLi(wi, 3.0e38, vec3f(0.0), rtEnvPixelPdf(e, i, j, st), vec3f(0.0), false, rtEnvMapLookup(e, wi) * e.scale, true);
-}
-
-fn rtEnvironmentLe(e: RtEnvironment, dir: vec3f) -> vec3f {
+${envSampleWgsl(sampler)}fn rtEnvironmentLe(e: RtEnvironment, dir: vec3f) -> vec3f {
     if (e.mapW == 0u) {
         return rtEnvironmentRadiance(e);
     }
@@ -462,5 +524,5 @@ fn rtSampleLightLi(index: u32, p: vec3f, u: vec2f) -> RtLightLi {
     }
     return rtSampleEnvironmentLi(rtEnvironment(), u);
 }
-` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true) : ENV_CONSTANT_WGSL);
+` + (options.envMap ? rtEnvMapWgsl(options.envImportance ?? true, options.envSampler ?? 'cdf') : ENV_CONSTANT_WGSL);
 }
