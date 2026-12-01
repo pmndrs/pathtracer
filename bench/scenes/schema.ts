@@ -238,7 +238,18 @@ export interface MeshDesc {
 
 export type LightDesc =
   /** Directional light with optional angular radius (radians); radiance-equivalent irradiance in W·m⁻². */
-  { type: 'directional'; direction: Vec3; irradiance: Rgb; angularRadius?: number };
+  | { type: 'directional'; direction: Vec3; irradiance: Rgb; angularRadius?: number }
+  /** Point light (`KHR_lights_punctual`): a delta light, `intensity` in W·sr⁻¹ (candela taken 1:1), radiance at distance r is intensity / r². */
+  | { type: 'point'; position: Vec3; intensity: Rgb }
+  /**
+   * Spot light (`KHR_lights_punctual`): a point light inside a cone around `direction` (the way it points). Angles in radians, defaults inner 0, outer π/4.
+   * glTF's falloff is `saturate(cos * scale + offset)²` between the cones (pbrt and Mitsuba use a smoothstep: they agree with it inside the inner cone and
+   * outside the outer one only, DIVERGES V525).
+   */
+  | { type: 'spot'; position: Vec3; direction: Vec3; intensity: Rgb; innerConeAngle?: number; outerConeAngle?: number };
+
+export type DirectionalLightDesc = Extract<LightDesc, { type: 'directional' }>;
+export type PunctualLightDesc = Extract<LightDesc, { type: 'point' | 'spot' }>;
 
 export type EnvironmentDesc =
   | { type: 'uniform'; radiance: Rgb }

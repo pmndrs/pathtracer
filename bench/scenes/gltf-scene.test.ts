@@ -297,11 +297,11 @@ describe('loadGltfScene cameras and lights', () => {
     expect(c.camera.target.map((v) => Number(v.toFixed(6)))).toEqual([0, 2, 3]);
     expect(c.camera.up.map((v) => Number(v.toFixed(6)))).toEqual([0, 1, 0]);
   });
-  it('KHR_lights_punctual: a directional light travels along the node\'s -Z; point and spot lights are listed as unsupported', () => {
+  it('KHR_lights_punctual: a directional light travels along the node\'s -Z; point and spot lights are mapped (position, direction, candela, cone angles)', () => {
     const b = quad();
-    b.json.extensions = { KHR_lights_punctual: { lights: [{ type: 'directional', color: [1, 0.5, 0.25], intensity: 4 }, { type: 'point', name: 'bulb' }, { type: 'spot' }] } };
+    b.json.extensions = { KHR_lights_punctual: { lights: [{ type: 'directional', color: [1, 0.5, 0.25], intensity: 4 }, { type: 'point', name: 'bulb', color: [1, 0, 0], intensity: 8 }, { type: 'spot', spot: { outerConeAngle: 0.3 } }] } };
     const q = -Math.SQRT1_2;
-    b.json.nodes!.push({ rotation: [q, 0, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 0 } } }, { extensions: { KHR_lights_punctual: { light: 1 } } }, { name: 's', extensions: { KHR_lights_punctual: { light: 2 } } });
+    b.json.nodes!.push({ rotation: [q, 0, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 0 } } }, { extensions: { KHR_lights_punctual: { light: 1 } } }, { name: 's', translation: [0, 4, 0], rotation: [q, 0, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 2 } } });
     b.json.scenes![0]!.nodes = [0, 1, 2, 3];
     const s = load(b);
     expect(s.lights).toHaveLength(1);
@@ -311,7 +311,12 @@ describe('loadGltfScene cameras and lights', () => {
       expect(l.direction.map((v) => Number(v.toFixed(6)) + 0)).toEqual([0, -1, 0]);
       expect(l.irradiance).toEqual([4, 2, 1]);
     }
-    expect(s.unsupportedLights).toEqual(['point bulb', 'spot s']);
+    expect(s.unsupportedLights).toEqual([]);
+    expect(s.punctual).toHaveLength(2);
+    expect(s.punctual[0]).toEqual({ type: 'point', position: [0, 0, 0], intensity: [8, 0, 0] });
+    const spot = s.punctual[1]!;
+    expect(spot).toMatchObject({ type: 'spot', position: [0, 4, 0], intensity: [1, 1, 1], innerConeAngle: 0, outerConeAngle: 0.3 });
+    if (spot.type === 'spot') expect(spot.direction.map((v) => Number(v.toFixed(6)) + 0)).toEqual([0, -1, 0]);
   });
   it('extensions the loader does not read are listed', () => {
     const b = quad();

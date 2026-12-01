@@ -37,6 +37,7 @@ A complete input for `buildSceneCopy` / `buildGpuScene`, plus:
 | `materials`, `materialNames` | One scene-copy material per glTF material, plus the glTF default material when a primitive has none. |
 | `textures` | Base colour, metallic-roughness, normal and emissive images, decoded to RGBA8. |
 | `sun` | The first `KHR_lights_punctual` directional light (lux taken as W/m²), or `null`. |
+| `punctualLights` | `KHR_lights_punctual` point and spot lights (candela taken as W/sr, `range` ignored), when the file has any. |
 | `environment` | Always `null`: set it yourself. |
 | `cameras` | Perspective cameras in look-at form, ready for `setCamera`. |
 | `bounds` | World-space box of the triangles: frame the camera with it. |

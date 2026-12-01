@@ -286,6 +286,21 @@ export const toMitsuba: Exporter = (scene, opts) => {
     x.push(`  </emitter>`);
   }
   for (const l of scene.lights ?? []) {
+    if (l.type === 'point') {
+      x.push(`  <emitter type="point"><point name="position" x="${l.position[0]}" y="${l.position[1]}" z="${l.position[2]}"/>${rgb('intensity', l.intensity)}</emitter>`);
+      continue;
+    }
+    if (l.type === 'spot') {
+      const deg = (r: number) => (r * 180) / Math.PI;
+      const outer = l.outerConeAngle ?? Math.PI / 4;
+      const inner = l.innerConeAngle ?? 0;
+      const target = l.position.map((v, k) => v + (l.direction[k] as number));
+      const d = l.direction;
+      const up = Math.abs(d[1]) / Math.hypot(d[0], d[1], d[2]) > 0.99 ? '1, 0, 0' : '0, 1, 0';
+      x.push(`  <emitter type="spot"><transform name="to_world"><lookat origin="${l.position.join(', ')}" target="${target.join(', ')}" up="${up}"/></transform>${rgb('intensity', l.intensity)}<float name="cutoff_angle" value="${deg(outer)}"/><float name="beam_width" value="${deg(inner)}"/></emitter>`);
+      approximations.push('mitsuba: spot light falloff is a smoothstep in the angle between beam_width and cutoff_angle; glTF squares a linear ramp in cos theta. Equal inside the inner cone and outside the outer one only (DIVERGES V525).');
+      continue;
+    }
     x.push(`  <emitter type="directional"><vector name="direction" value="${l.direction.join(', ')}"/>${rgb('irradiance', l.irradiance)}</emitter>`);
     approximations.push('mitsuba: directional light angularRadius is ignored (delta direction).');
   }

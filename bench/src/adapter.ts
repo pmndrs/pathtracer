@@ -29,6 +29,8 @@ export interface FeatureSupport {
   textures?: boolean;
   emissiveMeshes: boolean;
   directionalLight: boolean;
+  /** Renders `point` and `spot` lights (`LightDesc`, KHR_lights_punctual). Absent = false: such scenes are skipped. */
+  punctualLight?: boolean;
   environment: ReadonlyArray<'uniform' | 'hdri'>;
   /**
    * Per-material check beyond the `materials` type list (e.g. an `openpbr` material that uses a lobe the renderer does not implement):

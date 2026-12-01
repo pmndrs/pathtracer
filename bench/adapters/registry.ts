@@ -244,7 +244,8 @@ export function unsupportedReason(features: FeatureSupport, scene: SceneDesc): s
   if ((scene.media && Object.keys(scene.media).length > 0 || scene.meshes.some((mesh) => mesh.medium)) && !features.media) reasons.push('participating media unsupported');
   if (Object.keys(scene.textures ?? {}).length > 0 && !features.textures) reasons.push('image textures unsupported');
   if (scene.meshes.some((mesh) => mesh.emission) && !features.emissiveMeshes) reasons.push('emissive meshes unsupported');
-  if ((scene.lights?.length ?? 0) > 0 && !features.directionalLight) reasons.push('directional lights unsupported');
+  if ((scene.lights ?? []).some((l) => l.type === 'directional') && !features.directionalLight) reasons.push('directional lights unsupported');
+  if ((scene.lights ?? []).some((l) => l.type !== 'directional') && !features.punctualLight) reasons.push('point and spot lights unsupported');
   if (features.fileGeometry === false && scene.meshes.some((mesh) => mesh.geometry.type === 'file')) reasons.push('file geometry (external mesh) is not loaded by this renderer yet');
   const env = scene.environment;
   if (env && !features.environment.includes(env.type)) reasons.push(`${env.type} environment unsupported`);
