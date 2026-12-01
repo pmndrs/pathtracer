@@ -12,6 +12,7 @@
  */
 import type { NodeFormat } from '@pmndrs/bvh';
 import { buildGpuScene, type GpuScene } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { loadScene, SCENES, type LoadedScene } from '../../shared/models.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
@@ -32,6 +33,7 @@ defineExample(async (ctx) => {
   let scene: GpuScene | null = null;
   let renderer: ProgressiveRenderer | null = null;
   let busy = false;
+  let labels: ReturnType<typeof canvasLabels> | null = null; // made after the controls, before the first build
   const timings = new Map<string, string>();
 
   const build = async () => {
@@ -48,6 +50,7 @@ defineExample(async (ctx) => {
       const old = renderer, oldScene = scene;
       renderer = r;
       scene = next;
+      labels?.set([{ text: `Node format: ${Object.keys(FORMATS).find((k) => FORMATS[k] === params.format) ?? params.format}` }]);
       stats.set('tree', `${params.format}, built in ${buildMs.toFixed(0)} ms`);
       stats.set('memory', `${(next.trace.byteLength / 1048576).toFixed(2)} MB on the GPU`);
       stats.set('triangles', loaded.input.instances.reduce((n, i) => { const m = loaded!.input.meshes[i.meshIndex]!; return n + (m.indices ? m.indices.length : m.positions.length / 3) / 3; }, 0).toLocaleString());
@@ -115,6 +118,7 @@ defineExample(async (ctx) => {
   f.addButton({ title: 'Benchmark (64 spp)' }).on('click', () => void benchmark());
   f.addBinding(params, 'results', { label: 'this GPU', readonly: true, multiline: true, rows: 4 });
 
+  labels = canvasLabels(pane);
   await load();
   ctx.loop((encoder) => (busy ? false : (renderer?.frame(encoder) ?? false)));
 });

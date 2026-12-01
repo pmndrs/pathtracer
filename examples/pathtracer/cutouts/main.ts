@@ -11,6 +11,7 @@
  */
 import { ALPHA_MODE, buildGpuScene, type GpuScene, type SceneCopyInput, type TextureInput } from '@pmndrs/raytracer';
 import type { PtIntegratorOptions } from '@pmndrs/pathtracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
 import { ProgressiveRenderer } from '../../shared/progressive.ts';
@@ -83,6 +84,7 @@ defineExample(async (ctx) => {
     if (renderer) Object.assign(next.settings, renderer.settings);
     const old = renderer;
     renderer = next;
+    labels.set([{ text: `Shadow rays: ${params.mode}` }]);
     ctx.progress(null);
     await device.queue.onSubmittedWorkDone();
     old?.destroy();
@@ -101,6 +103,7 @@ defineExample(async (ctx) => {
     old.destroy();
   });
 
+  const labels = canvasLabels(pane);
   await rebuild();
   ctx.loop((encoder) => renderer?.frame(encoder) ?? false);
 });
