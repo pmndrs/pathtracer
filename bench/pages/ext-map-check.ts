@@ -10,13 +10,18 @@
  * A third image per slot uses a checker texture: it must DIFFER from the mean-factor image (the map shows structure), by more than `minDiff` relMSE.
  * The pt BSDF adapter thresholds `transmissionWeight` and `coatWeight` at 0.5 (bsdf/adapter.ts, V69), so those two maps act as masks: the solid texel is 200 (on), the checker's second cell 50 (off).
  *
- * Args: spp=16  size=64  tol=1e-6 (relMSE of map vs factor)  minDiff=1e-4  slots=<comma list>  schedulers=megakernel,wavefront
+ * Args: spp=16  size=64  tol=1e-6 (relMSE of map vs factor)  minDiff=1e-4  slots=<comma list>  schedulers=megakernel,wavefront  packing=split|packed (default: the library's)
+ *
+ * Scene mode (`scenes=ClearCoatTest-coatmaps,SpecularTest-specmaps,...`, spp=64 default, upload=1 writes the PFMs): every named Tier 1 scene (`tier1/gltf-scenes-ext.ts`) is rendered
+ * with the map and as its `<name>-nomap` twin, on both schedulers; reports relMSE(map, nomap) (the map's structure), the share of pixels that differ by more than 5%, the
+ * means, and the per-pixel megakernel-vs-wavefront difference of each image (same seed: must be ~1e-6, not noise).
  */
 import { srgbToLinear } from '@pmndrs/raytracer';
 import type { AdapterSummary } from '../runner/contract.ts';
-import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
+import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, uploadImage, watchDevice } from '../runner/page-client.ts';
 import type { OpenPbrParams, SceneDesc, TextureDesc } from '../scenes/schema.ts';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
+import { getScene } from '../scenes/index.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
@@ -69,8 +74,10 @@ function sphere(name: string, size: number, material: OpenPbrParams, textures?: 
   };
 }
 
+let packing: 'split' | 'packed' | undefined;
+
 async function render(scene: SceneDesc, spp: number, scheduler: 'megakernel' | 'wavefront'): Promise<Float32Array> {
-  const adapter = new PtMegakernelAdapter({ scheduler, seed: 7, layering: 'albedo' });
+  const adapter = new PtMegakernelAdapter({ scheduler, seed: 7, layering: 'albedo', ...(packing ? { scenePacking: packing } : {}) });
   await adapter.load(scene);
   const result = await adapter.render({ spp });
   adapter.dispose();
@@ -103,12 +110,71 @@ function compare(a: Float32Array, b: Float32Array): { relMse: number; maxRel: nu
   return { relMse: num / Math.max(den, 1e-30), maxRel, meanA, meanB, nan };
 }
 
+/** Share of pixels whose largest channel differs by more than 5% of the larger value (floor 0.02). */
+function diffShare(a: Float32Array, b: Float32Array): number {
+  let n = 0;
+  const px = a.length / 4;
+  for (let i = 0; i < px; i++) {
+    let d = false;
+    for (let c = 0; c < 3; c++) {
+      const x = a[i * 4 + c] as number;
+      const y = b[i * 4 + c] as number;
+      if (Math.abs(x - y) > 0.05 * Math.max(Math.abs(x), Math.abs(y), 0.02)) d = true;
+    }
+    if (d) n++;
+  }
+  return n / px;
+}
+
+async function renderScene(name: string, spp: number, scheduler: 'megakernel' | 'wavefront', upload: boolean): Promise<Float32Array> {
+  const scene = getScene(name);
+  const adapter = new PtMegakernelAdapter({ scheduler, seed: 3, layering: 'albedo', ...(packing ? { scenePacking: packing } : {}) });
+  await adapter.load(scene);
+  const result = await adapter.render({ spp });
+  adapter.dispose();
+  if (upload) await uploadImage(`${name}__${scheduler}`, { width: result.image.width, height: result.image.height, channels: result.image.channels, data: result.image.data });
+  return Float32Array.from(result.image.data as ArrayLike<number>);
+}
+
+async function checkScenes(list: string[], spp: number, schedulers: ('megakernel' | 'wavefront')[], upload: boolean, minDiff: number): Promise<void> {
+  for (const name of list) {
+    const images = new Map<string, Float32Array>();
+    for (const scheduler of schedulers) {
+      const maps = await renderScene(name, spp, scheduler, upload);
+      const nomap = await renderScene(`${name}-nomap`, spp, scheduler, upload);
+      images.set(`${scheduler}:maps`, maps);
+      images.set(`${scheduler}:nomap`, nomap);
+      const ab = compare(maps, nomap);
+      const key = `${name}_${scheduler}`;
+      metrics[`${key}_relmse_map_vs_nomap`] = ab.relMse;
+      metrics[`${key}_diff_share`] = diffShare(maps, nomap);
+      metrics[`${key}_mean_map`] = ab.meanA;
+      metrics[`${key}_mean_nomap`] = ab.meanB;
+      metrics[`${key}_nonfinite`] = ab.nan;
+      const bad = !(ab.relMse >= minDiff) || ab.nan > 0;
+      metrics[`${key}_mismatch`] = bad ? 1 : 0;
+      if (bad) note(`${key}: map image vs factor-only twin relMSE ${ab.relMse} (need >= ${minDiff}), non-finite ${ab.nan}`);
+    }
+    if (schedulers.length === 2) {
+      for (const kind of ['maps', 'nomap']) {
+        const c = compare(images.get(`megakernel:${kind}`)!, images.get(`wavefront:${kind}`)!);
+        metrics[`${name}_${kind}_mk_vs_wf_relmse`] = c.relMse;
+        metrics[`${name}_${kind}_mk_vs_wf_max_rel`] = c.maxRel;
+        const bad = !(c.relMse <= 1e-9);
+        metrics[`${name}_${kind}_mk_vs_wf_mismatch`] = bad ? 1 : 0;
+        if (bad) note(`${name} ${kind}: megakernel vs wavefront relMSE ${c.relMse} max rel ${c.maxRel}`);
+      }
+    }
+  }
+}
+
 try {
   const args = getArgs();
   const spp = numberArg(args, 'spp', 16);
   const size = numberArg(args, 'size', 64);
   const tol = numberArg(args, 'tol', 1e-6);
   const minDiff = numberArg(args, 'minDiff', 1e-4);
+  if (args['packing'] === 'split' || args['packing'] === 'packed') packing = args['packing'];
   const only = (args['slots'] ?? '').split(',').filter(Boolean);
   const schedulers = (args['schedulers'] ?? 'megakernel,wavefront').split(',') as ('megakernel' | 'wavefront')[];
   if (!navigator.gpu) throw new Error('navigator.gpu is undefined: no WebGPU in this browser.');
@@ -117,7 +183,9 @@ try {
   adapterSummary = summarizeAdapter(adapter);
   const device = await adapter.requestDevice();
   deviceErrors = watchDevice(device);
-  for (const scheduler of schedulers) {
+  const sceneList = (args['scenes'] ?? '').split(',').filter(Boolean);
+  if (sceneList.length > 0) await checkScenes(sceneList, numberArg(args, 'spp', 64), schedulers, args['upload'] === '1', minDiff);
+  for (const scheduler of sceneList.length > 0 ? [] : schedulers) {
     for (const c of CASES) {
       if (only.length > 0 && !only.includes(c.slot)) continue;
       const key = `${scheduler}_${c.slot}`;
@@ -147,7 +215,7 @@ try {
   await drainDevice(device);
   const total = Object.entries(metrics).filter(([k]) => k.endsWith('_mismatch')).reduce((sum, [, v]) => sum + v, 0);
   reportResult(
-    { scene: 'ext-map-check', renderer: 'ours', config: { spp, size, tol, minDiff, schedulers: schedulers.join(',') }, valid: total === 0 && deviceErrors.length === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } },
+    { scene: 'ext-map-check', renderer: 'ours', config: { spp, size, tol, minDiff, schedulers: schedulers.join(','), packing: packing ?? 'default' }, valid: total === 0 && deviceErrors.length === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } },
     { adapter: adapterSummary, deviceErrors },
   );
   if (total > 0) throw new Error(`ext-map-check: ${total} mismatches. First:\n${problems.join('\n')}`);
