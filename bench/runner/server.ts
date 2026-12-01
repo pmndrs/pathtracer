@@ -12,7 +12,7 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, searchForWorkspaceRoot, type ViteDevServer } from 'vite';
-import { UPLOAD_PATH, type UploadRecord } from './contract.ts';
+import { BLOB_EXTENSIONS, BLOB_PATH, UPLOAD_PATH, type UploadRecord } from './contract.ts';
 import { bytesToFloats, countNonFinite, encodePfm, expectedFloats } from './pfm.ts';
 
 export const REPOSITORY_ROOT = resolve(import.meta.dirname, '..', '..');
@@ -111,6 +111,21 @@ export function parseUploadQuery(query: URLSearchParams): UploadParams | string 
   return { name, width, height, channels };
 }
 
+export interface BlobParams {
+  name: string;
+  ext: (typeof BLOB_EXTENSIONS)[number];
+}
+
+/** Validates the query of a blob upload (`name` a plain stem, `ext` one of the allowed extensions); a message on failure. */
+export function parseBlobQuery(query: URLSearchParams): BlobParams | string {
+  const name = safeName(query.get('name'));
+  if (!name) return 'name must match [A-Za-z0-9][A-Za-z0-9._-]* (max 100 characters).';
+  const ext = query.get('ext') ?? '';
+  const allowed = BLOB_EXTENSIONS.find((e) => e === ext);
+  if (!allowed) return `ext must be one of ${BLOB_EXTENSIONS.join(', ')}.`;
+  return { name, ext: allowed };
+}
+
 function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
   return new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
@@ -192,6 +207,29 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
                 writeFileSync(resolve(dir, `${params.name}.json`), `${JSON.stringify(record, null, 2)}\n`);
                 uploads.push(record);
                 reply(response, 200, record);
+              } catch (error) {
+                reply(response, 500, { error: error instanceof Error ? error.message : String(error) });
+              }
+            })();
+          });
+        },
+      },
+      {
+        // A binary file next to the run (a saved network): `<incoming>/<runId>/<slot>/<name>.<ext>`, served back by Vite at /bench/results/incoming/...
+        name: 'bench-blob',
+        configureServer(devServer) {
+          devServer.middlewares.use(BLOB_PATH, (request, response) => {
+            void (async () => {
+              if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
+              try {
+                const params = parseBlobQuery(new URL(request.url ?? '/', 'http://localhost').searchParams);
+                if (typeof params === 'string') return reply(response, 400, { error: params });
+                const body = await readBody(request, MAX_UPLOAD_BYTES);
+                const dir = resolve(INCOMING_DIR, runId, slot);
+                mkdirSync(dir, { recursive: true });
+                const path = resolve(dir, `${params.name}.${params.ext}`);
+                writeFileSync(path, body);
+                reply(response, 200, { ...params, slot, path: relative(REPOSITORY_ROOT, path), bytes: body.length });
               } catch (error) {
                 reply(response, 500, { error: error instanceof Error ? error.message : String(error) });
               }
