@@ -125,13 +125,16 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Khronos Sponza ships glTF + `.bin` only (no glb). End walls at x = −11.4 / +10.4: a camera at x = −12.5 is outside
   and renders black. Fetch with `node bench/assets/fetch.ts` (pinned commit + sha256 in `bench/assets/MANIFEST.json`).
 - Competitors: the glTF exporter is Node-only, so pre-export with `node bench/adapters/export-scenes.ts`
-  (→ `bench/assets/generated/web/`); an edited exporter is not detected as stale, re-run it.
+  (→ `bench/assets/generated/web/`). An edited exporter IS detected now (P0.22): bump `EXPORTER_VERSION` in `bench/exporters/export-version.ts` (the
+  `export-version.test.ts` hash test tells you when), then re-run it; a sidecar without the version throws "is stale".
 - three-gpu-pathtracer: `useMegakernel(true)` resets settings (set them after); rect lights are invisible to camera rays
   unless `visibleToCameraRays`; `clampIndirect` defaults to 10; alpha blending drops escaped samples unless the clear
   alpha is 1.
 - This Mac is shared: other agents' headless Chrome and vitest jobs do not take the GPU lock. During P0.9 the load average
   was 97-779 with 20-39 GPU processes and repeats of one cell moved by up to 1.75x. Check `sysctl vm.loadavg` and
   `ps -eo command | grep -c type=gpu-process` before timing, quote min..max, never a single run.
+- Reference noise (P0.29): `baseline.ts` prints a floor-corrected relMSE and target next to the raw ones (`bench/metrics/ref-noise.ts`); with pbrt + Mitsuba as the pair
+  the correction is optimistic (their bias counts as noise), so quote both and never replace the raw number.
 - relMSE against a 4096 spp reference has a floor (Sponza: Mitsuba noise alone about 2e-3, pbrt-vs-Mitsuba 4.1e-3, Cornell
   4.4e-4). Targets under 2x the floor are not measurable; `bench/adapters/baseline.ts` marks them. A curve that stops
   following 1/spp (mutracer on Cornell) is a bias floor: do not extrapolate it.

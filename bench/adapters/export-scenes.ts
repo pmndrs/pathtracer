@@ -4,7 +4,7 @@
  *   node bench/adapters/export-scenes.ts [scene ...]      (default: every bench scene, Tier 0 and Tier 2; `file` meshes need `node bench/assets/fetch.ts`)
  *
  * `<scene>--no-<feature>` names (Tier 1 ablation variants, bench/scenes/tier1/ablations.ts) resolve through `getScene`.
- * Output: bench/assets/generated/web/<scene>.glb and <scene>.json ({ sceneHash, approximations }). Git-ignored.
+ * Output: bench/assets/generated/web/<scene>.glb and <scene>.json ({ sceneHash, exporterVersion, approximations }). Git-ignored.
  * Also makes sure the procedural environment PFM exists.
  */
 import { createHash } from 'node:crypto';
@@ -14,6 +14,7 @@ import '../scenes/gltf-images.ts'; // registers the image decoder
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toGltf } from '../exporters/gltf.ts';
+import { EXPORTER_VERSION } from '../exporters/export-version.ts';
 import { ASSETS_DIR, generateAssets } from '../scenes/tier0/generate-assets.ts';
 import { ENV_FILE } from '../scenes/tier0/env-sky.ts';
 import { getLocalScene, localSceneNames } from '../scenes/local-scenes.ts';
@@ -40,7 +41,7 @@ export function exportScene(scene: SceneDesc): string {
     writeFileSync(join(WEB_DIR, file), t.data);
     textures.push({ key, file, width: t.width, height: t.height });
   }
-  writeFileSync(join(WEB_DIR, `${scene.name}.json`), `${JSON.stringify({ scene: scene.name, sceneHash, approximations: out.approximations, ...(textures.length ? { textures } : {}) }, null, 2)}\n`);
+  writeFileSync(join(WEB_DIR, `${scene.name}.json`), `${JSON.stringify({ scene: scene.name, sceneHash, exporterVersion: EXPORTER_VERSION, approximations: out.approximations, ...(textures.length ? { textures } : {}) }, null, 2)}\n`);
   return join(WEB_DIR, `${scene.name}.glb`);
 }
 
