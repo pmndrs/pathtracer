@@ -42,6 +42,7 @@ import {
   DEFAULT_LIGHT_SELECTION,
   type LightSelection,
   buildTriangleLights,
+  type TriangleLightResult,
   makeEnvironment,
   makeSun,
   packLight,
@@ -140,6 +141,28 @@ export interface SceneCopy {
   textures: SceneTextures | null;
   /** Shader-side description of `textures` (module and bind group layout options), null without textures. */
   textureLayout: TextureLayout | null;
+  /** What `updateSceneCopyInstances` needs to move instances without a rebuild (per-instance boxes and light ranges, the light options). Not GPU data. */
+  instanceState: SceneCopyInstanceState;
+}
+
+/** Bookkeeping of a built scene copy for the in-place instance update (scene-update.ts). */
+export interface SceneCopyInstanceState {
+  /** By `instanceIndex`. */
+  instances: Map<number, SceneCopyInstanceEntry>;
+  sunPowerScale: number;
+  envPowerScale: number;
+  lightSelection: LightSelection;
+}
+export interface SceneCopyInstanceEntry {
+  meshIndex: number;
+  visible: boolean;
+  /** World box of the instance's vertices; null while hidden. */
+  box: Float64Array | null;
+  /** The instance's emissive triangle lights: first light index and the original triangle ids (in light order). */
+  firstLight: number;
+  triangles: number[];
+  /** Whether any triangle's material is a constant emitter at all (computed on the first update that needs it). */
+  emitterCandidate?: boolean;
 }
 
 /** Adapted from webgpu-ddgi `scene-fingerprint.ts` (MIT, same author): two 32-bit multiply-xorshift lanes over u32 words. */
@@ -193,22 +216,32 @@ function hex32(value: number): string {
   return (value >>> 0).toString(16).padStart(8, '0');
 }
 
-function sceneBounds(meshes: readonly SceneCopyMesh[], instances: readonly SceneCopyInstance[]): SceneBounds {
+/** World-space box of one instance's vertices as `[minx, miny, minz, maxx, maxy, maxz]` (doubles from the f32 mesh and matrix). */
+export function instanceBox(mesh: SceneCopyMesh, instance: SceneCopyInstance): Float64Array {
+  const box = new Float64Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  const m = instance.objectToWorld;
+  for (let v = 0; v < mesh.positions.length; v += 3) {
+    const x = mesh.positions[v] as number;
+    const y = mesh.positions[v + 1] as number;
+    const z = mesh.positions[v + 2] as number;
+    for (let k = 0; k < 3; k++) {
+      const p = (m[k] as number) * x + (m[4 + k] as number) * y + (m[8 + k] as number) * z + (m[12 + k] as number);
+      if (p < (box[k] as number)) box[k] = p;
+      if (p > (box[3 + k] as number)) box[3 + k] = p;
+    }
+  }
+  return box;
+}
+
+/** The union of boxes (null = hidden instance, skipped) as the scene's bounds. */
+export function boundsOfBoxes(boxes: Iterable<Float64Array | null>): SceneBounds {
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-  for (const instance of instances) {
-    if (instance.visible === false) continue;
-    const mesh = meshes[instance.meshIndex] as SceneCopyMesh;
-    const m = instance.objectToWorld;
-    for (let v = 0; v < mesh.positions.length; v += 3) {
-      const x = mesh.positions[v] as number;
-      const y = mesh.positions[v + 1] as number;
-      const z = mesh.positions[v + 2] as number;
-      for (let k = 0; k < 3; k++) {
-        const p = (m[k] as number) * x + (m[4 + k] as number) * y + (m[8 + k] as number) * z + (m[12 + k] as number);
-        if (p < (min[k] as number)) min[k] = p;
-        if (p > (max[k] as number)) max[k] = p;
-      }
+  for (const box of boxes) {
+    if (!box) continue;
+    for (let k = 0; k < 3; k++) {
+      if ((box[k] as number) < (min[k] as number)) min[k] = box[k] as number;
+      if ((box[3 + k] as number) > (max[k] as number)) max[k] = box[3 + k] as number;
     }
   }
   if (!Number.isFinite(min[0])) return { min: [0, 0, 0], max: [0, 0, 0], center: [0, 0, 0], radius: 0 };
@@ -235,7 +268,15 @@ function checkMaterialTextures(materials: readonly RtMaterial[], textures: reado
   });
 }
 
-/** Builds the scene copy. A full rebuild: incremental updates are a follow-up. */
+/** The content hash of a scene copy (what `SceneCopy.fingerprint` holds). Without textures only the table and the data are hashed. */
+export function sceneCopyFingerprint(table: Uint32Array, data: Uint32Array, textures: SceneTextures | null): string {
+  const hasher = new ContentHasher().word(SCENE_COPY_VERSION).words(table).words(data);
+  // Without textures nothing more is hashed, so untextured fingerprints are unchanged.
+  if (textures) for (const bucket of textures.buckets) hasher.word(bucket.width).word(bucket.height).word(bucket.layers).words(new Uint32Array(bucket.mips[0]!.buffer, bucket.mips[0]!.byteOffset, bucket.mips[0]!.byteLength >> 2));
+  return hasher.digest();
+}
+
+/** Builds the scene copy. A full rebuild; moving instances need no rebuild: `updateSceneCopyInstances` (scene-update.ts) rewrites the instance records in place. */
 export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const { meshes, instances } = input;
   const options = input.options ?? {};
@@ -260,7 +301,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
 
   // Surface section: the slice-1 builder, re-laid under the bigger header.
   const surface = buildSurfaceTable(meshes, instances, textures ? { ...options.surface, positions: true } : options.surface);
-  const bounds = sceneBounds(meshes, instances);
+  const boxes = instances.map((instance) => (instance.visible === false ? null : instanceBox(meshes[instance.meshIndex] as SceneCopyMesh, instance)));
+  const bounds = boundsOfBoxes(boxes);
 
   // Lights.
   const built = buildTriangleLights(meshes, instances, materials);
@@ -366,10 +408,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     byteLength: table.byteLength + data.byteLength,
   };
 
-  const hasher = new ContentHasher().word(SCENE_COPY_VERSION).words(table).words(data);
-  // Without textures nothing more is hashed, so untextured fingerprints are unchanged.
-  if (textures) for (const bucket of textures.buckets) hasher.word(bucket.width).word(bucket.height).word(bucket.layers).words(new Uint32Array(bucket.mips[0]!.buffer, bucket.mips[0]!.byteOffset, bucket.mips[0]!.byteLength >> 2));
-  const fingerprint = hasher.digest();
+  const fingerprint = sceneCopyFingerprint(table, data, textures);
   return {
     table,
     data,
@@ -390,6 +429,17 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     fingerprint,
     textures,
     textureLayout: textures ? textureLayoutOf(textures) : null,
+    instanceState: {
+      instances: new Map(
+        instances.map((instance, i) => {
+          const per = built.perInstance[i] as TriangleLightResult['perInstance'][number];
+          return [instance.instanceIndex, { meshIndex: instance.meshIndex, visible: instance.visible !== false, box: boxes[i] ?? null, firstLight: per.firstLight, triangles: per.triangles }];
+        }),
+      ),
+      sunPowerScale: options.sunPowerScale ?? 1,
+      envPowerScale: options.envPowerScale ?? 1,
+      lightSelection: options.lightSelection ?? DEFAULT_LIGHT_SELECTION,
+    },
   };
 }
 
