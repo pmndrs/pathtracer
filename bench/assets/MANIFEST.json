@@ -702,6 +702,29 @@
           "bytes": 1372
         }
       ]
+    },
+    {
+      "id": "vdb-smoke-sample",
+      "name": "OpenVDB sample model smoke.vdb (a float density grid; the input of vol-vdb-smoke)",
+      "homepage": "https://www.openvdb.org/download/",
+      "sourceCommit": "2173458e3b6d646deee5401ec6493079b09c091c",
+      "licence": {
+        "model": "CC-BY-SA-4.0 (OpenVDB sample models, https://www.openvdb.org/download/)",
+        "mirror": "github.com/mjurczyk/openvdb at the pinned commit (the repository is MIT; the file is the unmodified OpenVDB sample); the pin and hash are @pmndrs/vdb's own (its scripts/lib/vdb-samples.mjs)",
+        "redistribution": "Do not commit the file or its derivatives (bench/assets/downloads/ and bench/assets/generated/ are git-ignored). ShareAlike applies to the derived density files, which are never published.",
+        "attribution": "smoke.vdb, OpenVDB sample models (Academy Software Foundation), CC BY-SA 4.0"
+      },
+      "usedBy": [
+        "vol-vdb-smoke"
+      ],
+      "files": [
+        {
+          "path": "downloads/vdb-samples/smoke.vdb",
+          "url": "https://raw.githubusercontent.com/mjurczyk/openvdb/2173458e3b6d646deee5401ec6493079b09c091c/examples/public/assets/smoke.vdb",
+          "sha256": "09e5727dab14d1ef46532b9b731a8d2de4c1de333a97c443516fd8ae8ca8c03b",
+          "bytes": 2511715
+        }
+      ]
     }
   ]
 }

@@ -9,7 +9,6 @@
  */
 
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { relative, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, searchForWorkspaceRoot, type ViteDevServer } from 'vite';
@@ -67,13 +66,13 @@ function linkedUpscalerRoot(): string | null {
 }
 
 /**
- * The WebVDB checkout (`WEBVDB_DIR`, default `~/Developer/WebVDB`) when it has its built `packages/vdb/dist/tools`, else null. The browser `.vdb` loader (V3.4, `vdb-worker.ts`)
- * imports `parseVdb` from there through `/@fs/` and the `vdb-browser` page fetches its fixtures, so Vite needs it in `server.fs.allow`.
+ * Where `@pmndrs/vdb` resolves (P1.7: the NanoVDB grid pool of `pt_grid_source=nanovdb`, bench/scenes/volumes/vdb-nanovdb.ts): a linked checkout's `packages/vdb` (its built `dist/`),
+ * or null when it is missing or installed from npm (inside the workspace root already). Vite needs a linked one in `server.fs.allow`.
  */
-export function webVdbRoot(): string | null {
+function linkedVdbRoot(): string | null {
   try {
-    const root = realpathSync(process.env.WEBVDB_DIR ?? resolve(homedir(), 'Developer', 'WebVDB'));
-    return existsSync(resolve(root, 'packages', 'vdb', 'dist', 'tools', 'index.js')) ? root : null;
+    const root = realpathSync(resolve(REPOSITORY_ROOT, 'bench', 'node_modules', '@pmndrs', 'vdb'));
+    return root.split(sep).includes('node_modules') ? null : root;
   } catch {
     return null;
   }
@@ -159,9 +158,9 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
     logLevel: 'warn',
     appType: 'mpa',
     // Pages have no dependencies that need pre-bundling; skipping the scan keeps startup fast and quiet.
-    optimizeDeps: { noDiscovery: true, include: [], exclude: ['@pmndrs/bvh'] },
+    optimizeDeps: { noDiscovery: true, include: [], exclude: ['@pmndrs/bvh', '@pmndrs/vdb'] },
     // Where the page finds the OIDN `.tza` weights of the linked Denoiser checkout (undefined when it is not linked).
-    define: { __BENCH_DENOISER_TZAS__: JSON.stringify(linkedDenoiserRoot() ? fsUrl(`${linkedDenoiserRoot()}/tzas`) : null), __BENCH_WEBVDB__: JSON.stringify(webVdbRoot() ? fsUrl(webVdbRoot() as string) : null), __BENCH_RT_CAPTURE__: JSON.stringify(captureToolRoot() ? fsUrl(`${captureToolRoot()}/src`) : null) },
+    define: { __BENCH_DENOISER_TZAS__: JSON.stringify(linkedDenoiserRoot() ? fsUrl(`${linkedDenoiserRoot()}/tzas`) : null), __BENCH_RT_CAPTURE__: JSON.stringify(captureToolRoot() ? fsUrl(`${captureToolRoot()}/src`) : null) },
     server: {
       host: '127.0.0.1',
       port: 5291,
@@ -169,7 +168,7 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
       // The runner reloads pages itself; hot reload and file watching would only add noise (and watch research/).
       hmr: false,
       // REFLECTIONS_REPO: a reflections checkout the `reflections-ab` page loads by path (P1.5; not a dependency).
-      fs: { allow: [REPOSITORY_ROOT, searchForWorkspaceRoot(process.cwd()), ...(linkedBvhRoot() ? [linkedBvhRoot() as string] : []), ...(linkedDenoiserRoot() ? [linkedDenoiserRoot() as string] : []), ...(captureToolRoot() ? [captureToolRoot() as string, resolve(captureToolRoot() as string, '..', '..', 'packages')] : []), ...(linkedUpscalerRoot() ? [linkedUpscalerRoot() as string] : []), ...(webVdbRoot() ? [webVdbRoot() as string] : []), ...(process.env.REFLECTIONS_REPO ? [process.env.REFLECTIONS_REPO] : [])] },
+      fs: { allow: [REPOSITORY_ROOT, searchForWorkspaceRoot(process.cwd()), ...(linkedBvhRoot() ? [linkedBvhRoot() as string] : []), ...(linkedDenoiserRoot() ? [linkedDenoiserRoot() as string] : []), ...(captureToolRoot() ? [captureToolRoot() as string, resolve(captureToolRoot() as string, '..', '..', 'packages')] : []), ...(linkedUpscalerRoot() ? [linkedUpscalerRoot() as string] : []), ...(linkedVdbRoot() ? [linkedVdbRoot() as string] : []), ...(process.env.REFLECTIONS_REPO ? [process.env.REFLECTIONS_REPO] : [])] },
       watch: null,
     },
     plugins: [

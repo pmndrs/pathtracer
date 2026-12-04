@@ -1,0 +1,86 @@
+[
+  {
+    "majorant": "global",
+    "dense": {
+      "megakernel": 46948,
+      "intersect": 18432,
+      "shadow": 17074
+    },
+    "first": {
+      "megakernel": 49835,
+      "intersect": 21161,
+      "shadow": 19808,
+      "moduleText": 7250
+    },
+    "now": {
+      "megakernel": 50118,
+      "intersect": 21398,
+      "shadow": 20045,
+      "moduleText": 5285
+    },
+    "megakernelSteps": {
+      "accessorPerSegment": 174,
+      "cacheLower": 107,
+      "cacheLowerLeaf": 308,
+      "keep": 2,
+      "keepUnpruned": -1417,
+      "nowWithLowerLeaf": 50319
+    }
+  },
+  {
+    "majorant": "brick",
+    "dense": {
+      "megakernel": 50130,
+      "intersect": 20965,
+      "shadow": 19593
+    },
+    "first": {
+      "megakernel": 53840,
+      "intersect": 24528,
+      "shadow": 23154,
+      "moduleText": 11201
+    },
+    "now": {
+      "megakernel": 54097,
+      "intersect": 24751,
+      "shadow": 23378,
+      "moduleText": 9082
+    },
+    "megakernelSteps": {
+      "accessorPerSegment": 150,
+      "cacheLower": 107,
+      "cacheLowerLeaf": 308,
+      "keep": 0,
+      "keepUnpruned": -1503,
+      "nowWithLowerLeaf": 54298
+    }
+  },
+  {
+    "majorant": "brick + minima (decomposition)",
+    "dense": {
+      "megakernel": 50777,
+      "intersect": 21621,
+      "shadow": 19628
+    },
+    "first": {
+      "megakernel": 54754,
+      "intersect": 25452,
+      "shadow": 23457,
+      "moduleText": 11700
+    },
+    "now": {
+      "megakernel": 55015,
+      "intersect": 25675,
+      "shadow": 23681,
+      "moduleText": 9581
+    },
+    "megakernelSteps": {
+      "accessorPerSegment": 154,
+      "cacheLower": 107,
+      "cacheLowerLeaf": 308,
+      "keep": 0,
+      "keepUnpruned": -1505,
+      "nowWithLowerLeaf": 55216
+    }
+  }
+]
