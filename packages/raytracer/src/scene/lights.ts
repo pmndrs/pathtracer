@@ -158,16 +158,18 @@ export const DEFAULT_LIGHT_SELECTION: LightSelection = 'pbrt';
  *    share follows power (so triangles stay area/radiance weighted);
  *  - `{ capped: c }`: power-proportional, except the infinite lights (sun + environment together) are capped at share `c`
  *    (their weights are scaled down when their power share exceeds `c`; never scaled up). With no area power they take everything.
+ *  - `grid` (R5, light-grid.ts): a world-space grid of per-cell candidate tables mixed with a global table (`SceneCopyOptions.lightGrid`
+ *    gives its settings and the global's weights, default `pbrt`); `lightSelectionWeights` returns the GLOBAL table's weights for it.
  * A light with no power gets weight 0 under every strategy.
  */
-export type LightSelection = 'pbrt' | 'power' | 'kind' | { capped: number };
+export type LightSelection = 'pbrt' | 'power' | 'kind' | 'grid' | { capped: number };
 
 /** Parses the bench/page spelling: `pbrt`, `power`, `kind`, `cap:0.25`. */
 export function parseLightSelection(text: string): LightSelection {
-  if (text === 'pbrt' || text === 'power' || text === 'kind') return text;
+  if (text === 'pbrt' || text === 'power' || text === 'kind' || text === 'grid') return text;
   const m = /^cap:(\d*\.?\d+)$/.exec(text);
   if (m) return { capped: Number(m[1]) };
-  throw new RangeError(`light selection '${text}': expected pbrt, power, kind or cap:<share>`);
+  throw new RangeError(`light selection '${text}': expected pbrt, power, kind, grid or cap:<share>`);
 }
 
 export function lightSelectionName(selection: LightSelection): string {
@@ -175,7 +177,8 @@ export function lightSelectionName(selection: LightSelection): string {
 }
 
 /** Selection probabilities (sum to 1 when any light has power, else all 0) of each light under `selection`. The alias table is built from these. */
-export function lightSelectionWeights(lights: readonly RtLight[], selection: LightSelection = DEFAULT_LIGHT_SELECTION): number[] {
+export function lightSelectionWeights(lights: readonly RtLight[], selectionIn: LightSelection = DEFAULT_LIGHT_SELECTION): number[] {
+  const selection: Exclude<LightSelection, 'grid'> = selectionIn === 'grid' ? 'pbrt' : selectionIn;
   const power = lights.map((l) => (l.power > 0 ? l.power : 0));
   const total = power.reduce((a, b) => a + b, 0);
   if (!(total > 0)) return power;

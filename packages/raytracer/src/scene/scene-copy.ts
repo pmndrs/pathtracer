@@ -55,6 +55,7 @@ import {
   type UnpackedLight,
 } from './lights.ts';
 import { buildEnvMapTable, envMapMean } from './env-map.ts';
+import { LIGHT_GRID_HEADER_VEC4S, buildLightGrid, packLightGridHeader, type LightGrid, type LightGridOptions } from './light-grid.ts';
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialTable, unpackMaterial, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { TEXTURE_RECORD_VEC4S, buildSceneTextures, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 
@@ -82,6 +83,8 @@ export interface SceneCopyOptions {
   envPowerScale?: number;
   /** Which weights the light alias table is built from (P1.4f): `pbrt` (default, D22), `power`, `kind`, `{ capped: share }`. Changes noise only. */
   lightSelection?: LightSelection;
+  /** Settings of `lightSelection: 'grid'` (R5, light-grid.ts): cells, candidates per cell, `pGlobal`, and the global table's weights (default `pbrt`). Ignored for the other selections. */
+  lightGrid?: LightGridOptions;
   /** Texture storage options (size cap, rounding, arrays, mips; texture.ts). */
   textures?: TextureOptions;
 }
@@ -127,6 +130,8 @@ export interface SceneCopy {
   sunLight: number;
   environmentLight: number;
   alias: AliasTable;
+  /** The light grid of `lightSelection: 'grid'` (R5), else null. Its header sits in the table after the light records; `alias` is its global fallback table. */
+  lightGrid: LightGrid | null;
   totalPower: number;
   bounds: SceneBounds;
   /** vec4u offsets of the sections inside `table`. */
@@ -280,7 +285,9 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     environmentLight = lights.length;
     lights.push(makeEnvironment(input.environment, bounds.radius, options.envPowerScale ?? 1, envMapTable && envMapMeanRadiance ? { base: 0, width: envMapTable.width, height: envMapTable.height, pdfNorm: envMapTable.pdfNorm, mean: envMapMeanRadiance } : undefined));
   }
-  const alias = buildAliasTable(lightSelectionWeights(lights, options.lightSelection ?? DEFAULT_LIGHT_SELECTION));
+  const useGrid = options.lightSelection === 'grid';
+  const alias = buildAliasTable(lightSelectionWeights(lights, useGrid ? (options.lightGrid?.global ?? DEFAULT_LIGHT_SELECTION) : (options.lightSelection ?? DEFAULT_LIGHT_SELECTION)));
+  const lightGrid = useGrid ? buildLightGrid(lights, alias.pmf, bounds, options.lightGrid) : null;
   // The real total power, whatever the selection weights are (the alias table's own total is 1 for a non-power selection).
   const totalPower = lights.reduce((sum, l) => sum + l.power, 0);
 
@@ -289,7 +296,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const meshBase = (surface.table[1] as number) - SURFACE_TABLE.HEADER_VEC4S + SCENE_HEADER_VEC4S;
   const materialBase = SCENE_HEADER_VEC4S + surfaceBodyVec4s;
   const lightBase = materialBase + (materials.length + 1) * MATERIAL_RECORD_VEC4S;
-  const textureBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
+  const gridHeaderBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
+  const textureBase = gridHeaderBase + (lightGrid ? LIGHT_GRID_HEADER_VEC4S : 0);
   const totalVec4s = textureBase + (textures ? textures.slots.length * TEXTURE_RECORD_VEC4S : 0);
   const table = new Uint32Array(Math.max(totalVec4s, 1) * 4);
   table.set(surface.table.subarray(SURFACE_TABLE.HEADER_VEC4S * 4), SCENE_HEADER_VEC4S * 4);
@@ -323,13 +331,16 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   }
   const envMapBase = indexWords + vertexWords + mapWords.length;
   if (envMapTable) (lights[envLightAt] as RtEnvironmentLight).mapBase = envMapBase;
-  const data = new Uint32Array(Math.max(envMapBase + (envMapTable ? envMapTable.words.length : 0), 1));
+  const lightGridBase = envMapBase + (envMapTable ? envMapTable.words.length : 0);
+  const data = new Uint32Array(Math.max(lightGridBase + (lightGrid ? lightGrid.entries.length : 0), 1));
   data.set(surface.indices, 0);
   data.set(new Uint32Array(surface.vertices.buffer, surface.vertices.byteOffset, vertexWords), indexWords);
   data.set(mapWords, mapBaseOfData);
   if (envMapTable) data.set(envMapTable.words, envMapBase);
+  if (lightGrid) data.set(lightGrid.entries, lightGridBase);
 
   table.set(materialWords, materialBase * 4);
+  if (lightGrid) table.set(packLightGridHeader(lightGrid, lightGridBase), gridHeaderBase * 4);
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
 
   textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * TEXTURE_RECORD_VEC4S) * 4));
@@ -382,6 +393,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     sunLight,
     environmentLight,
     alias,
+    lightGrid,
     totalPower,
     bounds,
     sections: { meshes: meshBase, materials: materialBase, lights: lightBase, vec4s: totalVec4s },

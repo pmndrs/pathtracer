@@ -64,6 +64,12 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    * same as uniform) or `'none'` (pbrt's `allowIncompletePDF` for a uniform sky: BSDF sampling only for it). Default 'uniform'.
    */
   envSampling?: 'uniform' | 'importance' | 'none';
+  /**
+   * The scene copy was built with `lightSelection: 'grid'` (R5, raytracer light-grid.ts): next-event estimation picks its light with `rtSampleLightAt(u, p)` (the cell of the shading point mixed with the global
+   * table) and the MIS weight of a BSDF-sampled emitter uses `rtLightPmfAt(index, prevP)`, the pmf at the previous shading point. Needs the matching scene copy (`ptSceneOptions` sets it); not combined with `restir` or `volumes`
+   * (their own passes pick lights from the global table). Default false: no grid code at all (the kernel text is unchanged).
+   */
+  lightGrid?: boolean;
   /** The scene has an equirect environment map: compile its lookup, pdf and sampling (kernel size +). Default false (constant radiance only). */
   envMap?: boolean;
   /** A sun with an angular radius is visible to camera and specular paths (default false: the references' sun is a delta light and invisible). */
@@ -246,6 +252,7 @@ export interface ResolvedIntegratorOptions {
   nee: boolean;
   envSampling: 'uniform' | 'importance' | 'none';
   envMap: boolean;
+  lightGrid: boolean;
   sunVisible: boolean;
   textures: boolean;
   textureLod: 'cone' | 0;
@@ -336,10 +343,12 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   const alphaMixedMask = o.alphaMixedMask ?? 0x04;
   const alphaTransmit = o.alphaTransmit ?? 0.5;
   if (alphaShadow === 'transmit' && !(alphaTransmit >= 0 && alphaTransmit <= 1)) throw new RangeError(`integrator.alphaTransmit must be in [0, 1], got ${alphaTransmit}`);
+  if (o.lightGrid && o.restir) throw new Error("integrator.lightGrid does not combine with restir (the ReSTIR passes pick and re-evaluate lights from the global table; lightSelection 'grid' is refused there)");
+  if (o.lightGrid && o.volumes) throw new Error('integrator.lightGrid does not combine with volumes (medium scatter vertices sample lights from the global table, so the BSDF-hit MIS pmf would not match)');
   const spectral = resolveSpectralOptions(o.spectral);
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, aovs: o.aovs ?? false, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, lightGrid: o.lightGrid ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, aovs: o.aovs ?? false, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -847,7 +856,7 @@ ${restir ? `    if (vertex == 0u) {
     }
 ` : ''}    let selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
     let pointU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_LIGHT_POINT));
-    let pick = rtSampleLight(selectU);
+    let pick = ${o.lightGrid ? 'rtSampleLightAt(selectU, p)' : 'rtSampleLight(selectU)'};
     if (pick.index == RT_NONE || !(pick.pmf > 0.0)) {
         return vec3f(0.0);
     }
@@ -1061,7 +1070,7 @@ ${spec?.dispersion ? `        if (ptSpecDisp) {
                     let light = rtLight(lightIndex);
                     let dist = length(surf.position - prevP);
                     let cosLight = abs(dot(hit.normal, ray.direction));
-                    w = ptMis(prevPdf, light.pmf * rtTriangleSolidAnglePdf(light.area, dist, cosLight));
+                    w = ptMis(prevPdf, ${o.lightGrid ? 'rtLightPmfAt(lightIndex, prevP)' : 'light.pmf'} * rtTriangleSolidAnglePdf(light.area, dist, cosLight));
                 }
             }
 ${addPure('beta * mat.emissionColor * w', 'depth', '            ')}${frame && !emit ? `            if (depth == 0u) {

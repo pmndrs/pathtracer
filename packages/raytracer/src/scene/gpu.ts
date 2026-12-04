@@ -60,6 +60,8 @@ export interface SceneCopyBuffers {
   readonly byteLength: number;
   /** Present when the scene copy has textures (bindings `firstBinding + 2` onward, see `rtSceneCopyLayoutEntries`). */
   readonly textures?: SceneTextureBuffers;
+  /** True when the scene copy carries a light grid (`lightSelection: 'grid'`, R5): the kernel must be built with `integrator.lightGrid`. */
+  readonly lightGrid?: boolean;
   destroy(): void;
 }
 
@@ -129,6 +131,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
       layout: copy.layout,
       byteLength,
       ...(textures ? { textures } : {}),
+      ...(copy.lightGrid ? { lightGrid: true } : {}),
       destroy() {
         packed.destroy();
         destroySceneTextures(textures);
@@ -153,6 +156,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     layout: copy.layout,
     byteLength,
     ...(textures ? { textures } : {}),
+    ...(copy.lightGrid ? { lightGrid: true } : {}),
     destroy() {
       table.destroy();
       data.destroy();
