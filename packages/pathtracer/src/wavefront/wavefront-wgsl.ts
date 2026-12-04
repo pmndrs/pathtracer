@@ -917,7 +917,7 @@ fn ptwfSampleLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: P
     let none = PtwfLd(false, vec3f(0.0), RtRay(vec3f(0.0), 0.0, vec3f(0.0, 0.0, 1.0), 0.0)${vol ? ', 0u' : ''});
     let selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
     let pointU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_LIGHT_POINT));
-    let pick = rtSampleLight(selectU);
+    let pick = ${o.lightTree ? 'rtSampleLightTree(selectU, p)' : 'rtSampleLight(selectU)'};
     if (pick.index == RT_NONE || !(pick.pmf > 0.0)) {
         return none;
     }
@@ -1221,7 +1221,7 @@ ${hooks ? `    var hookEmitted = vec3f(0.0);
                 let light = rtLight(lightIndex);
                 let dist = length(surf.position - prevP);
                 let cosLight = abs(dot(hit.normal, ray.direction));
-                w = ptMis(prevPdf, light.pmf * rtTriangleSolidAnglePdf(light.area, dist, cosLight));
+                w = ptMis(prevPdf, ${o.lightTree ? 'rtLightPmfTree(lightIndex, prevP)' : 'light.pmf'} * rtTriangleSolidAnglePdf(light.area, dist, cosLight));
             }
         }
 ${emitMode ? addPure('beta * mat.emissionColor * w', 'depth', '        ') : addRadiance('beta * mat.emissionColor * w', 'depth', '        ')}${frameOut && !emitMode ? `        if (depth == 0u) {

@@ -66,7 +66,7 @@ The light table lists every emissive triangle (each triangle with an emissive ma
 | `rtLightPmfOfHit(instance, triangle)` | Its pick probability (0 for a plain triangle): the light side of an MIS weight at a BSDF-sampled hit. |
 | `rtSceneInfo()` | Counts, total power and scene radius. |
 
-The table's weights follow `options.lightSelection` of the scene copy input (`'pbrt'` by default; also `'power'`, `'kind'`, `{ capped: share }`). The choice changes noise, never the mean.
+The table's weights follow `options.lightSelection` of the scene copy input (`'pbrt'` by default; also `'power'`, `'kind'`, `{ capped: share }`, and `'tree'`, which adds a light tree section after the light records for kernels built with `lightTree`: `rtSampleLightTree(u, p)` and `rtLightPmfTree(index, p)`, whose pick probability depends on the shading point `p`). The choice changes noise, never the mean.
 
 ### Light sampling
 

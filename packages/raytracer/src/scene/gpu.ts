@@ -49,6 +49,8 @@ export interface SceneTextureBuffers {
 
 export interface SceneCopyBuffers {
   readonly packing: SceneCopyPacking;
+  /** The scene copy carries a light tree section (`lightSelection: 'tree'`); the kernel must be built with `integrator.lightTree` (P2.35). */
+  readonly lightTree?: boolean;
   /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`). */
   readonly table?: GPUBuffer;
   readonly data?: GPUBuffer;
@@ -124,6 +126,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
     return {
       packing,
+      ...(copy.lightTree ? { lightTree: true } : {}),
       packed,
       storageBytes: packedCopy.byteLength,
       layout: copy.layout,
@@ -147,6 +150,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
   return {
     packing,
+    ...(copy.lightTree ? { lightTree: true } : {}),
     table,
     data,
     storageBytes: table.size + data.size,

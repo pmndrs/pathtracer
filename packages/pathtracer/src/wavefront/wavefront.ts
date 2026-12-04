@@ -419,6 +419,7 @@ export class PtWavefront {
   setScene(trace: TraceScene, scene: SceneCopyBuffers): void {
     // A wide scene read by a binary walk (or the reverse) is garbage, not an error: the node formats must agree (X1.i).
     if (trace.nodeFormat !== sceneFormatOf(this.options.format).nodeFormat) throw new Error(`PtWavefront.setScene: the kernel walks '${sceneFormatOf(this.options.format).nodeFormat}' nodes but the scene is '${trace.nodeFormat}'`);
+    if (!!this.options.integrator?.lightTree !== !!scene.lightTree) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.integrator?.lightTree ? 'with' : 'without'} integrator.lightTree but the scene copy has ${scene.lightTree ? 'a' : 'no'} light tree (build it with lightSelection: 'tree' to match)`);
     if ((this.options.scenePacking ?? DEFAULT_SCENE_PACKING) !== scene.packing) throw new Error(`PtWavefront.setScene: the kernel was built for scene packing '${this.options.scenePacking ?? DEFAULT_SCENE_PACKING}' but the scene copy is '${scene.packing}' (build both with the same packing)`);
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     this.walkGroup = this.device.createBindGroup({ label: 'ptwf walk', layout: this.layouts.walk, entries: rtSceneBindGroupEntries(trace) });

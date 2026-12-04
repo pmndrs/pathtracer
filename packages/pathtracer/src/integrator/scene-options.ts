@@ -37,6 +37,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
     envMap,
     envSampling: envMap ? 'importance' : 'uniform',
     ...(alphaMask ? { alphaMask } : {}),
+    ...(scene.copy.lightTree ? { lightTree: true } : {}),
     ...extra,
     materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
   };
