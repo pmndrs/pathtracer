@@ -173,13 +173,13 @@ fn rtShadeSampleEnvCosine(e: RtEnvironment, n: vec3f, u: vec2f) -> RtLightLi {
     let d = rtShadeConcentricDisk(u);
     let z = sqrt(max(0.0, 1.0 - dot(d, d)));
     let wi = rtOrthonormalA(n) * d.x + rtOrthonormalB(n) * d.y + n * z;
-    return RtLightLi(wi, 3.0e38, vec3f(0.0), z * RT_SHADE_INV_PI, vec3f(0.0), false, rtEnvironmentRadiance(e), z > 0.0);
+    return RtLightLi(wi, 3.0e38, vec3f(0.0), z * RT_SHADE_INV_PI, vec3f(0.0), false, ${o.envMap ? 'rtEnvironmentLe(e, wi)' : 'rtEnvironmentRadiance(e)'}, z > 0.0);
 }
 
 fn rtShadeMiss(direction: vec3f) -> vec3f {
     var le = vec3f(0.0);
     if (rtHasEnvironment()) {
-        le += rtEnvironmentRadiance(rtEnvironment());
+        le += ${o.envMap ? 'rtEnvironmentLe(rtEnvironment(), direction)' : 'rtEnvironmentRadiance(rtEnvironment())'};
     }
     if (RT_SHADE_SUN_VISIBLE && rtHasSun()) {
         let s = rtSun();

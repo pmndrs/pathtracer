@@ -18,6 +18,7 @@
  *     fn rtEnvironment() -> RtEnvironment, rtHasEnvironment()   (mapW / mapH / mapBase / pdfNorm: the equirect map, mapW 0 = none; env-map.ts)
  *     fn rtSampleLight(u: f32) -> RtLightSample       alias-table pick over power: { index, pmf, u (the leftover, rescaled) }
  *     fn rtLightPmf(index: u32) -> f32                probability rtSampleLight picks `index`
+ *     (with `lightGuide: true`, P2.35) rtSampleLight reads the guide-table CDF instead (light-guide.ts); same signature and pmf
  *     fn rtLightIndexOfHit(instance, triangle) -> u32 light index of an emissive triangle hit, RT_NONE otherwise
  *     fn rtLightPmfOfHit(instance, triangle) -> f32   the pmf of that light (0 for a plain triangle): the MIS term for a BSDF-sampled hit
  *     fn rtSceneInfo() -> RtSceneInfo                 counts, total power, scene radius
@@ -43,6 +44,12 @@ export interface SceneWgslOptions {
   lights?: boolean;
   /** Also emit the light point sampling (`light-sample.ts`: `rtSampleLightLi` and friends). Needs `lights`. Default false (kernel size). */
   sampling?: boolean;
+  /** Compile the environment map lookup, pdf and sampling into the light sampling (`rtEnvironmentLe(e, dir)` then reads the map; needs `sampling`). A scene copy with a map read by a module without this uses the constant mean radiance. Default false. */
+  envMap?: boolean;
+  /** With `envMap`: sample the map by luminance (default true) or uniformly over the sphere. */
+  envImportance?: boolean;
+  /** `rtSampleLight` reads the scene copy's guide table (`lightSampler: 'guide'`, light-guide.ts, P2.35) instead of the alias table. Same pmf, same signature. Default false. */
+  lightGuide?: boolean;
   /** Emit the texture arrays and lookups (needs `materials`). Bindings follow the buffers (two, or one packed): textures, then samplers (`rtSceneCopyLayoutEntries`). */
   textures?: TextureLayout | null;
   /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding. */
@@ -252,7 +259,7 @@ fn rtMaterialAlpha(m: RtMaterial) -> f32 {
 `;
 }
 
-export function rtLightsWgsl(): string {
+export function rtLightsWgsl(guide = false): string {
   return /* wgsl */ `
 const RT_LIGHT_TRIANGLE: u32 = ${LIGHT_KIND.triangle}u;
 const RT_LIGHT_SUN: u32 = ${LIGHT_KIND.sun}u;
@@ -394,7 +401,32 @@ fn rtEnvironment() -> RtEnvironment {
     return e;
 }
 
+${guide ? `fn rtGuideCdf(base: u32, i: u32) -> f32 {
+    return bitcast<f32>(rtSceneTable[base + (i >> 2u)][i & 3u]);
+}
+
 fn rtSampleLight(u: f32) -> RtLightSample {
+    let n = rtSceneTable[1].z;
+    if (n == 0u) {
+        return RtLightSample(RT_NONE, 0.0, u);
+    }
+    let gm = rtSceneTable[rtSceneTable[1].w + n * ${LIGHT_RECORD_VEC4S}u];
+    let k = gm.z;
+    let bucket = min(u32(u * f32(k)), k - 1u);
+    var i = rtSceneTable[gm.y + (bucket >> 2u)][bucket & 3u];
+    for (var s = 0u; s < 0xffffffffu; s++) {
+        if (i + 1u >= n || rtGuideCdf(gm.x, i) > u) {
+            break;
+        }
+        i++;
+    }
+    let lo = select(0.0, rtGuideCdf(gm.x, i - 1u), i > 0u);
+    let hi = rtGuideCdf(gm.x, i);
+    let remap = clamp((u - lo) / max(hi - lo, 1.0e-30), 0.0, 0.99999994);
+    return RtLightSample(i, rtLightPmf(i), remap);
+}
+
+` : `fn rtSampleLight(u: f32) -> RtLightSample {
     let n = rtSceneTable[1].z;
     if (n == 0u) {
         return RtLightSample(RT_NONE, 0.0, u);
@@ -410,7 +442,7 @@ fn rtSampleLight(u: f32) -> RtLightSample {
     return RtLightSample(pick, rtLightPmf(pick), min(remap, 0.99999994));
 }
 
-fn rtLightIndexOfHit(instance: u32, triangle: u32) -> u32 {
+`}fn rtLightIndexOfHit(instance: u32, triangle: u32) -> u32 {
     if (instance >= rtSceneTable[0].x) {
         return RT_NONE;
     }
@@ -526,8 +558,8 @@ fn rtApplyNormalMap(n: vec3f, tangent: vec4f, texel: vec3f) -> vec3f {
 export function rtSceneWgsl(o: SceneWgslOptions): string {
   let source = rtSceneBindingsWgsl(o);
   if (o.materials ?? true) source += rtMaterialWgsl();
-  if (o.lights ?? true) source += rtLightsWgsl();
-  if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl();
+  if (o.lights ?? true) source += rtLightsWgsl(!!o.lightGuide);
+  if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl(o.envMap ? { envMap: true, envImportance: o.envImportance ?? true } : {});
   if (o.textures) {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
     source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });

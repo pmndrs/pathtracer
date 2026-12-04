@@ -82,6 +82,7 @@ When a BSDF-sampled ray later hits an emitter or escapes to the sky, its contrib
 | `integrator.envSampling` | What it does |
 | --- | --- |
 | `'importance'` | Samples the map in proportion to its luminance (a row distribution, then a column distribution in the row). Needs `envMap`. `ptSceneOptions` picks it when the scene has a map. |
+| `'compensated'` | pbrt's compensated distribution (`allowIncompletePDF`): the weights are `max(luminance - mean, 0)`, so next-event estimation spends nothing on the part of the sky that BSDF sampling covers well. Needs `envMap` and a scene copy built with `options.envCompensated`; works because MIS lets BSDF sampling carry the rest, so it is refused with ReSTIR. Experimental: not the default until the A/B in `docs/internal/QUIET-PASS.md` settles it. |
 | `'uniform'` | Uniform directions on the sphere. The integrator's own default, and `ptSceneOptions`' choice for a constant sky. |
 | `'none'` | No next-event estimation for the environment: BSDF sampling only. |
 
@@ -97,5 +98,7 @@ Step 1 uses an alias table, so picking a light costs the same for one light or a
 | `{ capped: c }` | Proportional to power, but the sun and the environment together get at most share `c`. |
 
 `options.sunPowerScale` and `options.envPowerScale` multiply the power the sun and the environment are given in these weights (default 1).
+
+`options.lightSampler` chooses how the table is read. `'alias'` (default) is the alias table above: two dependent reads. `'guide'` reads the same probabilities as a cumulative distribution with a guide table of `options.guideBuckets` buckets (default one per light): one bucket read, then a short walk. The kernel must be built with `integrator.lightGuide: true` (`ptSceneOptions` does it for you; `setScene` throws on a mismatch). Both pick every light with the same probability, so the images agree in the mean. The CDF pick is monotone in the sampler's number, so a stratified sampler (the default Owen-Sobol) also stratifies which light is chosen, which lowers the noise of scenes with many lights at equal samples.
 
 Large numbers of emitters still cost noise: each vertex samples one light. For scenes with many lights, ReSTIR DI (**Experimental**, real-time only) reuses light samples across pixels and frames. See [Real time](/pathtracer/realtime).

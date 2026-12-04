@@ -31,7 +31,8 @@ See [Sampling](/concepts/sampling) for how sample dimensions are assigned.
 | --- | --- | --- |
 | `nee` | `true` | Next-event estimation with multiple importance sampling. `false`: BSDF sampling only (debugging; a delta sun then contributes nothing). |
 | `envMap` | `false` | Compile the equirect environment map lookup and sampling. Set by `ptSceneOptions` when the scene has a map. |
-| `envSampling` | `'uniform'` | `'uniform'` (sphere), `'importance'` (by the map's luminance; needs `envMap`) or `'none'` (BSDF sampling only for the sky). |
+| `envSampling` | `'uniform'` | `'uniform'` (sphere), `'importance'` (by the map's luminance; needs `envMap`), `'compensated'` (pbrt's compensated distribution: luminance above the map's mean only, MIS with BSDF sampling covers the rest; needs `envMap` and a scene copy built with `envCompensated: true`; refused with ReSTIR) or `'none'` (BSDF sampling only for the sky). |
+| `lightGuide` | `false` | `rtSampleLight` reads the scene copy's guide table (`lightSampler: 'guide'`) instead of the alias table: the same probabilities, one bucket read plus a short walk. `ptSceneOptions` sets it from the scene copy. |
 | `sunVisible` | `false` | A sun with an angular radius is visible to camera rays and specular paths. Off, the sun lights the scene but is not seen, like the delta sun of the reference renderers. |
 
 See [Lights](/concepts/lights).

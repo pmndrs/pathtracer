@@ -49,6 +49,10 @@ export interface SceneTextureBuffers {
 
 export interface SceneCopyBuffers {
   readonly packing: SceneCopyPacking;
+  /** The scene copy carries a guide-table light CDF (`lightSampler: 'guide'`); the kernel must be built with `integrator.lightGuide` (P2.35). */
+  readonly lightGuide?: boolean;
+  /** The environment map's sampling table is compensated; the kernel must be built with `integrator.envSampling: 'compensated'` (P2.8a item 2). */
+  readonly envCompensated?: boolean;
   /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`). */
   readonly table?: GPUBuffer;
   readonly data?: GPUBuffer;
@@ -124,6 +128,8 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
     return {
       packing,
+      ...(copy.lightGuide ? { lightGuide: true } : {}),
+      ...(copy.envCompensated ? { envCompensated: true } : {}),
       packed,
       storageBytes: packedCopy.byteLength,
       layout: copy.layout,
@@ -147,6 +153,8 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
   return {
     packing,
+    ...(copy.lightGuide ? { lightGuide: true } : {}),
+    ...(copy.envCompensated ? { envCompensated: true } : {}),
     table,
     data,
     storageBytes: table.size + data.size,

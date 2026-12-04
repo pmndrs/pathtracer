@@ -63,7 +63,7 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    * `'uniform'` (sphere; NEE with MIS), `'importance'` (an environment map sampled by its luminance; needs `envMap`, otherwise the
    * same as uniform) or `'none'` (pbrt's `allowIncompletePDF` for a uniform sky: BSDF sampling only for it). Default 'uniform'.
    */
-  envSampling?: 'uniform' | 'importance' | 'none';
+  envSampling?: 'uniform' | 'importance' | 'compensated' | 'none';
   /** The scene has an equirect environment map: compile its lookup, pdf and sampling (kernel size +). Default false (constant radiance only). */
   envMap?: boolean;
   /** A sun with an angular radius is visible to camera and specular paths (default false: the references' sun is a delta light and invisible). */
@@ -194,6 +194,12 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    */
   spectral?: boolean | PtSpectralOptions;
   /**
+   * Guide-table light pick (P2.35): `rtSampleLight` reads the scene copy's CDF + guide table instead of the alias table (light-guide.ts). The scene copy must be built with
+   * `lightSampler: 'guide'` (`setScene` checks); same probabilities and pmf, so every consumer (NEE, MIS, ReSTIR, volumes) is unchanged. Not part of the resolved options (it only
+   * changes the scene module). Both schedulers. Default false: kernel text unchanged.
+   */
+  lightGuide?: boolean;
+  /**
    * P5, MaterialX approach (b): per-material WGSL generated from MaterialX graphs (`materialx/wgsl.ts`, `mtlxProgramsWgsl`). `wgsl` is the generated text (`ptMtlxApply`, and
    * `ptMtlxNormal` when `normal`); the kernel calls `ptMtlxApply` after the texture lookups of the hit and `ptMtlxNormal` for the shading normal. Needs `textures` (uv,
    * position, tangent, texture lookups). Default null: no MaterialX code, the kernel text is unchanged. Alpha cut-outs and shadow rays do not see a generated opacity.
@@ -244,7 +250,7 @@ export interface ResolvedIntegratorOptions {
   frameMedia: boolean;
   accumulate: boolean;
   nee: boolean;
-  envSampling: 'uniform' | 'importance' | 'none';
+  envSampling: 'uniform' | 'importance' | 'compensated' | 'none';
   envMap: boolean;
   sunVisible: boolean;
   textures: boolean;
@@ -336,6 +342,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   const alphaMixedMask = o.alphaMixedMask ?? 0x04;
   const alphaTransmit = o.alphaTransmit ?? 0.5;
   if (alphaShadow === 'transmit' && !(alphaTransmit >= 0 && alphaTransmit <= 1)) throw new RangeError(`integrator.alphaTransmit must be in [0, 1], got ${alphaTransmit}`);
+  if (o.envSampling === 'compensated' && o.restir) throw new Error("integrator.envSampling 'compensated' does not combine with restir (the reservoir candidates have no BSDF-sampled partner to cover the sky the compensated pdf leaves at zero)");
   const spectral = resolveSpectralOptions(o.spectral);
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
