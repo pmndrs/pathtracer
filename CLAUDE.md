@@ -1011,3 +1011,9 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   `node bench/references/render.ts --scenes <scene> --renderers pbrt,mitsuba --spp 4096` (pbrt 30 s, Mitsuba 220 s for the smoke at load 60) and `git checkout` the sidecars it rewrites (dates only).
   A worktree has no `.cache/native`: make the directory and symlink `pbrt-v4` and `mitsuba-venv` from the main checkout (the work directories are then created in the worktree).
 
+- Resource table (P1.4c2a, V346): Dawn (Chrome 157, D3D12 and Vulkan) refuses in `table.insert()` a view whose texture usages are not EXACTLY TEXTURE_BINDING, as an UNCAPTURED validation error: insert still
+  returns the index, the slot stays empty and `getResource` reads the default black texture (GPU mips add RENDER_ATTACHMENT / STORAGE_BINDING: every textured surface rendered black). Insert views made with
+  `createView({ ..., usage: TEXTURE_BINDING })`, and wrap any new table code in an error scope while developing. A lookup test built with CPU mips cannot see it (`bindless-check check=render mips=cpu` vs default).
+- Competitor wall time per spp is not comparable across roulette settings: the Tier 0 scenes run ours WITHOUT Russian roulette (Cornell: maxDepth 32, mean path 5.7 vertices), while mutracer always uses it from depth 2 (2.4 vertices with our `pt_rr=3`). That alone made us read 2.3-2.75x slower than mutracer on Cornell; with `pt_rr=3` we are 1.4x faster (RTX 3060, 2026-12-06). Pass `--extra pt_rr=3` for speed rows, or compare time to equal error.
+- Windows sweep: `vbuffer-check` and `wf-p5-check` 404 on a fresh worktree until `node bench/assets/fetch.ts` + `node bench/adapters/export-scenes.ts MetalRoughSpheres DispersionTest-notex`; on the 3060 `vbuffer-check`
+  takes ~21 min and `restir-check` ~13 min (`--timeout 1800000`). wf-p5-check's per-channel `pixels_over_tol` is nonzero by design (cornell 34, swatches-refl 307): judge `relpx_over_tol` / `relpx_max`.
