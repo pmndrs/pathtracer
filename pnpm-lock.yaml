@@ -53,6 +53,9 @@ importers:
       '@pmndrs/raytracer':
         specifier: workspace:*
         version: link:../packages/raytracer
+      '@pmndrs/vdb':
+        specifier: ^0.2.0
+        version: 0.2.0(three@0.187.0)
       jpeg-js:
         specifier: 0.4.4
         version: 0.4.4
@@ -63,9 +66,6 @@ importers:
       '@pmndrs/upscaler':
         specifier: ^0.6.0
         version: 0.6.0(three@0.187.0)
-      '@pmndrs/vdb':
-        specifier: ^0.2.0
-        version: 0.2.0(three@0.187.0)
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0

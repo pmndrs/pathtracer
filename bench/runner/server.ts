@@ -8,10 +8,11 @@
  * through CDP `Runtime.evaluate`: a 30 MB Float32Array as JSON is slow and blows the message limit.
  */
 
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, searchForWorkspaceRoot, type ViteDevServer } from 'vite';
+import { handleCaptureRequest } from './capture-endpoint.ts';
 import { UPLOAD_PATH, type UploadRecord } from './contract.ts';
 import { bytesToFloats, countNonFinite, encodePfm, expectedFloats } from './pfm.ts';
 
@@ -42,6 +43,17 @@ function linkedDenoiserRoot(): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * den's capture tool (`tools/rt-capture`, two levels above the linked `denoiser` package): the shoot-out exporter imports its `CaptureWriter` from
+ * there through `/@fs/` (bench/pages/shootout-export.ts). Null when the linked Denoiser checkout has no such folder.
+ */
+function captureToolRoot(): string | null {
+  const den = linkedDenoiserRoot();
+  if (!den) return null;
+  const tool = resolve(den, '..', '..', 'tools', 'rt-capture');
+  return existsSync(resolve(tool, 'src', 'writer.ts')) ? tool : null;
 }
 
 /** Where `@pmndrs/upscaler` resolves (npm 0.6.0, or a checkout linked with a local override; nrc-pipeline, track N M9), or null when it is missing. */
@@ -148,7 +160,7 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
     // Pages have no dependencies that need pre-bundling; skipping the scan keeps startup fast and quiet.
     optimizeDeps: { noDiscovery: true, include: [], exclude: ['@pmndrs/bvh', '@pmndrs/vdb'] },
     // Where the page finds the OIDN `.tza` weights of the linked Denoiser checkout (undefined when it is not linked).
-    define: { __BENCH_DENOISER_TZAS__: JSON.stringify(linkedDenoiserRoot() ? fsUrl(`${linkedDenoiserRoot()}/tzas`) : null) },
+    define: { __BENCH_DENOISER_TZAS__: JSON.stringify(linkedDenoiserRoot() ? fsUrl(`${linkedDenoiserRoot()}/tzas`) : null), __BENCH_RT_CAPTURE__: JSON.stringify(captureToolRoot() ? fsUrl(`${captureToolRoot()}/src`) : null) },
     server: {
       host: '127.0.0.1',
       port: 5291,
@@ -156,7 +168,7 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
       // The runner reloads pages itself; hot reload and file watching would only add noise (and watch research/).
       hmr: false,
       // REFLECTIONS_REPO: a reflections checkout the `reflections-ab` page loads by path (P1.5; not a dependency).
-      fs: { allow: [searchForWorkspaceRoot(process.cwd()), ...(linkedBvhRoot() ? [linkedBvhRoot() as string] : []), ...(linkedDenoiserRoot() ? [linkedDenoiserRoot() as string] : []), ...(linkedUpscalerRoot() ? [linkedUpscalerRoot() as string] : []), ...(linkedVdbRoot() ? [linkedVdbRoot() as string] : []), ...(process.env.REFLECTIONS_REPO ? [process.env.REFLECTIONS_REPO] : [])] },
+      fs: { allow: [REPOSITORY_ROOT, searchForWorkspaceRoot(process.cwd()), ...(linkedBvhRoot() ? [linkedBvhRoot() as string] : []), ...(linkedDenoiserRoot() ? [linkedDenoiserRoot() as string] : []), ...(captureToolRoot() ? [captureToolRoot() as string, resolve(captureToolRoot() as string, '..', '..', 'packages')] : []), ...(linkedUpscalerRoot() ? [linkedUpscalerRoot() as string] : []), ...(linkedVdbRoot() ? [linkedVdbRoot() as string] : []), ...(process.env.REFLECTIONS_REPO ? [process.env.REFLECTIONS_REPO] : [])] },
       watch: null,
     },
     plugins: [
@@ -197,6 +209,14 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
               }
             })();
           });
+        },
+      },
+      {
+        // The create-only capture endpoint of the shoot-out exporter (only with PT_CAPTURE_ROOT set).
+        name: 'bench-capture',
+        configureServer(devServer) {
+          const root = process.env.PT_CAPTURE_ROOT;
+          if (root) devServer.middlewares.use((request, response, next) => (handleCaptureRequest(root, request, response) ? undefined : next()));
         },
       },
       {
