@@ -42,22 +42,72 @@ export const SCENE_COPY_PACKED_STORAGE_BUFFERS = 1;
  *    `dataBase` is the buffer's first vec4 (one uniform-address load, L1/constant-cache hot), not a uniform buffer or a pipeline constant: a uniform would
  *    cost a binding (the thing this setting frees) and an `override` would recompile the kernel per scene.
  */
-export type SceneCopyPacking = 'split' | 'packed';
+export type SceneCopyPacking = 'split' | 'packed' | SceneCopyChunkedPacking;
+/**
+ * Chunked data (P1.4e, V515): the data region is split over K storage bindings of `2^chunkWordsLog2` words each (the last one holds the rest), for a scene copy whose data
+ * does not fit `maxStorageBufferBindingSize`. The packing string carries the layout so every place that already passes a packing (kernel options, `uploadSceneCopy`, the
+ * `setScene` check, the layout entries, the storage-buffer count) carries it too: `'split:3x25'` = `rtSceneTable` + `rtSceneData0..2` (2^25 words = 128 MiB each),
+ * `'packed:3x25'` = `rtScene` (header + table only, no data region) + `rtSceneData0..2`. Build one with `sceneCopyChunkedPacking(base, chunks, log2)`, pick one with
+ * `chooseSceneCopyPacking`. The plain `'split'` / `'packed'` kernel text and buffers are untouched.
+ */
+export type SceneCopyChunkedPacking = `${'split' | 'packed'}:${number}x${number}`;
+
+/** A packing taken apart: `base` is where the table lives, `chunks` is 0 for an unchunked packing, else the data chunk count. */
+export interface ParsedScenePacking {
+  base: 'split' | 'packed';
+  chunks: number;
+  chunkWordsLog2: number;
+}
+
+/** Smallest / largest chunk size (log2 words): 4 words = 16 bytes (a whole vec4) up to 2^30 words (4 GiB). */
+export const SCENE_CHUNK_LOG2_MIN = 2;
+export const SCENE_CHUNK_LOG2_MAX = 30;
+
+export function parseScenePacking(packing: SceneCopyPacking): ParsedScenePacking {
+  if (packing === 'split' || packing === 'packed') return { base: packing, chunks: 0, chunkWordsLog2: 0 };
+  const m = /^(split|packed):(\d+)x(\d+)$/.exec(packing);
+  if (!m) throw new RangeError(`unknown scene copy packing '${packing}'`);
+  const chunks = Number(m[2]);
+  const log2 = Number(m[3]);
+  if (!(chunks >= 1) || log2 < SCENE_CHUNK_LOG2_MIN || log2 > SCENE_CHUNK_LOG2_MAX || chunks * 2 ** log2 > 2 ** 32) {
+    throw new RangeError(`scene copy packing '${packing}': ${chunks} chunks of 2^${log2} words (need 1+ chunks, log2 ${SCENE_CHUNK_LOG2_MIN}-${SCENE_CHUNK_LOG2_MAX}, at most 2^32 words in all: a data word index is a u32)`);
+  }
+  return { base: m[1] as 'split' | 'packed', chunks, chunkWordsLog2: log2 };
+}
+
+export function sceneCopyChunkedPacking(base: 'split' | 'packed', chunks: number, chunkWordsLog2: number): SceneCopyChunkedPacking {
+  const packing = `${base}:${chunks}x${chunkWordsLog2}` as SceneCopyChunkedPacking;
+  parseScenePacking(packing);
+  return packing;
+}
+
+/** True when the table is the header + table buffer `rtScene` (packed, chunked or not). */
+export function scenePackingIsPacked(packing: SceneCopyPacking): boolean {
+  return packing === 'packed' || (packing !== 'split' && packing.startsWith('packed'));
+}
+
+/** Data chunk count of a packing (0 = the data is not chunked). */
+export function scenePackingChunks(packing: SceneCopyPacking): number {
+  return packing === 'split' || packing === 'packed' ? 0 : parseScenePacking(packing).chunks;
+}
+
 /**
  * The library default (D32, provisional): `packed`, one storage binding for the table + data, which frees a binding in every kernel (hooks / counters / the wavefront's 10-buffer Apple
  * budget). Images are per-pixel identical to `split` (<= 3.2e-7 relative on two scenes); provisional timing: a wash on Sponza, Cornell +2% on the megakernel. `split` is the setting that
  * gives the pre-P3.11 kernel text and is needed for a scene copy over the single-binding cap (`uploadSceneCopy` throws and says so). Revisit if the quiet pass disagrees (QUIET-PASS P3.11 row).
  */
-export const DEFAULT_SCENE_PACKING: SceneCopyPacking = 'packed';
+export const DEFAULT_SCENE_PACKING: 'split' | 'packed' = 'packed';
 export const PACKED_HEADER_VEC4S = 1;
 /** vec4 index of the table inside a packed buffer (a compile-time constant in the generated WGSL). */
 export const PACKED_TABLE_BASE_VEC4S = 1;
 /** Words of the packed header vec4. */
 export const PACKED_HEADER = { dataBase: 0, tableBase: 1, dataWords: 2, totalVec4s: 3 } as const;
 
-/** Storage buffers the scene copy adds to a kernel for this packing. */
+/** Storage buffers the scene copy adds to a kernel for this packing: 2 split, 1 packed, `1 + chunks` when the data is chunked (the table, then one binding per chunk). */
 export function sceneCopyStorageBuffers(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): number {
-  return packing === 'packed' ? SCENE_COPY_PACKED_STORAGE_BUFFERS : SCENE_COPY_STORAGE_BUFFERS;
+  if (packing === 'split') return SCENE_COPY_STORAGE_BUFFERS;
+  if (packing === 'packed') return SCENE_COPY_PACKED_STORAGE_BUFFERS;
+  return 1 + parseScenePacking(packing).chunks;
 }
 
 export const SCENE_HEADER_VEC4S = 4;

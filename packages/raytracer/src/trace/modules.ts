@@ -15,7 +15,7 @@ import { surfaceVertexOffsets, type SurfaceLayout } from './surface-table.ts';
 import { RT_CORE_WGSL, rtBatchArgsWgsl, rtBatchWgsl, rtSurfaceWgsl } from './wgsl-source.ts';
 import { RT_INTERVAL_WGSL } from './interval.ts';
 import { DEFAULT_SCENE_PACKING, SCENE_HEADER_VEC4S, sceneCopyStorageBuffers, type SceneCopyPacking } from '../scene/constants.ts';
-import { rtPackSceneAccess, rtSceneWgsl, rtTextureTableEnable } from '../scene/scene-wgsl.ts';
+import { rtApplyScenePacking, rtSceneWgsl, rtTextureTableEnable } from '../scene/scene-wgsl.ts';
 import { rtLightSampleWgsl } from '../scene/light-sample.ts';
 import type { TextureLayout } from '../scene/texture.ts';
 import type { LightSampleWgslOptions } from '../scene/light-sample.ts';
@@ -351,7 +351,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
   const sampling = options.scene && (options.scene.lights ?? true) ? options.scene.sampling || !!options.shade : false;
   if (sampling) source += `\n${rtLightSampleWgsl(typeof sampling === 'object' ? sampling : {})}`;
   // The surface and shade text is written against the split bindings: point it at the packed buffer (the scene part already is).
-  if (options.scene && (options.scene.packing ?? DEFAULT_SCENE_PACKING) === 'packed') source = rtPackSceneAccess(source);
+  if (options.scene) source = rtApplyScenePacking(source, options.scene.packing ?? DEFAULT_SCENE_PACKING);
   return source;
 }
 
@@ -380,10 +380,10 @@ export function rtWalkEntries(options: RtWalkOptions = {}): readonly ModuleBindi
   return traceModuleEntries({ triangleLeaves: sceneFormatOf(options).triangleLeaves });
 }
 
-/** The scene copy's bindings, in order: table, data (one binding, the packed buffer, with `packing: 'packed'`). */
+/** The scene copy's bindings, in order: table, data (one binding, the packed buffer, with `packing: 'packed'`; table + one per chunk with chunked data). */
 export function rtSceneEntries(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): readonly ModuleBindingEntry[] {
   const entry: ModuleBindingEntry = { visibility: 0x4 /* GPUShaderStage.COMPUTE */, buffer: { type: 'read-only-storage' } };
-  return packing === 'packed' ? [entry] : [entry, entry];
+  return Array.from({ length: sceneCopyStorageBuffers(packing) }, () => entry);
 }
 
 /**

@@ -531,14 +531,15 @@ export interface PackedSceneCopy {
   byteLength: number;
 }
 
-/** Bytes of the packed buffer without building it (16-byte aligned regions). */
-export function packedSceneCopyBytes(copy: Pick<SceneCopy, 'table' | 'data'>): number {
-  return (PACKED_HEADER_VEC4S + copy.table.length / 4 + Math.ceil(copy.data.length / 4)) * 16;
+/** Bytes of the packed buffer without building it (16-byte aligned regions). `dataInline: false` (chunked data, P1.4e): header + table only, the data lives in its chunks. */
+export function packedSceneCopyBytes(copy: Pick<SceneCopy, 'table' | 'data'>, options: { dataInline?: boolean } = {}): number {
+  return (PACKED_HEADER_VEC4S + copy.table.length / 4 + (options.dataInline === false ? 0 : Math.ceil(copy.data.length / 4))) * 16;
 }
 
-export function packSceneCopy(copy: Pick<SceneCopy, 'table' | 'data'>): PackedSceneCopy {
+export function packSceneCopy(copy: Pick<SceneCopy, 'table' | 'data'>, options: { dataInline?: boolean } = {}): PackedSceneCopy {
+  const inline = options.dataInline !== false;
   const tableVec4s = copy.table.length / 4;
-  const dataVec4s = Math.ceil(copy.data.length / 4);
+  const dataVec4s = inline ? Math.ceil(copy.data.length / 4) : 0;
   const tableBase = PACKED_TABLE_BASE_VEC4S;
   const dataBase = tableBase + tableVec4s;
   const total = dataBase + dataVec4s;
@@ -548,7 +549,7 @@ export function packSceneCopy(copy: Pick<SceneCopy, 'table' | 'data'>): PackedSc
   words[PACKED_HEADER.dataWords] = copy.data.length;
   words[PACKED_HEADER.totalVec4s] = total;
   words.set(copy.table, tableBase * 4);
-  words.set(copy.data, dataBase * 4);
+  if (inline) words.set(copy.data, dataBase * 4);
   return { words, tableBase, dataBase, tableBytes: tableVec4s * 16, dataBytes: dataVec4s * 16, byteLength: words.byteLength };
 }
 
@@ -556,6 +557,22 @@ export function packSceneCopy(copy: Pick<SceneCopy, 'table' | 'data'>): PackedSc
 export function readPackedDataWord(words: Uint32Array, i: number): number {
   const dataBase = words[PACKED_HEADER.dataBase] as number;
   return words[(dataBase + (i >>> 2)) * 4 + (i & 3)] as number;
+}
+
+/**
+ * Chunked data (P1.4e): the data words split into `chunks` pieces of `2^chunkWordsLog2` words (views, no copy; the last holds the rest, a chunk past the end is empty).
+ * Word `i` is in chunk `i >>> log2` at `i & (2^log2 - 1)`: no word is ever split, so a mesh's indices, a vertex's floats or an environment-map texel may straddle a chunk boundary
+ * and every access is still one lookup (V515).
+ */
+export function chunkSceneData(data: Uint32Array, chunks: number, chunkWordsLog2: number): Uint32Array[] {
+  const size = 2 ** chunkWordsLog2;
+  if (data.length > chunks * size) throw new RangeError(`chunkSceneData: ${data.length} data words do not fit ${chunks} chunks of ${size} words`);
+  return Array.from({ length: chunks }, (_, c) => data.subarray(Math.min(c * size, data.length), Math.min((c + 1) * size, data.length)));
+}
+
+/** Twin of WGSL `rtSceneWord(i)` over chunked data. */
+export function readChunkedDataWord(chunks: readonly Uint32Array[], chunkWordsLog2: number, i: number): number {
+  return (chunks[i >>> chunkWordsLog2] as Uint32Array)[i & (2 ** chunkWordsLog2 - 1)] as number;
 }
 
 /** Twin of WGSL `rtScene[PACKED_TABLE_BASE + i]`: table vec4 `i` as 4 words. */

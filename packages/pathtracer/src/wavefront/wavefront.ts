@@ -15,7 +15,7 @@
  * The params uniform is a ring of dynamic-offset slots like the megakernel's, with one record per depth iteration
  * (`PTWF_PARAM_SLOTS`; `maxPassesPerEncode()` says how many sample passes fit in one `encode`).
  */
-import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtPackSceneAccess, DEFAULT_SCENE_PACKING, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings } from '@pmndrs/raytracer';
+import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings } from '@pmndrs/raytracer';
 import type { BlueNoiseTexture, Caps, RtTripLog, RtWgslBuild, SceneCopyBuffers } from '@pmndrs/raytracer';
 import { ptDecodeTripLog, ptMergeTripLogs } from '../integrator/trip-log.ts';
 import { ptFuzzTableF32 } from '../bsdf/fuzz.ts';
@@ -196,7 +196,7 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format
   const outputs = ptOutputsWgsl(resolveIntegratorOptions(integratorOptions), PTWF_BINDING.counters, 'tail');
   const sampler = parts.slice(0, 1).concat(parts.slice(-1)).join('\n'); // Owen-Sobol + the sampler's ptSample2D
   // The appended integrator text is written against the split bindings; `full` (rtModuleWgsl) already has the packed ones.
-  const px = (code: string): string => ((options.scenePacking ?? DEFAULT_SCENE_PACKING) === 'packed' ? rtPackSceneAccess(code) : code);
+  const px = (code: string): string => rtApplyScenePacking(code, options.scenePacking ?? DEFAULT_SCENE_PACKING);
   // R1 x alpha MASK x cone LOD: the cutout test of the intersect kernel uses the widened footprint of depth >= N like the megakernel's (see `PtwfConfig.lodTexDepth`)
   const ro = resolveIntegratorOptions(integratorOptions);
   const intersectWf: PtwfConfig = lodOn && ro.alphaMask && ro.textures && ro.textureLod === 'cone' ? { ...wf, lodTexDepth: lod.lodDepth } : wf;
@@ -423,7 +423,7 @@ export class PtWavefront {
       device.createPipelineLayout({ label: `${label} ${k}`, bindGroupLayouts: [USES_WALK[k] ? walk : empty, scenePerKernel[k] ? scene : empty, io[k], ...(k === 'args' ? [argsLayout] : []), ...(k === 'shade' && hooks ? [hooks] : []), ...(k === 'shadow' && radianceHooks ? [radianceHooks] : [])] });
     const pipelineLayouts = Object.fromEntries([...PTWF_KERNELS, ...PTWF_EXTRA_KERNELS].map((k) => [k, pipelineLayout(k)])) as Record<PtwfKernel, GPUPipelineLayout>;
     const layoutError = await device.popErrorScope();
-    if (layoutError) throw new Error(`PtWavefront: invalid bind group / pipeline layout: ${layoutError.message}`);
+    if (layoutError) throw new Error(`PtWavefront: invalid bind group / pipeline layout: ${layoutError.message}${scenePackingChunks(options.scenePacking ?? DEFAULT_SCENE_PACKING) > 0 ? ` (the scene copy is chunked, '${options.scenePacking}': ${sceneCopyStorageBuffers(options.scenePacking)} storage buffers; fewer, larger chunks, or ask chooseSceneCopyPacking with otherStorageBuffers / stageLimit)` : ''}`);
     const entry: Record<PtwfKernel, string> = { camera: 'ptwfCamera', intersect: 'ptwfIntersect', shade: 'ptwfShade', shadow: 'ptwfShadow', args: 'ptwfArgsMain', sortHit: 'ptwfSort', sortRay: 'ptwfSort', primary: 'ptwfPrimary', voFinish: 'ptwfVoFinish' };
     const built = [...PTWF_KERNELS, ...PTWF_EXTRA_KERNELS].filter((k): k is PtwfKernel => !!build[k]);
     const made = await Promise.all(built.map((k) => rtCreateComputePipelineAsync(device, { label: `${label} ${k}`, layout: pipelineLayouts[k], code: (build[k] as RtWgslBuild).code, map: (build[k] as RtWgslBuild).map, entryPoint: entry[k], sourceMap: options.sourceMap })));

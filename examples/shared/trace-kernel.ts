@@ -9,7 +9,7 @@
  * packed, so code that reads the copy directly still works). The examples' kernels write an `array<vec4f>` accumulator (rgb sum, w = samples)
  * that `AccumulationView` draws.
  */
-import { rtModuleWgsl, rtPackSceneAccess, rtSceneBindGroupEntries, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtWalkEntries, withBindings, type Caps, type GpuScene, type RtModuleOptions } from '@pmndrs/raytracer';
+import { rtApplyScenePacking, rtModuleWgsl, rtSceneBindGroupEntries, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtWalkEntries, withBindings, type Caps, type GpuScene, type RtModuleOptions } from '@pmndrs/raytracer';
 
 export interface TraceKernelOptions {
   label: string;
@@ -49,7 +49,7 @@ export class TraceKernel {
       scene: { slot: { group: 1, firstBinding: 0 }, layout: scene.copy.layout, textures: scene.copy.textureLayout, packing: scene.packing },
       ...o.module,
     });
-    const code = `${module}\n${scene.packing === 'packed' ? rtPackSceneAccess(o.wgsl) : o.wgsl}`;
+    const code = `${module}\n${rtApplyScenePacking(o.wgsl, scene.packing)}`;
     const layouts = [
       device.createBindGroupLayout({ label: `${o.label} walk`, entries: o.walk === false ? [] : withBindings(rtWalkEntries(scene.format)) }),
       device.createBindGroupLayout({ label: `${o.label} scene`, entries: rtSceneCopyLayoutEntries(0, scene.copy.textureLayout, scene.packing) }),
