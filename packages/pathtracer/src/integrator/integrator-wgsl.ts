@@ -278,6 +278,17 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    */
   lightTree?: boolean;
   /**
+   * Secondary-vertex RIS (P4.2f): next-event estimation at every scattering vertex (not the camera hit when `restir` owns it) draws `candidates` (1..16) light samples from the scene's light
+   * selection (alias, guide, grid or tree: whatever `rtSampleLight*` the kernel uses) and keeps ONE by resampled importance sampling with the unshadowed target `phat = luminance(Le f |cos|)`;
+   * one shadow ray. The pick's contribution weight is `W = (1 / phat(y)) (1 / M) sum phat_i / p_i`, with `p_i` = light pmf x solid-angle pdf. MIS with BSDF sampling keeps its closed form
+   * weights built from the SINGLE-candidate density `p(y)` (`ptMis(p(y), pdf_bsdf)` on the NEE side, `ptMis(prevPdf, pmf x solidAnglePdf)` on the emitter-hit side): the two weights sum to 1 for every
+   * `y`, and the RIS estimate has expectation `int g(y) dy` for any bounded `g` supported where `phat > 0`, so the estimator is unbiased whatever the RIS density is; only the variance depends on how
+   * close `p(y)` is to it. No reuse across pixels or frames (per-vertex RIS only). Candidate 0 uses the same sampler dimensions as plain NEE (`candidates: 1` is NEE up to rounding), the others
+   * and the pick coin use virtual vertex indices (`PT_RIS_VERTEX_BASE`). Needs `nee`; refused with volumes, spectral, hooks of frame / ReSTIR GI and the weighted alpha shadows (they replace the visibility factor);
+   * with `restir` it covers the vertices after the first. Default 0 (off): the kernel text is unchanged.
+   */
+  secondaryRis?: number;
+  /**
    * Guide-table light pick (P2.35): `rtSampleLight` reads the scene copy's CDF + guide table instead of the alias table (light-guide.ts). The scene copy must be built with
    * `lightSampler: 'guide'` (`setScene` checks); same probabilities and pmf, so every consumer (NEE, MIS, ReSTIR, volumes) is unchanged. Not part of the resolved options (it only
    * changes the scene module). Both schedulers. Default false: kernel text unchanged.
@@ -388,6 +399,8 @@ export interface ResolvedIntegratorOptions {
   restirGi: boolean;
   /** Light tree selection (`PtIntegratorOptions.lightTree`, P2.35). */
   lightTree: boolean;
+  /** Secondary-vertex RIS candidates (`PtIntegratorOptions.secondaryRis`, P4.2f); 0 = off. */
+  secondaryRis: number;
   /** MaterialX codegen (`PtIntegratorOptions.materialx`) is compiled in. */
   mtlx: boolean;
   /** ... and some material has a generated normal map. */
@@ -469,6 +482,16 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   if (o.envSampling === 'compensated' && o.restir) throw new Error("integrator.envSampling 'compensated' does not combine with restir (the reservoir candidates have no BSDF-sampled partner to cover the sky the compensated pdf leaves at zero)");
   if (o.envSampling === 'compensated' && o.envSampler && o.envSampler !== 'cdf') throw new Error("integrator.envSampling 'compensated' needs envSampler 'cdf' (the compensated table is built on the CDF layout)");
   if (o.lightGuide && (o.lightGrid || o.lightTree)) throw new Error('integrator.lightGuide does not combine with lightGrid or lightTree (each has its own scene copy section and its own pick; one light selection)');
+  const secondaryRis = o.secondaryRis ?? 0;
+  if (!Number.isInteger(secondaryRis) || secondaryRis < 0 || secondaryRis > PT_RIS_MAX) throw new RangeError(`integrator.secondaryRis must be an integer in [0, ${PT_RIS_MAX}], got ${o.secondaryRis}`);
+  if (secondaryRis > 0) {
+    if (o.nee === false) throw new Error('integrator.secondaryRis needs integrator.nee');
+    if (o.volumes) throw new Error('integrator.secondaryRis does not combine with volumes (the scattering vertices have their own light pick and transmittance)');
+    if (o.spectral) throw new Error('integrator.secondaryRis does not combine with spectral (the target is an RGB luminance)');
+    if (o.hooks || o.frame || o.aovs) throw new Error('integrator.secondaryRis does not combine with hooks, frame or aovs yet');
+    if (o.restir?.gi) throw new Error('integrator.secondaryRis does not combine with ReSTIR GI (it ends the path at the first non-delta vertex)');
+    if (alphaShadow !== 'exact' && alphaShadow !== 'solid') throw new Error(`integrator.secondaryRis does not combine with alphaShadow '${alphaShadow}' (a weighted shadow replaces the visibility factor); use 'exact' or 'solid'`);
+  }
   const spectral = resolveSpectralOptions(o.spectral);
   if (o.materials?.weightBlend === 'stochastic') {
     // V610: the ReSTIR target / G-buffer would need the vertex's pick, and the reduced adapter (materialLod 'secondary') keeps the 0.5 thresholds
@@ -477,7 +500,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   }
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, secondaryRis, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -493,6 +516,71 @@ export type PtVolumesOptions = PtVolumeOptions;
 export const ptMaskIndirect = (o: ResolvedIntegratorOptions): boolean => o.alphaMask && (o.alphaPolicy === 'exact' || o.alphaPolicy === 'opaqueShadow');
 
 /** Bytes of one `ptParams` record (5 vec4 + 1 vec4u pair). */
+/** Most candidates of `integrator.secondaryRis` (P4.2f). */
+export const PT_RIS_MAX = 16;
+/** Virtual vertex index of candidate `c` at vertex `v` of `integrator.secondaryRis`: `PT_RIS_VERTEX_BASE + v * PT_RIS_STRIDE + c` (above the forced-march range 2^24; `ptVertexPair` stays in u32). Candidate 0 uses the vertex's own pairs. */
+export const PT_RIS_VERTEX_BASE = 67108864;
+export const PT_RIS_STRIDE = 32;
+
+/**
+ * Secondary-vertex RIS (P4.2f): the candidate loop of `ptSampleLd` in place of its single pick. Leaves `li`, `e`, `f` (the chosen sample; f includes |cos|), `bPmf` (its light pmf)
+ * and `risW` (`sum_i (phat_i / p_i) / (M phat_y)`, the contribution weight of the pick) in scope; returns 0 when no candidate has a positive target.
+ * Candidate 0 draws the vertex's own dimensions (M = 1 reproduces plain NEE); candidate c >= 1 the pairs of the virtual vertex `PT_RIS_VERTEX_BASE + vertex * PT_RIS_STRIDE + c`.
+ * The replacement coin of candidate c is the `.y` of that virtual vertex's SELECT pair (the `.y` of a real vertex's is its BSDF lobe pick and is never reused).
+ */
+export function ptRisSelectWgsl(o: ResolvedIntegratorOptions, evalFn: string, none = 'vec3f(0.0)'): string {
+  const m = o.secondaryRis;
+  const select = o.lightGrid ? 'rtSampleLightAt(selectU, p)' : o.lightTree ? 'rtSampleLightTree(selectU, p)' : 'rtSampleLight(selectU)';
+  return `    var bIndex = RT_NONE;
+    var bPmf = 0.0;
+    var bU = vec2f(0.0);
+    var bPhat = 0.0;
+    var wsum = 0.0;
+    for (var c = 0u; c < ${m}u; c++) {
+        let cv = ${PT_RIS_VERTEX_BASE}u + vertex * ${PT_RIS_STRIDE}u + c;
+        var selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
+        var pointU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_LIGHT_POINT));
+        if (c > 0u) {
+            selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(cv, PT_SLOT_SELECT_COMPONENT)).x;
+            pointU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(cv, PT_SLOT_LIGHT_POINT));
+        }
+        let pick = ${select};
+        if (pick.index == RT_NONE || !(pick.pmf > 0.0)) {
+            continue;
+        }
+        if (!PT_ENV_SAMPLING && pick.index == rtSceneTable[2].z) {
+            continue;
+        }
+        let cli = rtSampleLightLi(pick.index, p, pointU);
+        if (!cli.valid || !(cli.pdf > 0.0)) {
+            continue;
+        }
+        let cwl = ptToLocal(frame, cli.wi);
+        let cf = ${evalFn}(bp, wo, cwl).f * abs(cwl.z);
+        let phat = dot(cli.radiance * cf, vec3f(0.2126, 0.7152, 0.0722));
+        if (!(phat > 0.0)) {
+            continue;
+        }
+        let cw = phat / (pick.pmf * cli.pdf);
+        wsum += cw;
+        if (ptSample2D(pixelSeed, sampleIndex, ptVertexPair(cv, PT_SLOT_SELECT_COMPONENT)).y * wsum < cw) {
+            bIndex = pick.index;
+            bPmf = pick.pmf;
+            bU = pointU;
+            bPhat = phat;
+        }
+    }
+    if (bIndex == RT_NONE || !(wsum > 0.0)) {
+        return ${none};
+    }
+    let li = rtSampleLightLi(bIndex, p, bU);
+    let wiLocal = ptToLocal(frame, li.wi);
+    let e = ${evalFn}(bp, wo, wiLocal);
+    let f = e.f * abs(wiLocal.z);
+    let risW = wsum / (${m}.0 * bPhat);
+`;
+}
+
 export const PT_PARAMS_BYTES = 96;
 export const PT_WORKGROUP = [8, 8] as const;
 
@@ -1064,7 +1152,7 @@ fn ptSampleLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: PtB
 ${restir ? `    if (vertex == 0u) {
         return ptRestirLd(p, pe, ng, frame, wo, bp, pxIndex${vol ? ', medIn, medOut' : ''});
     }
-` : ''}    let selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
+` : ''}${o.secondaryRis > 0 ? ptRisSelectWgsl(o, evalFn) : `    let selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
     let pointU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_LIGHT_POINT));
     let pick = ${o.lightGrid ? 'rtSampleLightAt(selectU, p)' : o.lightTree ? 'rtSampleLightTree(selectU, p)' : 'rtSampleLight(selectU)'};
     if (pick.index == RT_NONE || !(pick.pmf > 0.0)) {
@@ -1083,7 +1171,7 @@ ${restir ? `    if (vertex == 0u) {
     if (!(ptMax3(f) > 0.0)) {
         return vec3f(0.0);
     }
-    let origin = ptOffsetOriginErr(p, ptSideNormal(ng, li.wi), pe);
+`}    let origin = ptOffsetOriginErr(p, ptSideNormal(ng, li.wi), pe);
     var ray: RtRay;
     if (li.distance < 1.0e30) {
         let end = ptOffsetOriginScene(li.point, ptSideNormal(li.normal, -li.wi));
@@ -1111,12 +1199,12 @@ ${alphaCount ? `    ptCountAlpha(pxIndex, ${PT_COUNTER.alphaShadow}u, ptAlphaSha
 ` : `    if (!${maskShadow ? 'ptVisibleMasked' : 'rtVisible'}(ray, RT_MASK_ALL)) {
         return vec3f(0.0);
     }
-`}    let pl = pick.pmf * li.pdf;
+`}    let pl = ${o.secondaryRis > 0 ? 'bPmf' : 'pick.pmf'} * li.pdf;
     var w = 1.0;
     if (!li.delta) {
         w = ptMis(pl, e.pdf);
     }
-    return ${vol ? `${spec ? 'ptSpecIllum(li.radiance)' : 'li.radiance'} * f * tr * (w / pl)` : `${spec ? 'ptSpecIllum(li.radiance)' : 'li.radiance'} * f * (w ${shadowWeighted ? '* vis ' : ''}/ pl)`};
+    return ${vol ? `${spec ? 'ptSpecIllum(li.radiance)' : 'li.radiance'} * f * tr * (w / pl)` : `${spec ? 'ptSpecIllum(li.radiance)' : 'li.radiance'} * f * (w ${shadowWeighted ? '* vis ' : ''}${o.secondaryRis > 0 ? '* risW' : '/ pl'})`};
 }
 
 ${spec ? PT_ESCAPED_WGSL.replace('le += rtEnvironmentLe(e, dir) * w;', 'le += ptSpecIllum(rtEnvironmentLe(e, dir)) * w;').replace('le += rtSunRadiance(s) * w;', 'le += ptSpecIllum(rtSunRadiance(s)) * w;') : PT_ESCAPED_WGSL}
