@@ -78,11 +78,12 @@ With `textureLod: 'cone'`, `PtLimits.textureConeScale` (default 1) scales the st
 
 ## Alpha cutouts
 
-Cutouts need a textured material with `alphaMode` mask; `ptSceneOptions` then sets `alphaMask: true`. A hit below the material's `alphaCutoff` is passed through without costing a bounce. The [cutouts example](https://pmndrs.github.io/pathtracer/examples/pathtracer/cutouts/) shows the policies side by side.
+Cutouts need a material with `alphaMode` mask, textured or not (a constant `opacity` below `alphaCutoff` cuts the whole card); `ptSceneOptions` then sets `alphaMask: true`. A hit below the material's `alphaCutoff` is passed through without costing a bounce. A material with `alphaMode` blend and an opacity below 1 sets `alphaBlend: true`: the hit is kept with probability equal to its opacity and passed through otherwise, on every ray class. The [cutouts example](https://pmndrs.github.io/pathtracer/examples/pathtracer/cutouts/) shows the policies side by side.
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `alphaMask` | `false` | Compile the cutout test. Needs textures. |
+| `alphaMask` | `false` | Compile the cutout test (alpha MASK materials; textures optional). |
+| `alphaBlend` | `false` | Compile the stochastic pass-through of alpha BLEND hits (implies `alphaMask`). |
 | `alphaPolicy` | `'exact'` | Which rays treat cutouts as solid: `'exact'` (none), `'opaqueShadow'` (shadow rays), `'opaqueIndirect'` (rays after the first bounce), `'opaqueSecondary'` (both). Everything but `'exact'` is biased. |
 | `alphaShadow` | `'policy'` | Replaces the shadow side of the policy. See below. |
 | `alphaTransmit` | `0.5` | `'transmit'`: the visibility of a shadow ray blocked only by cutout cards. |

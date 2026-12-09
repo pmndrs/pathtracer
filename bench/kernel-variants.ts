@@ -80,6 +80,10 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
+  // S12: MASK without textures (a constant opacity decides) and BLEND (stochastic pass-through, with and without textures).
+  variants['mask'] = () => mk(caps, { format: {}, layout, integrator: { alphaMask: true } });
+  variants['blend'] = () => mk(caps, { format: {}, layout, integrator: { alphaBlend: true } });
+  variants['tex-blend'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaBlend: true } });
   // Alpha policy (R2): the exact kernel above is the default; these drop the cutout test for shadow rays and / or indirect extension rays.
   for (const alphaPolicy of ['opaqueShadow', 'opaqueIndirect', 'opaqueSecondary'] as const) variants[`tex-mask-${alphaPolicy}`] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, alphaPolicy } });
   // Cutout shadow modes (R2b): only the shadow visibility differs from `tex-mask`.
@@ -139,6 +143,10 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     tex: { format: {}, layout: texLayout, textures },
     // Alpha MASK (P3.7, R2): cutout pass-through in intersect, masked shadow loop; the policy variants drop one or both.
     'tex-mask': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } },
+    // S12: MASK without textures, BLEND with and without
+    'mask': { format: {}, layout, integrator: { alphaMask: true } },
+    'blend': { format: {}, layout, integrator: { alphaBlend: true } },
+    'tex-blend': { format: {}, layout: texLayout, textures, integrator: { alphaBlend: true } },
     'tex-mask-opaqueShadow': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, alphaPolicy: 'opaqueShadow' } },
     'tex-mask-opaqueIndirect': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, alphaPolicy: 'opaqueIndirect' } },
     'tex-mask-opaqueSecondary': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, alphaPolicy: 'opaqueSecondary' } },

@@ -1,0 +1,45 @@
+{
+  "scene": "alpha-cards",
+  "renderer": "pbrt-v4-cpu",
+  "version": "pbrt-v4 b0bdf461ba5dd6504b70ebf0932acc0fe7aa744f (+bench no-RR patch)",
+  "spp": 1024,
+  "seconds": 66.13,
+  "command": ".cache/native/pbrt-v4/build/pbrt --quiet --outfile bench/references/alpha-cards/pbrt-v4-cpu-1024spp.pfm .cache/native/work-n8QnKr/scene.pbrt",
+  "settings": {
+    "maxDepth": 4,
+    "rrStartDepth": null,
+    "film": {
+      "width": 320,
+      "height": 240,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "rr": false,
+    "sampler": "zsobol",
+    "filter": "box 0.5",
+    "sensor": "cie1931 iso100 (passthrough)",
+    "spectral": true
+  },
+  "approximations": [
+    "pbrt: directional light angularRadius is ignored (pbrt distant lights are delta lights); `L` is used as irradiance.",
+    "pbrt: material 'blend0.3': alpha_mode blend: stochastic pass-through with opacity 0.3 (pbrt alpha, Mitsuba mask)",
+    "coverage: pbrt: material 'blend0.3': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "pbrt: material 'blend0.5': alpha_mode blend: stochastic pass-through with opacity 0.5 (pbrt alpha, Mitsuba mask)",
+    "coverage: pbrt: material 'blend0.5': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "pbrt: material 'blend0.7': alpha_mode blend: stochastic pass-through with opacity 0.7 (pbrt alpha, Mitsuba mask)",
+    "coverage: pbrt: material 'blend0.7': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "pbrt: material 'mask0.3': alpha_mode mask: cut out where opacity 0.3 x base colour alpha (1) < cutoff 0.5",
+    "coverage: pbrt: material 'mask0.3': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "pbrt: material 'mask0.5': alpha_mode mask: cut out where opacity 0.5 x base colour alpha (1) < cutoff 0.5",
+    "coverage: pbrt: material 'mask0.5': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "pbrt: material 'mask0.7': alpha_mode mask: cut out where opacity 0.7 x base colour alpha (1) < cutoff 0.5",
+    "coverage: pbrt: material 'mask0.7': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)"
+  ],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T17:15:00.144Z"
+}

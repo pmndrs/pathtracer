@@ -390,6 +390,7 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   "scale"` multiplies two textures (roughness alpha = G*G; pbrt's own remap is sqrt). Mitsuba has NO texture arithmetic: alpha, conductor k and mask opacity are baked
   into raw PFM/PNG, `roughplastic` takes only a float `alpha` (blendbsdf chain over <= 8 roughness levels), and a `mask` BSDF needs `volpath` or `path` treats the
   holes as shadow occluders. pbrt's alpha is stochastic (a < 1): gain 1000 makes the transition narrower than an 8-bit step. Colour PNGs are written without alpha.
+- Alpha BLEND / constant-opacity MASK (S12): `alphaBlend` implies `alphaMask` and neither needs textures; closed-form check regions on `alpha-shadow` must stay well inside the shadow (a +-4 row region reached the next card row and read +12% on blend 0.7: 'bias' that was the check's own box); `node bench/adapters/alpha-check.ts` projects the card centres. BLEND random numbers are hashes (`ptBlendRand` / `ptBlendRay`), not sampler pairs: a new sampler dimension would move every kernel.
 - Alpha MASK in our kernel (`alphaMask`, set by the adapter from the scene copy): shadow rays become closest-hit loops, so the `bvhTraceAny` walk is pruned and the
   masked kernel is about 1.7 KB SMALLER than the plain textured one (42.4 vs 44.0 KB). No Tier 1 model that is in waves 1-2 uses MASK: `tex-mask` is the test.
 - The web glb export now carries TEXCOORD_0; glTF image textures travel as decoded RGBA8 `<scene>.tex<N>.rgba` next to it (`export-scenes.ts`), never through a browser decoder.
