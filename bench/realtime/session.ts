@@ -10,8 +10,9 @@
  *
  * The P4.7 preview pipeline is the same session with `preview: true`: maxDepth 4, OIDN small (`moving: 'fast'`, every frame), no history hold.
  *
- * Jitter owner: the path tracer's sampler (pair 0, per pixel; Owen-Sobol with ReSTIR, blue noise without), as in the track N chain
+ * Jitter owner (`jitter`, N11.2): by default the path tracer's sampler (pair 0, per pixel; Owen-Sobol with ReSTIR, blue noise without), as in the track N chain
  * (nrc-pipeline.md section 4): the upscaler runs with `jitter: false`, the denoiser gets `jitter` [0, 0], and motion is jitter-free by construction.
+ * `jitter: 'upscaler'` hands the upscaler core's per-frame sequence to the kernel (`integrator.cameraJitter: 'engine'`) and the denoiser; the upscaler then reconstructs with it.
  */
 import { resolveIntegratorOptions, type PtLookAtCamera, type PtMegakernel, type PtRestirOptions } from '@pmndrs/pathtracer';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
@@ -42,6 +43,12 @@ export interface RealtimeSessionOptions {
   preview?: boolean;
   /** V7.4: run on the device of another session (textures of the two can then be combined, e.g. in a live split view). */
   shareDeviceWith?: RealtimePipelineSession;
+  /**
+   * Who owns the camera jitter (N11.2; one owner per pipeline, `PipelineSettings.jitter`): 'sampler' (default: the sampler's per-pixel point, the upscaler runs `jitter: false`),
+   * 'upscaler' (one per-frame offset of the upscaler core's sequence for the whole image: the kernel is built with `integrator.cameraJitter: 'engine'`, the denoiser's camera and
+   * the upscaler get the same offset; megakernel without ReSTIR only, the others throw) or 'centre' (pixel centres, for diagnosis).
+   */
+  jitter?: PipelineSettings['jitter'];
   /** Extra adapter settings (A/B knobs: `sampler`, `blueNoiseShift`, `materialLod` ...). */
   adapter?: Record<string, unknown>;
 }
@@ -74,7 +81,7 @@ export class RealtimePipelineSession {
   static async create(o: RealtimeSessionOptions): Promise<RealtimePipelineSession> {
     const maxDepth = o.maxDepth ?? (o.preview ? 4 : 2);
     const limits = { maxDepth, rrStartDepth: 0 };
-    const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth, rrStartDepth: 0, ...(o.restir ? { restir: o.restir } : {}), ...(o.adapter ?? {}) });
+    const adapter = new PtMegakernelAdapter({ nee: true, mode: 'realtime', scenePacking: 'packed', maxDepth, rrStartDepth: 0, ...(o.restir ? { restir: o.restir } : {}), ...(o.jitter && o.jitter !== 'sampler' ? { cameraJitter: 'engine' as const } : {}), ...(o.adapter ?? {}) });
     if (o.shareDeviceWith?.adapter.deviceHandle) adapter.sharedDevice = o.shareDeviceWith.adapter.deviceHandle;
     await adapter.load(o.scene);
     const device = adapter.gpuContext!.device;
@@ -93,6 +100,7 @@ export class RealtimePipelineSession {
       ...(oidn ? { oidn } : {}),
       ...(o.denoiser ? { denoiser: o.denoiser } : {}),
       ...(o.upscaler ? { upscaler: o.upscaler } : {}),
+      ...(o.jitter ? { jitter: o.jitter } : {}),
       ...(o.reactive ? { reactive: o.reactive } : {}),
       // The denoiser reads viewZ beyond `far` as sky (output 0): raise the 200 m default for a scene that reaches past it (V7.5b, the WDAS cloud at ~1250 read -29%).
       ...sceneFar(adapter, o.scene.camera as PtLookAtCamera),
@@ -127,9 +135,16 @@ export class RealtimePipelineSession {
   /** Records the path tracing of one frame and the pack into `encoder` (one sample per pixel). */
   encodeTrace(encoder: GPUCommandEncoder): void {
     this.arm.beginFrame(encoder);
+    this.applyJitter();
     this.kernel.encode(encoder, 1);
     this.arm.accumulate(encoder, this.kernel.frameBuffers);
     this.arm.pack(encoder, 1);
+  }
+
+  /** This frame's jitter (the upscaler core's next offset, or 0 for 'centre') onto the kernel; with the sampler as the owner nothing is set. Once per rendered frame, before its `encode`. */
+  private applyJitter(): void {
+    const j = this.arm.nextJitter();
+    if ((this.options.jitter ?? 'sampler') !== 'sampler') this.kernel.setCameraJitter(j.x, j.y);
   }
 
   /** The kernel's own pass only (no accumulate / pack): the path-trace stage on its own. */

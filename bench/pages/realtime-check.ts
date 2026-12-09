@@ -27,6 +27,8 @@
  * A/B per frame after a blur (`bn_*_blur2_gain_vs_owen_sobol` = Owen-Sobol + ReSTIR over blue noise + ReSTIR). `unbiased` = unbiased combine, no initial visibility;
  * `shared` = unbiased + `sharedHit`.
  *
+ * `jitter` (N11.2): the engine-owned camera jitter, see `checkJitter`.
+ *
  * Args: scenes=cornell,sponza-white  frames=16  step=1 (degrees)  write=1  check=frames,emission,bluenoise  n=128 (bluenoise frames)  bias_tol=0.02  size=128 (Cornell side)  restir=unbiased
  */
 import { fetchBlueNoise, type BlueNoiseTexture } from '@pmndrs/raytracer';
@@ -100,7 +102,7 @@ async function loadAdapter(scene: SceneDesc, settings: PtAdapterSettings): Promi
 }
 
 /** One 1 spp frame per camera; frame i uses `cameras[i]` with `cameras[i-1]` as the previous one. */
-async function renderPath(kernel: PtMegakernel, device: GPUDevice, cameras: PtLookAtCamera[]): Promise<PtFrame[]> {
+async function renderPath(kernel: PtMegakernel, device: GPUDevice, cameras: PtLookAtCamera[], jitters?: Array<[number, number]>): Promise<PtFrame[]> {
   kernel.setFrameIndex(0);
   const frames: PtFrame[] = [];
   for (let i = 0; i < cameras.length; i++) {
@@ -108,6 +110,7 @@ async function renderPath(kernel: PtMegakernel, device: GPUDevice, cameras: PtLo
       kernel.setPrevCamera(null);
       kernel.setCamera(cameras[0] as PtLookAtCamera);
     } else kernel.nextFrame(cameras[i] as PtLookAtCamera);
+    if (jitters) kernel.setCameraJitter(...(jitters[i] as [number, number]));
     const encoder = device.createCommandEncoder({ label: 'realtime frame' });
     kernel.encode(encoder, 1);
     device.queue.submit([encoder.finish()]);
@@ -150,7 +153,7 @@ interface PathStats {
   reprojTotal: number;
 }
 
-function checkPath(label: string, scene: SceneDesc, cameras: PtLookAtCamera[], frames: PtFrame[], tex: BlueNoiseTexture, shift: PtBlueNoiseShift): PathStats {
+function checkPath(label: string, scene: SceneDesc, cameras: PtLookAtCamera[], frames: PtFrame[], jitterOf: (x: number, y: number, frame: number) => [number, number]): PathStats {
   const w = scene.film.width;
   const h = scene.film.height;
   const stats: PathStats = { motionErrPx: [], reprojOk: 0, reprojTotal: 0 };
@@ -205,7 +208,7 @@ function checkPath(label: string, scene: SceneDesc, cameras: PtLookAtCamera[], f
             if (albedoOff <= 3) note(`${label}: albedo factor ${a.join(',')} at (${x},${y}) frame ${f} is none of ${JSON.stringify(diffuseAlbedos)}`);
           }
         }
-        const [jx, jy] = exactJitter(tex, shift, x, y, f);
+        const [jx, jy] = jitterOf(x, y, f);
         const sx = x + jx;
         const sy = y + jy;
         const P = unproject(c, w, h, sx, sy, vz);
@@ -310,7 +313,7 @@ async function checkFrames(sceneNames: string[], frameCount: number, stepDeg: nu
       const t0 = performance.now();
       const frames = await renderPath(kernel, device, cameras);
       metrics[`${label}_wall_ms_per_frame_with_readback`] = (performance.now() - t0) / frameCount;
-      checkPath(label, scene, cameras, frames, tex, shift);
+      checkPath(label, scene, cameras, frames, (x, y, f) => exactJitter(tex, shift, x, y, f));
       metrics[`${label}_kernel_bytes`] = kernel.wgslBytes;
       if (write && shift === 'kronecker') await writeFrames(`rt_${name.replace(/-/g, '_')}`, scene, frames);
       adapter.dispose();
@@ -318,6 +321,55 @@ async function checkFrames(sceneNames: string[], frameCount: number, stepDeg: nu
   }
 }
 
+
+/**
+ * `check=jitter` (N11.2): the engine-owned camera jitter (`integrator.cameraJitter: 'engine'`, one offset per frame for the whole image). Same closed forms as `frames`, but the
+ * hit is rebuilt from the offset the page set (a Halton (2, 3) sequence, pixels, x right / y down, [-0.5, 0.5]) and the motion must STILL be jitter-free: projected through the
+ * two unjittered cameras. Also: a zero offset equals the pixel centre (`jitter_centre_*`), and the planes recompose the radiance.
+ */
+function halton(i: number, b: number): number {
+  let f = 1;
+  let r = 0;
+  for (let n = i; n > 0; n = Math.floor(n / b)) {
+    f /= b;
+    r += f * (n % b);
+  }
+  return r;
+}
+
+async function checkJitter(sceneNames: string[], frameCount: number, stepDeg: number, size: number): Promise<void> {
+  for (const name of sceneNames) {
+    const base = getScene(name);
+    const aspect = base.film.width / base.film.height;
+    const hasFile = base.meshes.some((m) => m.geometry.type === 'file');
+    const scene = hasFile ? base : sized(base, Math.round(size * (aspect >= 1 ? aspect : 1)), Math.round(size * (aspect >= 1 ? 1 : 1 / aspect)));
+    const cameras = orbit(scene, frameCount, stepDeg, hasFile);
+    const jitters = Array.from({ length: frameCount }, (_, i): [number, number] => [halton(i + 1, 2) - 0.5, halton(i + 1, 3) - 0.5]);
+    const label = `jitter_${name.replace(/-/g, '_')}`;
+    const { adapter, kernel, device } = await loadAdapter(scene, { mode: 'realtime', maxDepth: 2, rrStartDepth: 0, sampler: 'bluenoise', cameraJitter: 'engine' });
+    const frames = await renderPath(kernel, device, cameras, jitters);
+    checkPath(label, scene, cameras, frames, (_x, _y, f) => [0.5 + (jitters[f] as [number, number])[0], 0.5 + (jitters[f] as [number, number])[1]]); // sample position in the pixel = 0.5 + offset
+    // the closed-form motion error must be small whatever the offset: the same page with the offsets zeroed is the control
+    const zero = await renderPath(kernel, device, cameras, jitters.map((): [number, number] => [0, 0]));
+    const w = scene.film.width;
+    const h = scene.film.height;
+    // motion planes of the jittered and the centred render agree where the surface is smooth: a jitter that leaked into motion would move every pixel by ~the offset (<= 0.5 px)
+    let leak = 0;
+    let n = 0;
+    for (let f = 1; f < frameCount; f++)
+      for (let p = 0; p < w * h; p += 7) {
+        const a = frames[f] as PtFrame;
+        const b = zero[f] as PtFrame;
+        const vz = a.normalViewZ[p * 4 + 3] as number;
+        if (!(vz < 0) || Math.abs((b.normalViewZ[p * 4 + 3] as number) - vz) > 0.01 * -vz) continue;
+        leak += Math.hypot(((a.motionRoughness[p * 4] as number) - (b.motionRoughness[p * 4] as number)) * w * 0.5, ((a.motionRoughness[p * 4 + 1] as number) - (b.motionRoughness[p * 4 + 1] as number)) * h * 0.5);
+        n++;
+      }
+    metrics[`${label}_motion_vs_centre_px_mean`] = n ? leak / n : 0;
+    metrics[`${label}_kernel_bytes`] = kernel.wgslBytes;
+    adapter.dispose();
+  }
+}
 
 // ---------------------------------------------------------------------------------------------------------------- emission plane (P4.5a)
 
@@ -604,6 +656,7 @@ try {
   if (only.includes('timing')) metrics.timing_best_effort = 1;
   const frames = numberArg(args, 'frames', 16);
   if (only.includes('frames')) await checkFrames((args.scenes ?? 'cornell,sponza-white').split(','), frames, numberArg(args, 'step', 1), numberArg(args, 'write', 1) !== 0, numberArg(args, 'size', 128));
+  if (only.includes('jitter')) await checkJitter((args.scenes ?? 'cornell,sponza-white').split(','), frames, numberArg(args, 'step', 1), numberArg(args, 'size', 128));
   if (only.includes('emission')) await checkEmission(numberArg(args, 'emission_size', 128));
   if (only.includes('bluenoise')) await checkBlueNoise(numberArg(args, 'n', 128), numberArg(args, 'bn_size', 96), numberArg(args, 'bias_tol', 0.02), numberArg(args, 'blur_frames', 16));
   if (only.includes('timing')) await checkTiming((args.scenes ?? 'cornell,sponza-white').split(','), numberArg(args, 'rounds', 3), numberArg(args, 'batch', 32));
