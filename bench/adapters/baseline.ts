@@ -21,6 +21,7 @@ import { parseArgs } from 'node:util';
 import type { Image } from '../src/adapter.ts';
 import { compareImages } from '../metrics/metrics.ts';
 import { estimateReferenceNoise, type ReferenceNoise } from '../metrics/ref-noise.ts';
+import { readSeedNoise, type SeedNoise } from '../references/seed-noise.ts';
 import { readPFM } from '../metrics/pfm.ts';
 import { xToReach, type SeriesPoint } from '../metrics/convergence.ts';
 import { csvText, CSV_HEADER, type CsvRow } from '../runner/csv.ts';
@@ -184,7 +185,14 @@ export function analyseCell(entry: RunLogEntry, targets: readonly number[], bloc
   const mitsuba = readImage(mitsubaPath);
   const pbrt = pbrtPath ? readImage(pbrtPath) : null;
   const floor = pbrt ? compareImages(mitsuba, pbrt).relMse : 0;
-  const refNoise = pbrt ? { mitsuba: estimateReferenceNoise(mitsuba, pbrt), pbrt: estimateReferenceNoise(pbrt, mitsuba) } : null;
+  // P0.27: where a second SEED of the same reference was rendered (`node bench/references/seed-noise.ts`), its estimate replaces the cross-renderer one (clean: no bias in the pair).
+  const fromSeeds = (s: SeedNoise | null): ReferenceNoise | null => (s ? { noise: s.noise, se: s.se, pairRelMse: s.pairRelMse.reduce((a, b) => a + b, 0) / s.pairRelMse.length, share: 0.5, pixels: s.pixels, source: 'seeds' } : null);
+  const refNoise = pbrt
+    ? {
+        mitsuba: fromSeeds(readSeedNoise(entry.scene, 'mitsuba3-llvm_ad_rgb', 4096)) ?? { ...estimateReferenceNoise(mitsuba, pbrt), source: 'cross-renderer' as const },
+        pbrt: fromSeeds(readSeedNoise(entry.scene, 'pbrt-v4-cpu', 4096)) ?? { ...estimateReferenceNoise(pbrt, mitsuba), source: 'cross-renderer' as const },
+      }
+    : null;
   const passRuns = run.runs.filter((r) => r.outcome === 'pass' && r.result);
   const spps = [...entry.snapshots.filter((s) => s < entry.spp), entry.spp];
   const perSpp = new Map<number, { wall: number[]; mit: number[]; pbrt: number[] }>();
@@ -315,7 +323,10 @@ export function toMarkdown(cells: readonly CellAnalysis[], targets: readonly num
   out.push('');
   for (const c of cells) {
     out.push(`${c.scene} / ${c.renderer}${c.emitters !== 'default' ? ` (${c.emitters})` : ''}: floor ${sci(c.floor)}, mean ratio vs Mitsuba ${c.meanRatio.map((v) => v.toFixed(4)).join('/')}, relBias ${c.relBiasPct.toFixed(2)}%, block-mean max/rms ${(c.blockMean.maxRel * 100).toFixed(1)}%/${(c.blockMean.rmsRel * 100).toFixed(1)}%, fit r2 ${c.fitMitsuba ? c.fitMitsuba.r2.toFixed(3) : '-'} (${c.fitMitsuba?.points ?? 0} pts), repeats ${c.repeats}, valid ${c.valid}${c.plateau.mitsuba ? ', PLATEAU vs Mitsuba (bias floor, extrapolation unreliable)' : ''}${c.plateau.pbrt ? ', PLATEAU vs pbrt' : ''}`);
-    if (c.refNoise) out.push(`  reference noise (pbrt-vs-Mitsuba pair ${sci(c.refNoise.mitsuba.pairRelMse)}, upper bound if the renderers also differ in bias): Mitsuba ${sci(c.refNoise.mitsuba.noise)} +- ${sci(c.refNoise.mitsuba.se)}, pbrt ${sci(c.refNoise.pbrt.noise)} +- ${sci(c.refNoise.pbrt.se)}`);
+    if (c.refNoise) {
+      const src = (r: ReferenceNoise) => (r.source === 'seeds' ? 'two seeds of the same renderer' : 'pbrt-vs-Mitsuba pair, an upper bound if the renderers also differ in bias');
+      out.push(`  reference noise (Mitsuba: ${src(c.refNoise.mitsuba)}; pbrt: ${src(c.refNoise.pbrt)}): Mitsuba ${sci(c.refNoise.mitsuba.noise)} +- ${sci(c.refNoise.mitsuba.se)}, pbrt ${sci(c.refNoise.pbrt.noise)} +- ${sci(c.refNoise.pbrt.se)} (pair relMSE ${sci(c.refNoise.mitsuba.pairRelMse)} / ${sci(c.refNoise.pbrt.pairRelMse)})`);
+    }
     out.push('  spp | wall median (min..max) | relMSE Mitsuba | relMSE pbrt | corrected Mitsuba | corrected pbrt');
     for (const r of c.rows) out.push(`  ${String(r.spp).padStart(5)} | ${fmtMs(r.wallMs)} (${fmtMs(r.wallMin)}..${fmtMs(r.wallMax)}) | ${sci(r.relMseMitsuba)} | ${sci(r.relMsePbrt)} | ${sci(r.relMseMitsubaCorr)} | ${sci(r.relMsePbrtCorr)}`);
     out.push(`  targets vs pbrt: ${c.targetsPbrt.map(fmtTarget).join(' | ')}`);

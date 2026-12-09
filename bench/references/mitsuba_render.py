@@ -34,7 +34,8 @@ def main():
     wsum = None
     nan_hits = 0
     done = 0
-    seed = 0
+    # P0.27: optional 5th argument = reference seed N (an independent realisation); chunk c then uses N * 1000003 + c, so no two seeds of one reference share a chunk seed.
+    seed = int(sys.argv[5]) * 1000003 if len(sys.argv) > 5 else 0
     while done < spp:
         n = min(chunk, spp - done)
         part = np.array(mi.render(scene, spp=n, seed=seed)).astype(np.float64)  # forces evaluation

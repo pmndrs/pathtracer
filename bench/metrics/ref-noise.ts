@@ -31,6 +31,8 @@ export interface ReferenceNoise {
   share: number;
   /** Pixels used (finite in both). */
   pixels: number;
+  /** Where the second reference came from: another seed of the same renderer (`seeds`, clean, P0.27) or another renderer (`cross-renderer`, an upper bound: their bias is inside it). Absent = unknown. */
+  source?: 'seeds' | 'cross-renderer';
 }
 
 export interface NoiseOptions {
