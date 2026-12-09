@@ -13,7 +13,7 @@
  */
 import { benchAssets, blueNoiseAssets } from '../../site-paths.ts';
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type NodeFormat, type TraceSceneBuffers } from '@pmndrs/bvh';
-import { ALPHA_MODE, fetchBlueNoise, createMaterial, detectCaps, requestDeviceForCaps, sceneFormatOf, uploadSceneCopy, buildSceneCopy, lightSelectionName, DEFAULT_LIGHT_SELECTION, type Caps, type LightSelection, type SceneCopy, type SceneCopyBuffers, type SceneCopyInput } from '@pmndrs/raytracer';
+import { ALPHA_MODE, rtAssertTraceScene, fetchBlueNoise, createMaterial, detectCaps, requestDeviceForCaps, sceneFormatOf, uploadSceneCopy, buildSceneCopy, lightSelectionName, DEFAULT_LIGHT_SELECTION, type Caps, type LightSelection, type SceneCopy, type SceneCopyBuffers, type SceneCopyInput } from '@pmndrs/raytracer';
 import { sceneDensityFiles, sceneVolumes } from '../../scenes/volumes.ts';
 import type { NanovdbBuild } from '../../scenes/volumes/vdb-nanovdb.ts';
 
@@ -41,6 +41,11 @@ import type { GpuContext } from '../shared/gpu.ts';
 
 /** Experiment switches (page args `pt_*`); defaults are the reference configuration. */
 export interface PtAdapterSettings extends PtIntegratorOptions {
+  /**
+   * P1.13b (page arg `pt_validate=1`): run `rtAssertTraceScene` on the built bvh data before upload (child indices, cycles, reachability, leaf ranges, bounds; issue #50). A bad scene throws
+   * with the first bad record named; the CPU cost is reported as `validate_ms`. The trip log is `walkTripBudget` (`pt_trip_budget=N`, an integrator option): its counts are reported as `trip_*`.
+   */
+  validate?: boolean;
   /** `barycentric` (default): hit positions from the triangle's vertices; `ray`: origin + t * direction. P1.8 A/B. */
   positions?: 'barycentric' | 'ray';
   /** P5 media: shadow-ray transmittance through a homogeneous medium, `analytic` (default) or `ratio` (pbrt's ratio tracking; V241 A/B). */
@@ -251,6 +256,8 @@ export class PtMegakernelAdapter implements RendererAdapter {
   private sceneBuffers: SceneCopyBuffers | null = null;
   private scene: SceneDesc | null = null;
   private lastStats: Record<string, number> = {};
+  /** P1.13b: CPU milliseconds of `rtAssertTraceScene` in the last `load` (`validate`), null when it did not run. */
+  private validateMs: number | null = null;
   private limits: { maxDepth: number; rrStartDepth?: number; maxVolumeDepth?: number } = { maxDepth: 1 };
   /** `primary: 'vbuffer'`: the bench rasteriser that writes the V-buffer before each sample (not part of the library). */
   private raster: VbufferRaster | null = null;
@@ -354,6 +361,8 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.rrStartDepth !== undefined ? { rrStartDepth: settings.rrStartDepth } : {}),
         seed: settings.seed ?? 0,
         ...(settings.counters ? { counters: true } : {}),
+        ...(settings.walkTripBudget != null ? { walkTripBudget: settings.walkTripBudget } : {}),
+        ...(settings.validate ? { validate: true } : {}),
         ...(settings.aovs || settings.denoise ? { aovs: true } : {}),
         ...(settings.denoise ? { denoise: settings.denoise } : {}),
         lightSelection: lightSelectionName(settings.lightSelection ?? DEFAULT_LIGHT_SELECTION),
@@ -454,6 +463,9 @@ export class PtMegakernelAdapter implements RendererAdapter {
       { build: (geometry) => builder.build(geometry), mergeStaticInstances: true, ...(this.settings.bvh?.nodeFormat ? { nodeFormat: this.settings.bvh.nodeFormat } : {}) },
     );
     builder.dispose();
+    // P1.13b: check the tree before it reaches the GPU (a cyclic one hangs the dispatch); the cost goes to the stats.
+    this.validateMs = null;
+    if (this.settings.validate) this.validateMs = rtAssertTraceScene(data).milliseconds;
     this.trace = uploadTraceScene(device, data, scene.name);
     const textureOptions = { ...(this.settings.mips === 'cpu' ? { mips: 'cpu' as const } : {}), ...(this.settings.textureBinding === 'table' ? { binding: 'table' as const } : {}) };
     const copy = buildSceneCopy({ ...input, options: { ...input.options, ...(Object.keys(textureOptions).length ? { textures: { ...input.options?.textures, ...textureOptions } } : {}), ...(this.settings.lightSelection ? { lightSelection: this.settings.lightSelection } : {}), surface: { ...input.options?.surface, positions: (this.settings.positions ?? 'barycentric') === 'barycentric' } } });
@@ -489,7 +501,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
       this.settings = { ...rest, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort };
       this.autoReason = choice.reason;
     }
-    const { denoise: _denoise, denoiseTzaUrl: _tza, refill: _refill, refillThreshold: _thr, layers: _layers, appends: _appends, sort: _sort, mode: _mode, blueNoise: _bnName, ...integratorSettings } = this.settings;
+    const { validate: _validate, denoise: _denoise, denoiseTzaUrl: _tza, refill: _refill, refillThreshold: _thr, layers: _layers, appends: _appends, sort: _sort, mode: _mode, blueNoise: _bnName, ...integratorSettings } = this.settings;
     void _mode;
     void _bnName;
     const needsBlueNoise = integratorSettings.sampler === 'bluenoise' || this.settings.mode === 'realtime'; // P4.1b: the wavefront runs blue noise too
@@ -552,7 +564,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     this.limits = { maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, rrStartDepth: this.settings.rrStartDepth ?? scene.integrator.rrStartDepth, ...(this.settings.maxVolumeDepth !== undefined ? { maxVolumeDepth: this.settings.maxVolumeDepth } : volumes && this.settings.mode && ptModePreset(this.settings.mode).limits?.maxVolumeDepth !== undefined ? { maxVolumeDepth: ptModePreset(this.settings.mode).limits!.maxVolumeDepth! } : {}) };
     this.kernel.setLimits(this.limits);
     this.kernel.setSeed(this.settings.seed ?? 0);
-    this.lastStats = { kernel_bytes: this.kernel.wgslBytes, ...(alphaClasses.length > 0 ? { alpha_tri_total: alphaClasses.reduce((a, c) => a + c.triangles, 0), alpha_tri_mixed: alphaClasses.reduce((a, c) => a + c.mixed, 0), alpha_tri_solid: alphaClasses.reduce((a, c) => a + c.solid, 0), alpha_tri_transparent: alphaClasses.reduce((a, c) => a + c.transparent, 0) } : {}), ...(this.kernel instanceof PtWavefront ? { ...Object.fromEntries(Object.entries(this.kernel.kernelBytes).map(([k, v]) => [`kernel_bytes_${k}`, v])), path_state_bytes: this.kernel.memory().stateBytesPerPath, wavefront_bytes: this.kernel.memory().totalBytes } : {}), ...(materials ? { openpbr: 1, mat_mix: +materials.features.mix, mat_thin: +materials.features.thin, mat_layered: +materials.features.layered, mat_medium: +materials.features.medium, ...(materials.features.aniso ? { mat_aniso: 1 } : {}) } : {}), scene_copy_bytes: copy.byteLength, env_map: hdriMap ? 1 : 0, env_importance: hdriMap && this.envSampling(true) === 'importance' ? 1 : 0, ...(copy.textures ? { texture_arrays: copy.textures.buckets.length, texture_bytes: copy.textures.byteLength, texture_count: copy.textures.slots.length } : {}) };
+    this.lastStats = { kernel_bytes: this.kernel.wgslBytes, ...(this.validateMs !== null ? { validate_ms: this.validateMs } : {}), ...(alphaClasses.length > 0 ? { alpha_tri_total: alphaClasses.reduce((a, c) => a + c.triangles, 0), alpha_tri_mixed: alphaClasses.reduce((a, c) => a + c.mixed, 0), alpha_tri_solid: alphaClasses.reduce((a, c) => a + c.solid, 0), alpha_tri_transparent: alphaClasses.reduce((a, c) => a + c.transparent, 0) } : {}), ...(this.kernel instanceof PtWavefront ? { ...Object.fromEntries(Object.entries(this.kernel.kernelBytes).map(([k, v]) => [`kernel_bytes_${k}`, v])), path_state_bytes: this.kernel.memory().stateBytesPerPath, wavefront_bytes: this.kernel.memory().totalBytes } : {}), ...(materials ? { openpbr: 1, mat_mix: +materials.features.mix, mat_thin: +materials.features.thin, mat_layered: +materials.features.layered, mat_medium: +materials.features.medium, ...(materials.features.aniso ? { mat_aniso: 1 } : {}) } : {}), scene_copy_bytes: copy.byteLength, env_map: hdriMap ? 1 : 0, env_importance: hdriMap && this.envSampling(true) === 'importance' ? 1 : 0, ...(copy.textures ? { texture_arrays: copy.textures.buckets.length, texture_bytes: copy.textures.byteLength, texture_count: copy.textures.slots.length } : {}) };
     return { loadMs, compileMs: performance.now() - t1 };
   }
 
@@ -653,6 +665,14 @@ export class PtMegakernelAdapter implements RendererAdapter {
       let se2 = 0;
       for (const x of v.stdError) se2 += x * x;
       this.outputStats.vol_mean_stderr = Math.sqrt(se2 / 3) / (v.width * v.height);
+    }
+    if (this.settings.walkTripBudget != null) {
+      // P1.13a: walks that ran to the budget (a runaway ray ends as a miss and is counted here); read after the timed region. The log counts every encode since the last reset.
+      const log = await kernel.readTripLog();
+      this.outputStats.trip_budget = this.settings.walkTripBudget;
+      this.outputStats.trip_walks = log.trips;
+      this.outputStats.trip_rays = log.invocations;
+      this.outputStats.trip_first_id = log.firstId ?? -1;
     }
     if (this.settings.counters) {
       const counters = await kernel.readCounters();

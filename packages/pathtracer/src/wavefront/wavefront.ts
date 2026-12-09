@@ -16,7 +16,8 @@
  * (`PTWF_PARAM_SLOTS`; `maxPassesPerEncode()` says how many sample passes fit in one `encode`).
  */
 import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtPackSceneAccess, DEFAULT_SCENE_PACKING, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings } from '@pmndrs/raytracer';
-import type { BlueNoiseTexture, Caps, RtWgslBuild, SceneCopyBuffers } from '@pmndrs/raytracer';
+import type { BlueNoiseTexture, Caps, RtTripLog, RtWgslBuild, SceneCopyBuffers } from '@pmndrs/raytracer';
+import { ptDecodeTripLog, ptMergeTripLogs } from '../integrator/trip-log.ts';
 import { ptFuzzTableF32 } from '../bsdf/fuzz.ts';
 import { PT_LAYER_CORR_BINDING, ptLayerCorrCreateTexture, ptLayerCorrLayoutEntry, ptLayerCorrNeedsTexture } from '../bsdf/layered-correction.ts';
 import { ptCameraBasis, type PtLookAtCamera } from '../integrator/camera.ts';
@@ -37,7 +38,7 @@ import type { PtVolumeOptions } from '../volume/volume.ts';
 import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
 import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
-import { PTWF_ARGS_BYTES, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes } from './layout.ts';
+import { PTWF_ARGS_BYTES, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes } from './layout.ts';
 import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
 
 const STORAGE = 0x80;
@@ -149,7 +150,7 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtWavefrontOptions, '
   const why = ptwfUnsupported(integratorOptions);
   if (why) throw new Error(`PtWavefront: unsupported: ${why}`);
   const t = { prune: options.prune, shorten: options.shortenNames, minify: options.minify };
-  const walk = rtModuleWgsl(caps, { ...options.format, rayMasks: ptNeedsRayMasks(options), traceSlot: { group: 0, firstBinding: 0 } });
+  const walk = rtModuleWgsl(caps, { ...options.format, rayMasks: ptNeedsRayMasks(options), ...(options.integrator?.walkTripBudget != null ? { walkTripBudget: options.integrator.walkTripBudget } : {}), traceSlot: { group: 0, firstBinding: 0 } });
   const fullOptions = ptRaytracerModuleOptions(options);
   const full = rtModuleWgsl(caps, fullOptions);
   // The intersect and shadow kernels never sample lights: their scene module comes without the light sampling (shade has it, from `full`).
@@ -430,7 +431,7 @@ export class PtWavefront {
 
   /** Bytes of path state per path, and of all per-path buffers, for the current film (the spec budget is 96 B of state). */
   memory(): { stateBytesPerPath: number; totalBytes: number } {
-    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}) };
+    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}) };
     const paths = this.width * this.height * this.wf.layers;
     return { stateBytesPerPath: ptwfStateBytes(o), totalBytes: ptwfBufferBytes(paths, o).total + paths * 16 };
   }
@@ -450,7 +451,7 @@ export class PtWavefront {
   setFilm(width: number, height: number): void {
     if (width === this.width && height === this.height && this.buffers) return;
     const paths = width * height * this.wf.layers;
-    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}) };
+    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}) };
     const bytes = ptwfBufferBytes(paths, o);
     const max = this.device.limits.maxStorageBufferBindingSize;
     if (bytes.state > max || paths * PTWF_HIT_VEC4 * 16 > max) throw new RangeError(`PtWavefront.setFilm: ${width}x${height} needs ${(bytes.state / 2 ** 20).toFixed(0)} MiB of path state, the device binds at most ${(max / 2 ** 20).toFixed(0)} MiB per storage buffer`);
@@ -585,6 +586,7 @@ export class PtWavefront {
     this.lastEncodedCamera = null;
     if (this.counterBuffer) encoder.clearBuffer(this.counterBuffer);
     if (this.buffers) {
+      if (this.options.integrator?.walkTripBudget != null) encoder.clearBuffer(this.buffers.count, PTWF_TRIP_WORD * 4, PTWF_TRIP_WORDS * 4);
       encoder.clearBuffer(this.buffers.accum);
       if (this.wf.refill) {
         // queues, counters and path state persist across encodes: zero counters + state (zero depth word = dormant slot) = a fresh film
@@ -1015,6 +1017,24 @@ export class PtWavefront {
     if (!this.options.integrator?.aovs) throw new Error('PtWavefront.readAovs: the kernels were built without integrator.aovs');
     const sums = new Float32Array(await this.readBuffer(this.buffers.accum, this.width * this.height * 16 * (1 + PT_AOV_VEC4)));
     return ptDecodeAovs(sums, this.width, this.height, this.samples);
+  }
+
+  /**
+   * P1.13a (`integrator.walkTripBudget`): the walks of the intersect and shadow kernels that ran to the step budget since the last `reset` / `resetTripLog` (such a ray ends as a miss).
+   * A readback of the counter buffer's tail: call it after the frame (`finish()` first in refill mode), never inside a timed region. `firstId` is the lowest queue slot with a trip.
+   */
+  async readTripLog(): Promise<RtTripLog> {
+    if (!this.buffers) throw new Error('PtWavefront.readTripLog: nothing rendered');
+    if (this.options.integrator?.walkTripBudget == null) throw new Error('PtWavefront.readTripLog: the kernels were built without integrator.walkTripBudget');
+    return ptMergeTripLogs(ptDecodeTripLog(new Uint32Array(await this.readBuffer(this.buffers.count, (PTWF_TRIP_WORD + PTWF_TRIP_WORDS) * 4)), PTWF_TRIP_WORD), (await this.restir?.readTripLog()) ?? null);
+  }
+
+  /** Zeroes the trip log (a queue write: ordered before the next submit). `reset` does it too. */
+  resetTripLog(): void {
+    if (!this.buffers) throw new Error('PtWavefront.resetTripLog: setFilm() first');
+    if (this.options.integrator?.walkTripBudget == null) throw new Error('PtWavefront.resetTripLog: the kernels were built without integrator.walkTripBudget');
+    this.device.queue.writeBuffer(this.buffers.count, PTWF_TRIP_WORD * 4, new Uint32Array(PTWF_TRIP_WORDS));
+    this.restir?.resetTripLog();
   }
 
   /** The debug counters (`integrator.counters`) summed over the samples so far. Outside any timed region. */
