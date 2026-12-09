@@ -252,6 +252,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Timing short GPU passes (P1.6a): time N back-to-back dispatches in one command buffer (>= 0.5 s, timestamps around the
   whole batch) instead of single ~4 ms passes; the old p10-of-30 read ~2x slow and p90/p10 1.2-3 on a quiet M5 Pro (clock
   ramp), the batch reads max/min ~1.001. `trace-timing pageAb=<key>=<A>,<B>` interleaves two variants ABBA in one page.
+- Wavefront per-stage timing (P3.8, `stageTiming` / `pt_wf_stage_timing=1`): timestamps exist only at compute-pass boundaries, so a stage-timed encode is one pass PER DISPATCH (2048 per query set,
+  the 4096-query limit; later passes run untimed and are counted in `wf_stage_untimed_passes`). Read it with `await kernel.collectStageTimes()` after the submit, never before (`encode` and `finish` stay
+  free of `mapAsync`; `finish` collects once after the drain). The sum of the kinds is not the unsplit wall time (V450): quote the SHARES and pair the sum against an unsplit cell. Images with it on are
+  per-pixel identical to off (no WGSL changes). `layers: 'auto'` needs `film` (the layer count is a WGSL constant, so it is decided at `create`).
 - Queue at most one ~0.5 s timing sample at a time (`await queue.onSubmittedWorkDone()` between): many queued batches
   ended in Metal "GPU Timeout Error" and a lost device. A runner run also waits on the shared GPU lock behind another
   agent's page, which can stretch a loop of runs by minutes.

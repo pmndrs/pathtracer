@@ -39,6 +39,8 @@ import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BI
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
 import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
 import { PTWF_ARGS_BYTES, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes } from './layout.ts';
+import { ptwfAutoLayersForFilm } from './auto-policy.ts';
+import { PtwfStageTimer, type PtwfStageTimes } from './stage-timing.ts';
 import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
 
 const STORAGE = 0x80;
@@ -62,7 +64,20 @@ export interface PtWavefrontOptions extends PtMegakernelOptions {
   /** `'ordered'` (P3.10): inline start in the shade kernel, but the restarted slots are appended by the `primary` kernel in slot (pixel) order, so primary rays stay coherent. */
   refill?: boolean | 'inline' | 'batch' | 'ordered';
   refillThreshold?: number;
-  layers?: number;
+  /**
+   * Path slots per pixel (needs `refill`). `'auto'` (P3.5, opt-in) picks it from `film` and the device: the largest power of two (<= 32) that keeps `pixels * layers` at or below ~1 M slots
+   * (`ptwfAutoLayers`: more never helped) and every per-path buffer inside `maxStorageBufferBindingSize` / `maxBufferSize` (`ptwfAutoLayersForFilm`); 1 without `refill`, and with aovs / counters / hooks
+   * (not supported with layers > 1). The layer count is a WGSL constant, so it is decided here, at `create`, which is why `'auto'` needs `film`. `layers` of the kernel says what was picked.
+   */
+  layers?: number | 'auto';
+  /** The film `layers: 'auto'` sizes for (the one `setFilm` will get). */
+  film?: { width: number; height: number };
+  /**
+   * P3.8 (opt-in): time every kernel KIND on the GPU (`stageTimes()`): each dispatch goes in its own compute pass with begin / end timestamps, and `collectStageTimes()` reads them after the
+   * submit (no `mapAsync` in `encode`). Needs the `timestamp-query` device feature. No WGSL changes (every kernel is byte-identical); the schedule differs (one pass per dispatch), so the row is
+   * `instrumented` and the sum of the kinds is not an unsplit wall time. A `timestampWrites` argument of `encode` is refused while it is on.
+   */
+  stageTiming?: boolean;
   /**
    * Queue appends of the shade kernel (P3.3, D11 A/B): `'atomic'` (default) one `atomicAdd` per appending thread; `'subgroup'` one `atomicAdd` per subgroup
    * (`subgroupExclusiveAdd` ranks the lanes, so the queue keeps the lane order; needs the `subgroups` feature, throws without it); `'auto'` = subgroup when the device has the feature.
@@ -76,7 +91,29 @@ export interface PtWavefrontOptions extends PtMegakernelOptions {
   sort?: 'none' | 'material' | 'octant' | 'both';
 }
 
-function scheduling(options: Pick<PtWavefrontOptions, 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort'>, caps?: Caps): PtwfConfig {
+/** Options with `layers` decided (`create` resolves `'auto'` first). */
+type PtwfResolved = Omit<PtWavefrontOptions, 'layers'> & { layers?: number };
+
+/** `layers` of the options: the number given, or (`'auto'`) the P3.5 rule for the film, the device limits and the state this kernel carries. */
+function resolveLayers(device: GPUDevice, o: PtWavefrontOptions): number {
+  if (o.layers !== 'auto') return o.layers ?? 1;
+  if (!o.film) throw new Error("PtWavefront: layers 'auto' needs the `film` option ({ width, height }): the layer count is compiled into the kernels");
+  const integrator = o.integrator;
+  const features = integrator?.materials?.features;
+  const unsupported = !!(integrator?.aovs || integrator?.counters || integrator?.hooks);
+  return ptwfAutoLayersForFilm({
+    width: o.film.width,
+    height: o.film.height,
+    refill: !!o.refill && !unsupported,
+    state: { medium: !!features?.medium, textures: !!o.textures, ...(integrator?.volumes ? { volumes: true } : {}) },
+    shadowVec4: PTWF_SHADOW_VEC4 + (integrator?.hooks && ptHookWantsRadiance(integrator.hooks) || integrator?.volumes ? 1 : 0),
+    accumVec4PerPath: integrator?.aovs ? 1 + PT_AOV_VEC4 : integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1,
+    maxStorageBufferBindingSize: device.limits.maxStorageBufferBindingSize,
+    maxBufferSize: device.limits.maxBufferSize,
+  }).layers;
+}
+
+function scheduling(options: Pick<PtwfResolved, 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort'>, caps?: Caps): PtwfConfig {
   const layers = options.layers ?? 1;
   if (!Number.isInteger(layers) || layers < 1 || layers > 64) throw new RangeError(`PtWavefront: layers must be an integer in 1..64, got ${layers}`);
   if (layers > 1 && !options.refill) throw new Error('PtWavefront: layers > 1 needs refill: true (a slot must be able to start the next sample)');
@@ -122,7 +159,7 @@ function stripWalkBindings(code: string): string {
 }
 
 /** The five kernels' source and source maps. Throws for options the wavefront does not support (`ptwfUnsupported`). */
-export function ptWavefrontBuild(caps: Caps, options: Pick<PtWavefrontOptions, 'format' | 'layout' | 'integrator' | 'textures' | 'scenePacking' | 'minify' | 'prune' | 'shortenNames' | 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort'>): PtWavefrontBuild {
+export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format' | 'layout' | 'integrator' | 'textures' | 'scenePacking' | 'minify' | 'prune' | 'shortenNames' | 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort'>): PtWavefrontBuild {
   const wf = scheduling(options, caps);
   const requested = resolveIntegratorOptions({ ...options.integrator, ...(options.textures ? { textures: true } : {}) });
   // P4.1b / P4.2a: frames and ReSTIR run on the PLAIN scheduler only: one sample per pixel, path = pixel = G-buffer texel. A refill slot restarts at its own time (not sample-aligned).
@@ -255,6 +292,8 @@ export class PtWavefront {
   private corrTexture: GPUTexture | null = null;
   private readonly slotBytes: number;
   private readonly medium: boolean;
+  /** P3.8 `stageTiming`: per-kernel-kind GPU time (null when off). */
+  private readonly stageTimer: PtwfStageTimer | null;
   private hookGroup: GPUBindGroup | null = null;
   private hookRadianceGroup: GPUBindGroup | null = null;
   private vbufferView: GPUTextureView | null = null;
@@ -317,6 +356,7 @@ export class PtWavefront {
     this.lodDepth = lodDepth;
     this.wf = wf;
     this.options = options;
+    this.stageTimer = options.stageTiming ? new PtwfStageTimer(device, `${options.label ?? 'pt wavefront'} stage timing`) : null;
     // Same as the megakernel: a mode starts the path limits from its preset (`setLimits` replaces them).
     const lim = options.mode ? ptModePreset(options.mode).limits : null;
     if (lim) this.limits = { maxDepth: lim.maxDepth, ...(lim.rrStartDepth ? { rrStartDepth: lim.rrStartDepth } : {}), ...(lim.textureConeScale !== undefined ? { textureConeScale: lim.textureConeScale } : {}) };
@@ -333,7 +373,10 @@ export class PtWavefront {
   }
 
   static async create(device: GPUDevice, caps: Caps, requested: PtWavefrontOptions): Promise<PtWavefront> {
-    const moded = ptApplyMode(requested, 'wavefront');
+    const modedAny = ptApplyMode(requested, 'wavefront');
+    // P3.5: `layers: 'auto'` becomes a number here (it is a WGSL constant); everything below sees a number.
+    const moded: PtwfResolved = { ...modedAny, layers: resolveLayers(device, modedAny) };
+    if (moded.stageTiming && !device.features.has('timestamp-query')) throw new Error("PtWavefront: stageTiming needs the 'timestamp-query' device feature (request it when creating the device)");
     // The `bluenoise` sampler (real-time mode) defaults to the texture shipped in the package.
     const withNoise = moded.integrator?.sampler === 'bluenoise' && !moded.blueNoise ? { ...moded, blueNoise: await loadBlueNoise() } : moded;
     // V6.6: `majorant: 'brick'` without a caller's `volumeGrid.majorant` builds the brick majorants here.
@@ -502,7 +545,42 @@ export class PtWavefront {
 
   /** True when the kernels write debug counters: timings are not results. */
   get instrumented(): boolean {
-    return !!this.options.integrator?.counters;
+    return !!this.options.integrator?.counters || !!this.stageTimer;
+  }
+
+  /** Slots per pixel of this kernel (`layers: 'auto'` resolved). */
+  get layers(): number {
+    return this.wf.layers;
+  }
+
+  /**
+   * P3.8 (`stageTiming`): the per-kind GPU time collected so far. Call `collectStageTimes()` after the submit first. Throws without `stageTiming`.
+   * `kinds` are the kernels as dispatched (`camera`, `intersect`, `shade`, `shadeSecondary`, `shadow`, `args`, `sortHit`, `sortRay`, `primary`, `voFinish`, `refillCamera`, `restir`).
+   */
+  stageTimes(): PtwfStageTimes {
+    if (!this.stageTimer) throw new Error('PtWavefront.stageTimes: the kernels were built without stageTiming');
+    return this.stageTimer.times;
+  }
+
+  /** P3.8: reads the timestamps of the encodes submitted since the last call and adds them to `stageTimes()`. Async; never call it between an `encode` and its submit. */
+  async collectStageTimes(): Promise<void> {
+    await this.stageTimer?.collect();
+  }
+
+  /** P3.8: forgets the collected times (start of a measured render). */
+  resetStageTimes(): void {
+    this.stageTimer?.reset();
+  }
+
+  /** R4 (memory): bytes of every per-film buffer actually allocated, by kind, plus the fixed ones; 0 before `setFilm`. `total` is their sum. */
+  memoryBreakdown(): Record<string, number> {
+    const b = this.buffers;
+    const out: Record<string, number> = { accum: b?.accum.size ?? 0, state: b?.state.size ?? 0, hit: b?.hit.size ?? 0, shadow: b?.shadow.size ?? 0, queue: b?.queue.size ?? 0, queueCounters: b?.count.size ?? 0 };
+    if (this.counterBuffer) out.debugCounters = this.counterBuffer.size;
+    out.params = this.paramsBuffer.size + (this.frameParamsBuffer?.size ?? 0);
+    out.args = this.argsBuffer.size;
+    out.total = Object.values(out).reduce((a, v) => a + v, 0);
+    return out;
   }
 
   setCamera(camera: PtLookAtCamera): void {
@@ -647,6 +725,7 @@ export class PtWavefront {
 
   /** Records `passes` sample passes into one compute pass of `encoder`. At most `maxPassesPerEncode()`. */
   encode(encoder: GPUCommandEncoder, passes: number, timestampWrites?: GPUComputePassTimestampWrites): void {
+    if (this.stageTimer && timestampWrites) throw new Error('PtWavefront.encode: timestampWrites are refused with stageTiming (every dispatch is its own timed pass)');
     if (!this.walkGroup || !this.sceneGroup) throw new Error('PtWavefront: setScene() first');
     const b = this.buffers;
     if (!b) throw new Error('PtWavefront: setFilm() first');
@@ -685,7 +764,17 @@ export class PtWavefront {
     }
     const hookRadianceGroup = this.hookRadianceGroup;
     const maxDepth = this.iterDepth();
-    const pass = encoder.beginComputePass({ label: 'ptwf samples', timestampWrites });
+    // P3.8: with stageTiming every dispatch gets its own pass (`phase`); without, one pass as before
+    const timer = this.stageTimer;
+    let pass!: GPUComputePassEncoder;
+    let open = false;
+    const phase = (kind: string): void => {
+      if (!timer) return;
+      if (open) pass.end();
+      pass = encoder.beginComputePass({ label: `ptwf ${kind}`, timestampWrites: timer.next(kind) });
+      open = true;
+    };
+    if (!timer) pass = encoder.beginComputePass({ label: 'ptwf samples', timestampWrites });
     const gx = Math.ceil(this.width / 8);
     const gy = Math.ceil(this.height / 8);
     let offset = 0;
@@ -700,6 +789,7 @@ export class PtWavefront {
     };
     // Every pipeline has its own layout, so a pipeline switch invalidates the groups: set them all again.
     const use = (kernel: PtwfKernel, secondary = false): void => {
+      phase(secondary && this.pipelineSecondary ? 'shadeSecondary' : kernel);
       pass.setPipeline(secondary && this.pipelineSecondary ? this.pipelineSecondary : this.pipelines[kernel]);
       pass.setBindGroup(0, USES_WALK[kernel] ? walkGroup : emptyGroup);
       pass.setBindGroup(1, this.layouts.scene_[kernel] ? sceneGroup : emptyGroup);
@@ -713,6 +803,7 @@ export class PtWavefront {
         if (!this.camera) throw new Error('PtWavefront: setCamera() first');
         // P4.2a: the four ReSTIR passes run before the sample (same passes module as the megakernel's, same previous-camera rule); the camera kernel's jitter pair and the G-buffer's are the same sampler draw
         this.restir.setInputs({ blueNoise: this.blueView(), vbuffer: this.vbufferView, layerCorrection: this.corrView() });
+        phase('restir');
         this.finalRegionBase = this.restir.encodeFrame(pass, walkGroup, sceneGroup, { camera: this.camera, prev: this.prevCamera ?? this.lastEncodedCamera, seed: this.seed, frame: this.samples, coneScale: this.limits.textureConeScale ?? 1, jitter: this.jitter }) * this.width * this.height;
       }
       record(this.samples, PTWF_INIT);
@@ -747,7 +838,8 @@ export class PtWavefront {
       this.samples++;
       this.lastEncodedCamera = this.camera;
     }
-    pass.end();
+    if (!timer || open) pass.end();
+    timer?.resolve(encoder);
   }
 
   /** Iterations the next `encode(passes)` asks for per pass: the learned figure, else a guess (a short path; `finish` does the rest). */
@@ -760,6 +852,7 @@ export class PtWavefront {
    * Four uniform records cover every iteration (parity 0 / 1 and the two start records): the kernels only read the parity of `iter`.
    */
   private encodeIterations(encoder: GPUCommandEncoder, iterations: number, start: boolean, timestampWrites?: GPUComputePassTimestampWrites): void {
+    if (this.stageTimer && timestampWrites) throw new Error('PtWavefront.encode: timestampWrites are refused with stageTiming (every dispatch is its own timed pass)');
     if (!this.walkGroup || !this.sceneGroup) throw new Error('PtWavefront: setScene() first');
     const b = this.buffers;
     if (!b) throw new Error('PtWavefront: setFilm() first');
@@ -790,8 +883,18 @@ export class PtWavefront {
       offsets.push(offset);
       this.device.queue.writeBuffer(this.paramsBuffer, offset, this.paramsRecord(this.samples, i)); // iter = 0, 1 (parity), 2, 3 (start | parity)
     }
-    const pass = encoder.beginComputePass({ label: 'ptwf refill', timestampWrites });
-    const use = (kernel: PtwfKernel, offset: number): void => {
+    const timer = this.stageTimer;
+    let pass!: GPUComputePassEncoder;
+    let open = false;
+    const phase = (kind: string): void => {
+      if (!timer) return;
+      if (open) pass.end();
+      pass = encoder.beginComputePass({ label: `ptwf ${kind}`, timestampWrites: timer.next(kind) });
+      open = true;
+    };
+    if (!timer) pass = encoder.beginComputePass({ label: 'ptwf refill', timestampWrites });
+    const use = (kernel: PtwfKernel, offset: number, kind: string = kernel): void => {
+      phase(kind);
       pass.setPipeline(this.pipelines[kernel]);
       pass.setBindGroup(0, USES_WALK[kernel] ? walkGroup : emptyGroup);
       pass.setBindGroup(1, this.layouts.scene_[kernel] ? sceneGroup : emptyGroup);
@@ -832,7 +935,7 @@ export class PtWavefront {
       pass.dispatchWorkgroups(1);
       if (this.wf.batch) {
         // batch refill: the camera kernel over the film (zero groups unless the args kernel found the live queue below the threshold); it appends to the NEXT queue, which is what the start record of parity (d + 1) selects
-        use('camera', offsets[PTWF_START_ITER + ((this.iterBase + i + 1) & 1)] as number);
+        use('camera', offsets[PTWF_START_ITER + ((this.iterBase + i + 1) & 1)] as number, 'refillCamera');
         pass.dispatchWorkgroupsIndirect(this.argsBuffer, PTWF_ARGS_REFILL);
       }
       if (this.wf.sortRay) {
@@ -842,7 +945,8 @@ export class PtWavefront {
       use('shadow', offset);
       pass.dispatchWorkgroupsIndirect(this.argsBuffer, PTWF_ARGS_SHADOW);
     }
-    pass.end();
+    if (!timer || open) pass.end();
+    timer?.resolve(encoder);
     this.iterBase += iterations;
   }
 
@@ -888,6 +992,7 @@ export class PtWavefront {
       chunk = Math.min(chunk * 2, 256);
     }
     await this.device.queue.onSubmittedWorkDone();
+    await this.stageTimer?.collect(); // P3.8: after the drain, so it never sits between two chunks
     // everything up to the chunk before the last two was needed (the last two ran dry): the learned cost of a pass
     if (this.samples > 0) this.itersPerPass = Math.max(1, (Math.max(startIter, beforeLastTwo) * this.wf.layers) / this.samples);
     this.lastFinish = { chunks, iterations: this.iterBase - startIter, ms: performance.now() - t0 };
@@ -1067,6 +1172,7 @@ export class PtWavefront {
     this.frameParamsBuffer?.destroy();
     this.restir?.destroy();
     for (const buffer of this.stage) buffer.destroy();
+    this.stageTimer?.destroy();
     this.stage = [];
     this.destroyBuffers();
   }
