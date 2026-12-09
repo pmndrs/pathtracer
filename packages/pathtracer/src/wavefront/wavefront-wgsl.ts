@@ -561,7 +561,7 @@ function ptwfIntersectMaskWgsl(o: ResolvedIntegratorOptions, wf: PtwfConfig): st
   const tex = o.textures;
   const blend = o.alphaBlend;
   // BLEND random: pixel + sample + seed + (depth, ordinal of the skip on this ray) as in the megakernel. Refill modes do not know the sample here: the ray's own bits stand in.
-  const blendRand = `ptBlendRand(vec2u(path % ptParams.dims.x, path / ptParams.dims.x), ${wf.refill ? 'bitcast<u32>(st.origin.x) ^ (bitcast<u32>(st.dir.y) * 0x85ebca6bu) ^ (bitcast<u32>(st.origin.z) * 0xc2b2ae35u)' : 'ptParams.dims.z'}, ptParams.dims.w, st.depth * 65u + skips)`;
+  const blendRand = `ptBlendRand(vec2u(path % ptParams.dims.x, ${fyOf(wf, 'path / ptParams.dims.x')}), ${wf.refill ? 'bitcast<u32>(st.origin.x) ^ (bitcast<u32>(st.dir.y) * 0x85ebca6bu) ^ (bitcast<u32>(st.origin.z) * 0xc2b2ae35u)' : 'ptParams.dims.z'}, ptParams.dims.w, st.depth * 65u + skips)`;
   const walkFlush = o.countWalk ? '    ptCountWalk(path);\n' : '';
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
