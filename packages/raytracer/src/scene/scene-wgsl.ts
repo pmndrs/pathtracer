@@ -30,7 +30,7 @@
  *       fn rtApplyMaterialTextures(m, uv, uvFootprint) -> RtMaterial   glTF semantics: baseColor * rgb, opacity * a, roughness * g, metalness * b, emission * rgb
  *       fn rtApplyNormalMap(n, tangent, texel) -> vec3f         tangent-space normal map (glTF: +Y up) around the shading normal
  */
-import { EXT_TEXTURE_FIELDS, EXT_TEXTURE_VEC4S, INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, parseScenePacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyPacking } from './constants.ts';
+import { EXT_TEXTURE_FIELDS, EXT_TEXTURE_VEC4S, INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, parseScenePacking, sceneCopyStorageBuffers, scenePackingIsPacked, SHARED_TABLE_BASE_VEC4S, type SceneCopyBinding, type SceneCopyPacking } from './constants.ts';
 import { MATERIAL_FLAG, MATERIAL_RECORD_VEC4S } from './material.ts';
 import { rtLightSampleWgsl, type LightSampleWgslOptions } from './light-sample.ts';
 import { rtLightGridWgsl } from './light-grid.ts';
@@ -55,12 +55,12 @@ export interface SceneWgslOptions {
   textures?: TextureLayout | null;
   /** Also emit the light tree walk (`light-tree.ts`: `rtSampleLightTree(u, p)`, `rtLightPmfTree(index, p)`; P2.35). Needs `lights`; the scene copy must be built with `lightSelection: 'tree'`. Default false. */
   lightTree?: boolean;
-  /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding. */
-  packing?: SceneCopyPacking;
+  /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding; `shared` (issue #36): no binding of its own, the text reads the walk's `rtShared` buffer (declared with the walk, `walkPacking: 'shared'`). */
+  packing?: SceneCopyBinding;
 }
 
 /** Bindings the scene copy's buffers take (2 split, 1 packed, `1 + chunks` with chunked data): textures start after them. */
-export function rtSceneBufferBindings(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): number {
+export function rtSceneBufferBindings(packing: SceneCopyBinding = DEFAULT_SCENE_PACKING): number {
   return sceneCopyStorageBuffers(packing);
 }
 
@@ -68,9 +68,11 @@ export function rtSceneBufferBindings(packing: SceneCopyPacking = DEFAULT_SCENE_
  * Rewrites a WGSL source written against the split bindings so it reads the packed buffer: `rtSceneTable[e]` -> `rtScene[e + 1u]` (the table starts
  * after the header vec4), `rtSceneData[e]` -> `rtSceneWord(e)`. Nested brackets are handled; an index with an operator that binds weaker than `+` is
  * parenthesised. Idempotent (the output has neither name). Does not touch the binding declarations: `rtSceneBindingsWgsl` emits those per packing.
+ * With `target: 'shared'` (issue #36) the table is read from `rtShared[e + 2u]` instead (the walk's buffer holds the scene copy after a 2-vec4 header; the
+ * module declares `rtShared`): use it for your own text pasted next to a `walkPacking: 'shared'` module. The data stays `rtSceneWord(e)` either way.
  */
-export function rtPackSceneAccess(source: string): string {
-  return rewriteSceneAccess(source, true);
+export function rtPackSceneAccess(source: string, target: 'packed' | 'shared' = 'packed'): string {
+  return rewriteSceneAccess(source, true, target);
 }
 
 /**
@@ -85,12 +87,15 @@ export function rtChunkSceneData(source: string): string {
  * Points a source written against the split bindings at `packing`: unchanged for `split`, `rtPackSceneAccess` for a packed table (chunked or not),
  * `rtChunkSceneData` for `split:KxN`. Every place that appends generated text to a finished scene module goes through this.
  */
-export function rtApplyScenePacking(source: string, packing: SceneCopyPacking = DEFAULT_SCENE_PACKING): string {
+export function rtApplyScenePacking(source: string, packing: SceneCopyBinding = DEFAULT_SCENE_PACKING): string {
+  if (packing === 'shared') return rtPackSceneAccess(source, 'shared');
   if (scenePackingIsPacked(packing)) return rtPackSceneAccess(source);
   return packing === 'split' ? source : rtChunkSceneData(source);
 }
 
-function rewriteSceneAccess(source: string, tables: boolean): string {
+function rewriteSceneAccess(source: string, tables: boolean, target: 'packed' | 'shared' = 'packed'): string {
+  const name = target === 'shared' ? 'rtShared' : 'rtScene';
+  const base = target === 'shared' ? SHARED_TABLE_BASE_VEC4S : PACKED_TABLE_BASE_VEC4S;
   const re = /rtScene(Table|Data)\[/g;
   const convert = (text: string): string => {
     let out = '';
@@ -110,8 +115,8 @@ function rewriteSceneAccess(source: string, tables: boolean): string {
       out += text.slice(last, m.index);
       if (m[1] === 'Data') out += `rtSceneWord(${inner})`;
       else if (!tables) out += `rtSceneTable[${inner}]`;
-      else if (/^\d+u?$/.test(inner.trim())) out += `rtScene[${parseInt(inner, 10) + PACKED_TABLE_BASE_VEC4S}u]`;
-      else out += `rtScene[${weakerThanAdd(inner) ? `(${inner})` : inner} + ${PACKED_TABLE_BASE_VEC4S}u]`;
+      else if (/^\d+u?$/.test(inner.trim())) out += `${name}[${parseInt(inner, 10) + base}u]`;
+      else out += `${name}[${weakerThanAdd(inner) ? `(${inner})` : inner} + ${base}u]`;
       last = close;
       re.lastIndex = close;
     }
@@ -142,10 +147,15 @@ const hex = (value: number): string => `0x${value.toString(16)}u`;
 /** The bindings and the generic accessors (always emitted). */
 export function rtSceneBindingsWgsl(o: SceneWgslOptions): string {
   const packing = o.packing ?? DEFAULT_SCENE_PACKING;
-  const packed = scenePackingIsPacked(packing);
-  const { chunks, chunkWordsLog2 } = parseScenePacking(packing);
+  const sharedBuf = packing === 'shared';
+  const packed = !sharedBuf && scenePackingIsPacked(packing);
+  const { chunks, chunkWordsLog2 } = sharedBuf ? { chunks: 0, chunkWordsLog2: 0 } : parseScenePacking(packing);
   let declarations: string;
-  if (chunks > 0) {
+  if (sharedBuf) {
+    declarations = `fn rtSceneWord(i: u32) -> u32 {
+    return rtShared[rtShared[1][${PACKED_HEADER.dataBase}] + (i >> 2u)][i & 3u];
+}`;
+  } else if (chunks > 0) {
     // Chunked data (P1.4e): word `i` lives in chunk `i >> log2` at `i & mask`, one binding per chunk (WGSL has no binding arrays). The packed table buffer holds header + table only.
     const decls = Array.from({ length: chunks }, (_, c) => `@group(${o.group}) @binding(${o.firstBinding + 1 + c}) var<storage, read> rtSceneData${c}: array<u32>;`).join('\n');
     const cases = Array.from({ length: chunks - 1 }, (_, c) => `        case ${c}u: {\n            return rtSceneData${c}[o];\n        }`).join('\n');
@@ -527,7 +537,7 @@ const EXT_APPLY = [
  * the slot's bucket. `table` (P1.4c2): no bindings; the bucket indexes a resource table (`getResource`), its sampler sits `buckets` entries later.
  * The `table` text needs the resource-table `enable` line first (`rtModuleWgsl` adds it).
  */
-export function rtTexturesWgsl(o: { group: number; firstBinding: number; layout: TextureLayout; packing?: SceneCopyPacking }): string {
+export function rtTexturesWgsl(o: { group: number; firstBinding: number; layout: TextureLayout; packing?: SceneCopyBinding }): string {
   const n = o.layout.buckets.length;
   const first = o.firstBinding + rtSceneBufferBindings(o.packing);
   const decls: string[] = [];
