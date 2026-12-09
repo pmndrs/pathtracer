@@ -22,7 +22,7 @@
  *           iteration (median, min, max), the per-round ratio against the first arm, and the CPU ms per iteration spent before the final wait (`_cpu`: encode + writeBuffer for trace / pack, the whole queueing loop for
  *           frame). `frame - (trace + pack + post + tonemap)` per arm is the queued-frame overlap loss. BEST EFFORT: the load is recorded by the runner.
  *
- * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,oidn-fast,none
+ * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,recurrent,oidn-fast,none
  *       res=960x540 (display 2x; a scene whose film is not 16:9 uses its film as the render size)  frames=64  checkpoints=1,2,4,8,16,32,64  stableFrom=32
  *       pathFrames=64  pathRefs=3  pathRefSpp=512  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
  *       jitter=sampler,upscaler,centre (N11.2: who owns the camera jitter, one chain per value, tags get `_j<owner>`; `upscaler` = the upscaler core's per-frame offset through
@@ -57,9 +57,10 @@ const notes: Record<string, unknown> = {};
 const STAGES = ['raw', 'denoised', 'final'] as const;
 
 /** Chain variants: the denoiser (and the reactive mask) of the arm. */
-const VARIANTS: Record<string, { denoise: 'svgf' | 'oidn' | 'none'; reactive: boolean; oidn?: { moving: 'fast'; stillSamples: number; hold: boolean } }> = {
+const VARIANTS: Record<string, { denoise: 'svgf' | 'recurrent' | 'oidn' | 'none'; reactive: boolean; oidn?: { moving: 'fast'; stillSamples: number; hold: boolean } }> = {
   svgf: { denoise: 'svgf', reactive: false },
   'svgf-reactive': { denoise: 'svgf', reactive: true },
+  recurrent: { denoise: 'recurrent', reactive: false },
   'oidn-fast': { denoise: 'oidn', reactive: false, oidn: { moving: 'fast', stillSamples: Infinity, hold: false } },
   none: { denoise: 'none', reactive: false },
 };

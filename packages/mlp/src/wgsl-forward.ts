@@ -22,7 +22,7 @@
 
 import { layerCount, layerIn, layerOffset, layerOut } from './config.ts';
 import { encodingWgsl } from './encoding.ts';
-import { header, rowStride, type MlpWgslOptions } from './wgsl.ts';
+import { header, laneLoop, rowStride, stageWgsl, type MlpWgslOptions } from './wgsl.ts';
 
 export type ForwardKind = 'perRecord' | 'tiled' | 'sgm';
 
@@ -86,7 +86,7 @@ export function trainTiledWgsl(o: MlpWgslOptions, hooks: string, f: ForwardOptio
     const nOut4 = Math.ceil(nOut / 4);
     const last = l === shape.hidden;
     body.push(`  // forward layer ${l}: ${nOut} × ${layerIn(shape, l)}
-  nnStageTiled(${layerOffset(shape, l) / 4}u, ${(layerIn(shape, l) * nOut) / 4}u, lid);
+${stageWgsl(layerOffset(shape, l) / 4, (layerIn(shape, l) * nOut) / 4, FORWARD_THREADS)}
 ${each((rb) => `  var acc${rb} = vec4f(0.0);`)}
   if (tx < ${nOut4}u) {
     for (var k = 0u; k < ${nIn4}u; k++) {
@@ -139,7 +139,7 @@ ${each(
     // The only ragged layer has three outputs, so its fourth row is never staged.
     const rows = Array.from({ length: nOut % 4 || 4 }, (_, j) => j);
     body.push(`  // backward layer ${l}: δ_${l - 1} = (W_${l}ᵀ δ_${l}) ⊙ [a_${l} > 0]
-  nnStageTiled(${layerOffset(shape, l) / 4}u, ${(nIn * nOut) / 4}u, lid);
+${stageWgsl(layerOffset(shape, l) / 4, (nIn * nOut) / 4, FORWARD_THREADS)}
 ${each((rb) => `  var acc${rb} = vec4f(0.0);`)}
   if (tx < ${nIn4}u) {
     for (var o4 = 0u; o4 < ${nOut4}u; o4++) {
@@ -181,12 +181,6 @@ var<workgroup> nnLayer: array<T4, ${maxLayer / 4}>;
 var<workgroup> nnTile: array<vec4f, ${R * S4}>;   // R rows of NN_S4 vec4s: a_l, then δ_l
 var<workgroup> nnTarget: array<vec4f, ${R}>;
 
-// Copies \`n4\` vec4s of weights starting at vec4 \`off4\` into workgroup memory. Uniform control flow only.
-fn nnStageTiled(off4: u32, n4: u32, lid: u32) {
-  workgroupBarrier();
-  for (var k = lid; k < n4; k += ${FORWARD_THREADS}u) { nnLayer[k] = nnWeights[off4 + k]; }
-  workgroupBarrier();
-}
 ${hooks}
 
 @compute @workgroup_size(${FORWARD_THREADS})
@@ -195,20 +189,16 @@ fn nnForwardBackward(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups)
   let count = nnState.count;
   let tx = lid % ${TX}u;
   let ty = lid / ${TX}u;
-  for (var rl = lid; rl < NN_R; rl += ${FORWARD_THREADS}u) {
-    let r = r0 + rl;
+${laneLoop(R, FORWARD_THREADS, `let r = r0 + rl;
     var x: array<f32, NN_IN>;
     var t = vec3f(0.0);
     if (r < count) { t = nnTrainLoad(r, &x); }
     for (var k = 0u; k < NN_IN / 4u; k++) { nnTile[rl * NN_S4 + k] = vec4f(T4(vec4f(x[4u * k], x[4u * k + 1u], x[4u * k + 2u], x[4u * k + 3u]))); }
-    nnTarget[rl] = vec4f(t, 0.0);
-  }
+    nnTarget[rl] = vec4f(t, 0.0);`, 'rl')}
   workgroupBarrier();
-  for (var e = lid; e < NN_R * (NN_IN / 4u); e += ${FORWARD_THREADS}u) {
-    let rl = e / (NN_IN / 4u);
+${laneLoop(R * (shape.inputs / 4), FORWARD_THREADS, `let rl = e / (NN_IN / 4u);
     let k = e % (NN_IN / 4u);
-    if (r0 + rl < count) { nnActs[(r0 + rl) * NN_S4 + k] = T4(nnTile[rl * NN_S4 + k]); }
-  }
+    if (r0 + rl < count) { nnActs[(r0 + rl) * NN_S4 + k] = T4(nnTile[rl * NN_S4 + k]); }`, 'e')}
 ${body.map((b) => `  {\n${b}\n  }`).join('\n')}
 }
 `;
@@ -236,7 +226,7 @@ export function inferTiledWgsl(o: MlpWgslOptions, hooks: string, f: ForwardOptio
     const nOut4 = Math.ceil(nOut / 4);
     const last = l === shape.hidden;
     let b = `  // layer ${l}: ${nOut} × ${layerIn(shape, l)}
-  nnStageTiled(${layerOffset(shape, l) / 4}u, ${(layerIn(shape, l) * nOut) / 4}u, lid);
+${stageWgsl(layerOffset(shape, l) / 4, (layerIn(shape, l) * nOut) / 4, FORWARD_THREADS)}
 ${each((rb) => `  var acc${rb} = vec4f(0.0);`)}
   if (tx < ${nOut4}u) {
     for (var k = 0u; k < ${nIn4}u; k++) {
@@ -266,12 +256,6 @@ const NN_R = ${R}u;
 var<workgroup> nnLayer: array<T4, ${maxLayer / 4}>;
 var<workgroup> nnTile: array<vec4f, ${R * S4}>;
 
-// Copies \`n4\` vec4s of weights starting at vec4 \`off4\` into workgroup memory. Uniform control flow only.
-fn nnStageTiled(off4: u32, n4: u32, lid: u32) {
-  workgroupBarrier();
-  for (var k = lid; k < n4; k += ${FORWARD_THREADS}u) { nnLayer[k] = nnWeights[off4 + k]; }
-  workgroupBarrier();
-}
 ${hooks}
 
 @compute @workgroup_size(${FORWARD_THREADS})
@@ -280,12 +264,10 @@ fn nnInfer(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3
   let count = nnState.count;
   let tx = lid % ${TX}u;
   let ty = lid / ${TX}u;
-  for (var rl = lid; rl < NN_R; rl += ${FORWARD_THREADS}u) {
-    let r = r0 + rl;
+${laneLoop(R, FORWARD_THREADS, `let r = r0 + rl;
     var x: array<f32, NN_IN>;
     if (r < count) { x = nnInferLoad(r); }
-    for (var k = 0u; k < NN_IN / 4u; k++) { nnTile[rl * NN_S4 + k] = vec4f(T4(vec4f(x[4u * k], x[4u * k + 1u], x[4u * k + 2u], x[4u * k + 3u]))); }
-  }
+    for (var k = 0u; k < NN_IN / 4u; k++) { nnTile[rl * NN_S4 + k] = vec4f(T4(vec4f(x[4u * k], x[4u * k + 1u], x[4u * k + 2u], x[4u * k + 3u]))); }`, 'rl')}
   workgroupBarrier();
 ${body.map((b) => `  {\n${b}\n  }`).join('\n')}
 }

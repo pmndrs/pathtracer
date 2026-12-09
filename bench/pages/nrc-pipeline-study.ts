@@ -22,7 +22,7 @@
  *       network=default|compact  infer=tiled|portable|sgm  precision=f16  steps=4  ref=mitsuba|ours  refFile=<url>  refSpp=4096  flip=1  upload=1  scenarios=static,path
  *       jitter=sampler|upscaler|centre (N11.2: who owns the camera jitter; `upscaler` = the upscaler core's per-frame offset through `integrator.cameraJitter: 'engine'`, tags nothing: run it twice and compare)
  *       sharpness=<0..1>  autoExposure=0|1  maxAccumulation=<n>  (upscaler A/B)
- *       denoiser=svgf|oidn|oidn-fast|oidn-std|none  oidnAux=albedo+normal|albedo  stillSamples=8  hold=1  oidnStill=balanced|high
+ *       denoiser=svgf|recurrent|oidn|oidn-fast|oidn-std|none  oidnAux=albedo+normal|albedo  stillSamples=8  hold=1  oidnStill=balanced|high
  *       model=hash (M7 / N7c: the hash grid in the network's place, `hg*` args as in nrc-study; the "nrc" arm is then the grid)
  *  5. coldstart (N11.6): per warm-up W in `warmups` (0,10,30,100,300): fresh network, W training frames at the view, a cut, then frames `coldFrames` (1,4).
  *  6. gate (N11.7, the warm-up gate): per arm in `gates` (`G` or `G:s`; default 0,150): a fresh network gated for G training frames (s steps per frame
@@ -61,7 +61,7 @@ function jitterArg(v: string): 'sampler' | 'upscaler' | 'centre' {
 }
 
 /**
- * `denoiser=svgf` (default) | `oidn` (small net until `stillSamples` still frames, then the standard net once, then held) | `oidn-fast` / `oidn-std`
+ * `denoiser=svgf` (default) | `recurrent` (the Denoiser's recurrent filter, N11.3) | `oidn` (small net until `stillSamples` still frames, then the standard net once, then held) | `oidn-fast` / `oidn-std`
  * (that net every frame, no hold) | `none`. Every OIDN mode denoises the progressive mean of the frames since the camera last moved (1 frame while
  * it moves), so a still camera's frame 16 is a 16-frame mean; `oidnAux=albedo+normal|albedo`, `stillSamples=8`, `hold=1`, `oidnStill=balanced|high`.
  */
@@ -71,8 +71,8 @@ function denoiserOptions(args: Record<string, string>): { denoise: DenoiserKind;
   if (d === 'oidn') return { denoise: 'oidn', oidn: { aux, stillSamples: numberArg(args, 'stillSamples', 8), hold: (args.hold ?? '1') === '1', ...(args.oidnStill ? { still: args.oidnStill as OidnQuality } : {}) } };
   if (d === 'oidn-fast') return { denoise: 'oidn', oidn: { aux, moving: 'fast', stillSamples: Infinity, hold: false } };
   if (d === 'oidn-std') return { denoise: 'oidn', oidn: { aux, moving: 'balanced', stillSamples: Infinity, hold: false } };
-  if (d === 'none' || d === 'svgf') return { denoise: d };
-  throw new Error(`denoiser must be svgf, oidn, oidn-fast, oidn-std or none, got ${d}`);
+  if (d === 'none' || d === 'svgf' || d === 'recurrent') return { denoise: d };
+  throw new Error(`denoiser must be svgf, recurrent, oidn, oidn-fast, oidn-std or none, got ${d}`);
 }
 let deviceErrors: string[] = [];
 
@@ -190,7 +190,7 @@ try {
   deviceErrors = watchDevice(device);
   const refCam = scene.camera as PtLookAtCamera;
   notes.infer = session.inferDescription;
-  notes.denoiser = session.arms.plain.kind === 'oidn' ? `oidn ${JSON.stringify(session.arms.plain.oidn)}` : session.arms.plain.kind === 'svgf' ? session.arms.plain.denoiser.name : 'none';
+  notes.denoiser = session.arms.plain.kind === 'oidn' ? `oidn ${JSON.stringify(session.arms.plain.oidn)}` : session.arms.plain.kind === 'svgf' || session.arms.plain.kind === 'recurrent' ? session.arms.plain.denoiser.name : 'none';
   await session.arms.plain.ready();
 
   // 1. Warm-up at the reference view.
