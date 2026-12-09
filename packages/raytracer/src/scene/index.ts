@@ -7,6 +7,7 @@ export * from './scene-wgsl.ts';
 export * from './gpu.ts';
 export * from './light-sample.ts';
 export * from './light-grid.ts';
+export * from './light-tree.ts';
 export * from './env-map.ts';
 export * from './textured-emitter.ts';
 export * from './texture.ts';

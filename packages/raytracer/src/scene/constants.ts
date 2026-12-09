@@ -152,6 +152,8 @@ export const SCENE_FLAG = {
   punctual: 2,
   /** P1.4c5: the extension texture table follows the texture records (`EXT_TEXTURE_VEC4S` per material, default material last). */
   extTextures: 4,
+  /** The scene copy carries a light tree (P2.35, `lightSelection: 'tree'`, light-tree.ts) right after the light records. Exclusive with the light grid (one `lightSelection`). */
+  lightTree: 8,
 } as const;
 
 /**
@@ -181,6 +183,20 @@ export const EXT_TEXTURE_SPACE: Record<ExtTextureField, 'srgb' | 'linear'> = {
   sheenColorTexture: 'srgb',
   sheenRoughnessTexture: 'linear',
 };
+
+/**
+ * Light tree section (P2.35, light-tree.ts). Present only with `SCENE_FLAG.lightTree`; it sits directly after the light records
+ * (vec4 `lightBase + lightCount * LIGHT_RECORD_VEC4S`, so a kernel finds it with no header word) and the texture slots follow it.
+ *
+ *     meta0   (nodeBase, trailBase, slots, nodeCount)     absolute vec4 indices into the table; slots = powered infinite lights + 1
+ *     meta1   (infinite light 0, infinite light 1, 0, 0)  light indices (SCENE_NONE when absent)
+ *     nodes   nodeCount x LIGHT_TREE.NODE_VEC4S vec4u, depth-first (child 0 = node + 1)
+ *     trails  ceil(triangleLightCount / 4) vec4u: the bit trail of each light (bit d = child taken at depth d)
+ *
+ * Node, 4 vec4u:  0 (bounds min xyz, phi f32)   1 (bounds max xyz, cos theta_o)   2 (cone axis xyz, flags: bit 0 two-sided)
+ *                 3 (child 0, child 1, light index, 0)  with child 0 = SCENE_NONE for a leaf.
+ */
+export const LIGHT_TREE = { META_VEC4S: 2, NODE_VEC4S: 4, MAX_DEPTH: 30 } as const;
 
 /** Extra words the scene copy writes into the 8-vec4u surface instance record (vec4u units, see trace/constants.ts SURFACE_TABLE). */
 export const INSTANCE_LIGHT = {

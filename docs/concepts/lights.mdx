@@ -125,6 +125,9 @@ const options = ptSceneOptions(scene); // sets integrator.lightGrid for you
 ```
 
 The grid is built once per scene on the CPU. It does not combine with ReSTIR or media (`integrator.lightGrid` throws); the kernel must be built for the same scene (`setScene` checks).
+| `'tree'` | The `'pbrt'` rule, with a light tree (a BVH over the emissive triangles with power and orientation bounds, pbrt-v4's `BVHLightSampler`) choosing the triangle by importance at the shading point instead of by power. Opt in on both sides: build the scene copy with `lightSelection: 'tree'` and the kernel with `integrator: { lightTree: true }` (`PtMegakernel` / `PtWavefront` check that they agree). Not available with ReSTIR or volumes. |
+
+With many emitters the tree lowers noise where most lights are far, dim or facing away from a point; for a handful of lights the alias table is cheaper and just as good. The tree gives the same mean.
 
 `options.sunPowerScale` and `options.envPowerScale` multiply the power the sun and the environment are given in these weights (default 1).
 

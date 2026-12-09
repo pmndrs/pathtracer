@@ -53,6 +53,8 @@ export interface SceneCopyBuffers {
   readonly packing: SceneCopyPacking;
   /** How the environment map is sampled (`SceneCopyOptions.envSampler`): a kernel compiled for another sampler reads garbage, `setScene` throws. */
   readonly envSampler: EnvSampler;
+  /** The scene copy carries a light tree section (`lightSelection: 'tree'`); the kernel must be built with `integrator.lightTree` (P2.35). */
+  readonly lightTree?: boolean;
   /** `split` only: the table (`rtSceneTable`) and the data (`rtSceneData`; absent with chunked data, see `dataChunks`). */
   readonly table?: GPUBuffer;
   readonly data?: GPUBuffer;
@@ -192,6 +194,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     return {
       packing,
       envSampler: copy.envSampler,
+      ...(copy.lightTree ? { lightTree: true } : {}),
       packed,
       storageBytes: packedCopy.byteLength,
       layout: copy.layout,
@@ -219,6 +222,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   return {
     packing,
     envSampler: copy.envSampler,
+    ...(copy.lightTree ? { lightTree: true } : {}),
     table,
     data,
     storageBytes: table.size + data.size,
