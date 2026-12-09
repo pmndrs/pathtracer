@@ -1,5 +1,5 @@
 import type { SceneDesc } from '../schema.ts';
-import { compose, translation } from '../geometry.ts';
+import { compose, rotationX, translation } from '../geometry.ts';
 import { manyLampMeshes } from './many-lights.ts';
 
 /**
@@ -127,4 +127,35 @@ export const restirGroundSun: SceneDesc = {
   expected: { type: 'mean', value: [0.4135, 0.4135, 0.4135], tolerance: 0.002, pixelwise: false },
 };
 
-export const restirScenes: readonly SceneDesc[] = [restirGroundSun, restirTexLamps, restirPbrLamps, restirMaskLamps, restirPbrLampsNoMix, restirPbrLampsGold, restirPbrLampsLambert, restirPbrLampsFloor, restirPbrLampsMixOnly, restirPbrLampsGoldOnly];
+/**
+ * `restir-gi-mask` (P5.4): ReSTIR GI with textures and an alpha-MASK cutout, where the second bounce is the point. A bright checker wall (Lambert, 16 x 16 cells, sRGB texture) stands behind a grey
+ * ground; a vertical checker screen (half holes, OpenPBR Lambert) stands between camera and wall, so the ground's x2 on the wall is seen through the holes: the secondary ray must walk through
+ * cutouts (and decode the wall's texture with its cone), the shadow ray of a shifted sample must pass the holes (`ptVisibleMasked`), and the sun's shadow of the screen falls on both. Own references only.
+ */
+export const restirGiMask: SceneDesc = {
+  version: 1,
+  name: 'restir-gi-mask',
+  purpose: 'ReSTIR GI on textures + alpha MASK: a checker wall lights a ground through the holes of a checker screen (secondary rays through cutouts, texture lookups at x2, masked shift visibility). Own references only.',
+  tier: 1,
+  camera: { type: 'perspective', position: [0.4, 1.5, 4.2], target: [0, 0.8, -1], up: [0, 1, 0], yFovDeg: 50 },
+  film: { width: 256, height: 192, filter: 'box' },
+  integrator: { maxDepth: 2 },
+  textures: {
+    wall: { generator: 'checker', cells: 16, a: [235, 225, 200], b: [200, 70, 50], width: 256, height: 256, colorSpace: 'srgb' },
+    screen: { generator: 'checker', cells: 8, a: [235, 150, 40], b: [60, 110, 190], alphaA: 255, alphaB: 0, width: 128, height: 128, colorSpace: 'srgb' },
+  },
+  materials: {
+    ground: { type: 'diffuse', reflectance: [0.6, 0.6, 0.6] },
+    wall: { type: 'diffuse', reflectance: [1, 1, 1], reflectanceTexture: 'wall' },
+    screen: { type: 'openpbr', baseColor: [1, 1, 1], baseMetalness: 0, specularWeight: 0, baseColorTexture: 'screen', alphaMode: 'mask', alphaCutoff: 0.5, doubleSided: true },
+  },
+  meshes: [
+    { name: 'ground', geometry: { type: 'quad', size: [10, 10] }, material: 'ground' },
+    { name: 'wall', geometry: { type: 'quad', size: [8, 3] }, material: 'wall', transform: compose(translation(0, 1.5, -2.2), rotationX(Math.PI / 2)), uv: {} },
+    { name: 'screen', geometry: { type: 'quad', size: [2.4, 2.4] }, material: 'screen', transform: compose(translation(0, 1.2, -0.8), rotationX(Math.PI / 2)), uv: {} },
+  ],
+  lights: [{ type: 'directional', direction: [-0.3, -0.45, -1], irradiance: [3.2, 3.0, 2.7] }],
+  environment: { type: 'uniform', radiance: [0.25, 0.3, 0.4] },
+};
+
+export const restirScenes: readonly SceneDesc[] = [restirGiMask, restirGroundSun, restirTexLamps, restirPbrLamps, restirMaskLamps, restirPbrLampsNoMix, restirPbrLampsGold, restirPbrLampsLambert, restirPbrLampsFloor, restirPbrLampsMixOnly, restirPbrLampsGoldOnly];

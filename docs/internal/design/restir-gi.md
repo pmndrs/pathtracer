@@ -131,11 +131,35 @@ Time, wavefront vs megakernel (`realtime-pipeline scenarios=timing timingMin=500
 plain NEE 0.84 / 0.84 / 0.96, DI 0.98 / 0.93 / 1.09, DI + GI biased 1.05 / 1.00 / 1.14 (26.9 vs 25.7 ms in round 1), DI + GI unbiased 1.06 / 1.01 / 1.16. The wavefront wins only without ReSTIR; with GI it is level to 14% slower (the megakernel's real-time preset also has `sharedHit`, which the wavefront
 does not). The reason to run GI there is size (the shade kernel is 38.7 KB against the megakernel's 50.1 KB, 48.3 against 59.5 with OpenPBR), not speed; `ptwfAutoPolicy` is unchanged (V281), its `kernelBytes` rule already routes the over-50 KB megakernels. A QUIET-PASS row exists (P5.6).
 
+## Textures and alpha MASK (P5.4, V580-V582)
+
+`integrator.restir.gi` now compiles with `textures` and `alphaMask` (`ptRestirGiUnsupported` no longer refuses them). The G-buffer already holds uv + footprint for DI, so x1 needs nothing new; what changed is x2:
+
+- `ptGiClosest(ray, cone)` (only emitted with `textures`) is the megakernel's hit block as one function: `rtSurface` with uv + texture frame, the cone footprint `fp = coneW uvDensity / |cos|`, `rtApplyMaterialTextures`, the normal map, and (with `ptMaskIndirect`) the cutout walk with `PT_MASK_SKIPS` and the cone carried through each skip. The x1 -> x2 ray and x2's BSDF-sampled ray (-> `hit2`: emission textures) both go through it, so `diffuse` (the Lambert test of the shift rule) and `Lo` use the textured base colour.
+- The cone is not stored: the width at x1 is the pixel spread times `|x1 - eye|` (V580), the spread leaves x1 and x2 as the megakernel's does (`PT_CONE_DIFFUSE_SPREAD` unless the sample is a delta lobe).
+- Shadow rays (x2's light sample, the visibility of every shifted sample in `ptGiTarget`) use `ptVisibleMasked` (V581). Without `textures` / `alphaMask` every byte of the GI passes is the old text (`node bench/size-snapshot.ts`, `diff -rq`: only the new `gi-tex*`, `gi-tex-mask*`, `gi-tex-pbr-mask*` files differ; the old 355 files are identical).
+
+Sizes (minified, `node bench/size-snapshot.ts`): GI passes module 48.6 KB plain, **53.1 textured, 51.5 textured + MASK, 60.7 textured + MASK + OpenPBR** (57.8 OpenPBR alone); megakernel shade kernel 44.1 plain, 47.5 textured, 45.7 + MASK, 54.9 + MASK + OpenPBR (the MASK kernels are smaller than the unmasked textured one: the masked shadow loop replaces the any-hit walk, as for DI). The textured GI module is over the ~50 KB DXC class; trimming it is the P5.4 size item (the textured GI module is 4.5 KB over the plain one: the texture decode in the G-buffer reads and in `ptGiClosest`).
+
+Checks (`restir-check check=gi hashseeds=1`, 128 accumulated frames, 6 hashed seeds, k = 1, 2048-frame reference of OUR plain path tracer at `maxDepth` 2; relBias mean +- standard error; **load 40-47 from other jobs**: relBias / relMSE do not depend on it). `hashseeds=1` is new: consecutive small seeds give correlated per-pixel streams (CLAUDE.md, X-seed):
+
+| scene | plain NEE (nee2) | gi_off | gi_ts_unb | gi_ts_bia | gi_ts_unb relMSE vs PCG NEE | what it exercises |
+|---|---|---|---|---|---|---|
+| tex-checker | +5e-6 +- 2.7e-5 | -5.1e-5 +- 5.8e-5 | +3.5e-5 +- 8.9e-5 | -0.57% | 0.78x | textured floor + ball, x2 on the ball / floor |
+| tex-mask | -8e-6 +- 1e-5 | -2.6e-5 +- 3.1e-5 | -2.6e-5 +- 3.1e-5 | -2.7e-5 | 1.09x | cutout screen over a ground, sun shadow through holes; GI is nearly a no-op (the second bounce is the screen's underside: reuse changes nothing at 4 digits) |
+| foliage-mask | -2e-6 +- 1.4e-5 | -1.9e-4 +- 0.9e-4 | -1.9e-4 +- 0.9e-4 | -6.7e-4 | 1.36x | 36 overlapping cutout cards (OpenPBR cards are not `diffuse` at x2: no reuse, so the three modes agree) |
+| restir-tex-lamps | +5.6e-4 +- 3.1e-4 | +1.4e-4 +- 3.8e-4 | -6.5e-5 +- 5.0e-4 | -2.7% | 0.50x | legacy textured materials, normal map, metal-roughness stripes, 64 lamps |
+| **restir-gi-mask** (new) | +9.1e-5 +- 3.1e-5 | +4.9e-5 +- 1.0e-4 | +1.9e-4 +- 1.4e-4 | **-1.21%** | 0.56x | checker wall lights the ground through the holes of a checker screen: secondary rays through cutouts, texture at x2, masked shift visibility |
+
+Unbiased GI reads zero within the seed spread everywhere (largest +-: restir-gi-mask +1.4 sigma), reuse is active (gi_ts_unb relMSE 0.80x of gi_off on restir-gi-mask, 0.92x on tex-checker) and the biased mode darkens as without textures (-0.6 .. -2.7%). Non-finite pixels 0. Per pixel, GI on the wavefront vs the megakernel (`wf-frame-check restir=giu cases=tex-checker,restir-tex`, six frames, real-time preset = ray cones, `sharedHit: false`): every plane <= 1.5e-7 relative (radiance bit-identical).
+
+**Found, not GI's: DI + cone + alpha MASK + sun is biased.** With `lod=cone` (new page arg of `restir-check`: every kernel, references included, uses `textureLod: 'cone'`), `check=converge` on `tex-mask` reads `ris` (DI, M = 8, no reuse) **+3.5%** against plain NEE, on `restir-gi-mask` **+0.74%**; `tex-checker` (-4e-5), `restir-tex-lamps` (+9e-4, NEE itself +1.7e-3) and `restir-mask-lamps` (+6e-4) are fine, and at level 0 `restir-gi-mask` is unbiased. GI adds nothing to it (`restir-gi-mask` lod=cone: gi_off +0.743%, gi_ts_unb +0.728% against DI alone +0.739%; tex-checker with cone: gi_off -3.3e-5 +- 5.2e-5, gi_ts_unb -3.0e-5 +- 7.0e-5). The DI G-buffer vs the shade's own primary ray (cutouts decided by the cone footprint, sun scenes) is the suspect: TASKS P5.4b.
+
 ## Open problems
 
 1. **One bounce only.** `Lo` is direct light at x2. A full ReSTIR GI sample continues the path from x2 (`Lo` from a longer path, the path length as part of the sample). That needs the megakernel's vertex loop inside the init pass (textures, cutouts, hooks) and re-evaluates the BSDF at x2 toward the new x1 only for Lambert x2 anyway.
 2. **Specular chains.** A diffuse x1 -> mirror / glass x2 -> light path is dropped (it is a depth-2 contribution of the plain path tracer; a 1-sample GI cannot reconnect through a delta lobe). Needs a "delta-chain" extension of the sample (Ouyang et al.'s rough-surface reconnection condition, or a second path sample for paths through specular vertices).
 3. **Glossy x2 has no reuse** (see shift validity). A footprint rule (reconnect only above a roughness, evaluate the BSDF at the new wo with the stored incoming direction) would give them reuse at a small bias.
-4. **Textures and alpha MASK are refused** (`ptRestirUnsupported` says so): x2 needs the texture footprint of the primary cone and the cutout loop. Wavefront: supported (no textures / MASK there either). `materialLod` with OpenPBR materials: refused.
-5. **Size.** The GI module is 47.7 KB (50.4 with an environment map, 56.1 with OpenPBR), the shade kernel 43 KB (50.2 KB in the real-time preset with `sharedHit`, blue noise and frame planes): at the DXC class, over it with OpenPBR.
+4. **Textures and alpha MASK**: done in P5.4 (below). Wavefront: textures yes, alpha MASK still refused (DI's refusal, V582). `materialLod` with OpenPBR materials: refused.
+5. **Size.** The GI module is 47.7 KB (50.4 with an environment map, 56.1 with OpenPBR; textured 53.1 KB, textured + MASK 51.5, + OpenPBR 60.7), the shade kernel 43 KB (50.2 KB in the real-time preset with `sharedHit`, blue noise and frame planes; textured 47.5): at the DXC class, over it with OpenPBR or textures.
 6. History correlation: a static camera accumulates correlated frames; the useful comparison is the per-frame image (below), not the accumulated mean.
