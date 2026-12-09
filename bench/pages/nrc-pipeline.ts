@@ -188,6 +188,7 @@ async function build(): Promise<void> {
         ...(backend === 'hash' ? { model: 'hash' as const } : preset ?? materialArgs(args.get('factorization'), args.get('materialInputs'), args.get('directionInput'))),
         trainSelect: value('trainLayout') === 'pixel' ? 'pixel' : 'tile',
         stepsPerFrame: num('steps'),
+        ...warmupArgs(),
       },
     });
     const device = session.device;
@@ -355,6 +356,17 @@ function rememberResolution(res: string, manual: boolean): void {
   }
 }
 
+/**
+ * ?warmup=gate|share|depth|local[:x] (N11.8 / N11.10): what the NRC side shows while the cache is young. The gate is the default (D30); the others are
+ * built into the kernel at start-up, so this is a URL argument, not a live control. x = frames before a ramp starts (share, depth) or the cell age (local).
+ */
+function warmupArgs(): { warmupMode?: 'share' | 'depth' | 'local'; rampStartFrames?: number; localFrames?: number } {
+  const [mode, x] = (args.get('warmup') ?? 'gate').split(':');
+  if (mode === 'gate') return {};
+  if (mode !== 'share' && mode !== 'depth' && mode !== 'local') throw new Error(`?warmup= must be gate, share, depth or local, got ${mode}`);
+  return { warmupMode: mode, ...(x === undefined ? {} : mode === 'local' ? { localFrames: Number(x) } : { rampStartFrames: Number(x) }) };
+}
+
 /** Training steps, the upscaler history and the warm-up gate from the controls (every frame: rAF loop and `step`). */
 function applyCacheSettings(session: NrcPipelineSession): void {
   const moving = cameraMoving(performance.now());
@@ -400,7 +412,8 @@ function frame(now: number): void {
       if (lastFrameEnd) fps = fps ? 0.9 * fps + 0.1 * (1000 / (end - lastFrameEnd)) : 1000 / (end - lastFrameEnd);
       lastFrameEnd = end;
       const den = l.session.arms.nrc.lastDenoiser || l.session.arms.plain.lastDenoiser;
-      const gate = l.session.cache.warming ? ` · NRC gate closed: plain while training (${l.session.cache.trained.frames}/${l.session.cache.settings.warmupFrames})` : '';
+      const warmMode = l.session.cache.settings.warmupMode;
+      const gate = l.session.cache.warming ? ` · NRC ${warmMode === 'gate' ? 'gate closed: plain' : `${warmMode} ramp ${(100 * l.session.cache.rampProgress).toFixed(0)}%`} while training (${l.session.cache.trained.frames}/${l.session.cache.settings.warmupFrames})` : '';
       if (hero && !statusEl.classList.contains('err')) {
         setStatus(`${armsOnScreen().includes('nrc') && checked('train') && num('steps') > 0 ? 'Training live' : 'Training idle'} · ${l.session.cache.trained.steps} updates · ${l.session.options.width} × ${l.session.options.height} → ${canvas.width} × ${canvas.height} · ${fps.toFixed(0)} fps`);
       } else if (!statusEl.classList.contains('err')) setStatus(`${l.scene.name} · ${l.session.options.width} × ${l.session.options.height} → ${canvas.width} × ${canvas.height} · ${fps.toFixed(0)} fps (wait ${lastFrameMs.toFixed(1)} ms) · plain ${l.session.plainSpp} spp · ${l.session.inferDescription} · ${den}${gate}`);
