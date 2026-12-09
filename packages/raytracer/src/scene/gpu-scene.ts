@@ -9,6 +9,8 @@
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene } from '@pmndrs/bvh';
 import type { NodeFormat, TraceSceneBuffers } from '@pmndrs/bvh';
 import { sceneFormatOf } from '../trace/modules.ts';
+import { rtAssertTraceScene } from '../trace/validate.ts';
+import type { RtTraceValidateOptions } from '../trace/validate.ts';
 import type { ResolvedSceneFormat } from '../trace/modules.ts';
 import { uploadSceneCopy } from './gpu.ts';
 import type { RtMipGenerator, SceneCopyBuffers } from './gpu.ts';
@@ -25,6 +27,11 @@ export interface GpuSceneOptions {
   packing?: SceneCopyPacking;
   /** Hit positions from the triangle's vertices (default true) or from `origin + t * direction` (false: a smaller scene copy). */
   positions?: boolean;
+  /**
+   * Check the CPU trees (`rtAssertTraceScene`) before anything is uploaded; a bad record throws an `RtTraceValidationError` naming it, instead of
+   * a dispatch that never finishes (issue #50). Off by default; one linear pass over the node and triangle buffers.
+   */
+  validate?: boolean | RtTraceValidateOptions;
   /** Fills texture mip levels 1+ (default: a per-device `@pmndrs/downsampler`). */
   mipGenerator?: RtMipGenerator;
 }
@@ -58,6 +65,7 @@ export async function buildGpuScene(device: GPUDevice, input: SceneCopyInput, op
   } finally {
     builder.dispose();
   }
+  if (options.validate) rtAssertTraceScene(data, options.validate === true ? {} : options.validate);
   const trace = uploadTraceScene(device, data, label);
   const copy = buildSceneCopy({ ...input, options: { ...input.options, surface: { ...input.options?.surface, positions: options.positions ?? true } } });
   const buffers = uploadSceneCopy(device, copy, { label: `${label} copy`, ...(options.packing ? { packing: options.packing } : {}), ...(options.mipGenerator ? { mipGenerator: options.mipGenerator } : {}) });

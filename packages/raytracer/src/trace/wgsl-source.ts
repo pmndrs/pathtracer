@@ -370,6 +370,8 @@ ${o.tangents ? `    if ((want & RT_SURF_TANGENT) != 0u) {
 
 export interface BatchWgslOptions {
   workgroupSize: number;
+  /** Flush the walk trip counter at the end of the kernel (`walkTripBudget`; the log and `rtWalkTripFlush` come from walk-trip.ts). */
+  walkTrip?: boolean;
   /** Largest dimension of a dispatch (the device limit); used by the indirect-args kernel. */
   maxWorkgroupsPerDimension: number;
 }
@@ -477,7 +479,7 @@ fn rtBatch(
 #endif
 #else
     rtBatchResults[rayIndex] = select(0u, 1u, rtVisible(ray, rtBatchParams.mask));
-#endif
+#endif${o.walkTrip ? '\n    rtWalkTripFlush(rayIndex);' : ''}
 }
 `;
 }
