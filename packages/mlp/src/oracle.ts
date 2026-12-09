@@ -82,8 +82,11 @@ export function batchGradient(
   targets: ArrayLike<number>,
   n: number,
   settings: TrainSettings = DEFAULT_TRAIN,
-): { gradient: Float64Array; loss: number } {
+  wantInputGradient = false,
+): { gradient: Float64Array; loss: number; inputGradient?: Float64Array } {
   const gradient = new Float64Array(weightCount(shape));
+  // dL/dx of the mean loss (N × shape.inputs), for trainable input encodings (hash grids).
+  const inputGradient = wantInputGradient ? new Float64Array(n * shape.inputs) : undefined;
   let loss = 0;
   for (let r = 0; r < n; r++) {
     const x = Array.prototype.slice.call(inputs, r * shape.inputs, (r + 1) * shape.inputs) as number[];
@@ -102,7 +105,16 @@ export function batchGradient(
         if (go === 0) continue;
         for (let i = 0; i < nIn; i++) gradient[off + o * nIn + i] = (gradient[off + o * nIn + i] as number) + go * (a[i] as number);
       }
-      if (l === 0) break;
+      if (l === 0) {
+        if (inputGradient) {
+          for (let i = 0; i < nIn; i++) {
+            let s = 0;
+            for (let o = 0; o < nOut; o++) s += (weights[off + o * nIn + i] as number) * (g[o] as number);
+            inputGradient[r * nIn + i] = s;
+          }
+        }
+        break;
+      }
       const next = new Float64Array(nIn);
       for (let i = 0; i < nIn; i++) {
         if ((a[i] as number) <= 0) continue; // ReLU derivative: a = relu(z) > 0 ⇔ z > 0
@@ -113,7 +125,7 @@ export function batchGradient(
       g = next;
     }
   }
-  return { gradient, loss };
+  return inputGradient ? { gradient, loss, inputGradient } : { gradient, loss };
 }
 
 /** Adam + EMA state, f32 master weights like the GPU (so the oracle sees the same rounding of the weights). */

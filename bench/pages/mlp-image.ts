@@ -4,7 +4,7 @@
  * twin for oracle replays, and the group-1 hooks for MlpEngine.
  */
 
-import { DEFAULT_IMAGE_ENCODING, hashU32, imageEncodingWgsl, type ImageEncoding } from '@pathtracer/mlp';
+import { DEFAULT_IMAGE_ENCODING, hashGridEncodeWgsl, hashGridLayout, hashGridTableBindingWgsl, hashU32, imageEncodingWgsl, type HashGridConfig, type ImageEncoding } from '@pathtracer/mlp';
 
 /** Procedural HDR target, linear RGB, row 0 = top. Features at several scales so encodings and widths separate. */
 export function targetPixel(u: number, v: number): [number, number, number] {
@@ -113,6 +113,58 @@ fn nnInferLoad(r: u32) -> array<f32, NN_IN> {
 fn nnInferStore(r: u32, y: vec3f) { imgOut[r * 3u] = y.x; imgOut[r * 3u + 1u] = y.y; imgOut[r * 3u + 2u] = y.z; }
 `;
 }
+
+/**
+ * Hash-grid variant of the image hooks (N4): the (u, v) of record r is the same hash of (r, step, seed) as above, the network input is
+ * the grid's values + a constant one. Training binds the table at group 1 binding 2, inference at binding 3.
+ */
+export function imageHooksTrainHash(c: HashGridConfig): string {
+  return `${IMAGE_HOOKS_COMMON}${hashGridTableBindingWgsl(1, 2)}${hashGridEncodeWgsl(c)}
+fn nnTrainLoad(r: u32, x: ptr<function, array<f32, NN_IN>>) -> vec3f {
+  let key = imgHash(r ^ imgHash(nnState.step * 0x9e3779b9u + imgDims.seed));
+  let uv = vec2f(imgRand(key), imgRand(key + 1u));
+  var e: array<f32, NN_IN>;
+  nnHgEncode(vec3f(uv, 0.0), &e);
+  e[${hashGridLayout(c).width}u] = 1.0;
+  *x = e;
+  return imgSample(uv);
+}
+`;
+}
+
+export function imageHooksInferHash(c: HashGridConfig): string {
+  return /* wgsl */ `
+struct ImageDims { width: u32, height: u32, seed: u32, _pad: u32 }
+@group(1) @binding(1) var<uniform> imgDims: ImageDims;
+@group(1) @binding(2) var<storage, read_write> imgOut: array<f32>;
+${hashGridTableBindingWgsl(1, 3)}
+${hashGridEncodeWgsl(c)}
+fn nnInferLoad(r: u32) -> array<f32, NN_IN> {
+  let uv = (vec2f(f32(r % imgDims.width), f32(r / imgDims.width)) + 0.5) / vec2f(f32(imgDims.width), f32(imgDims.height));
+  var e: array<f32, NN_IN>;
+  nnHgEncode(vec3f(uv, 0.0), &e);
+  e[${hashGridLayout(c).width}u] = 1.0;
+  return e;
+}
+fn nnInferStore(r: u32, y: vec3f) { imgOut[r * 3u] = y.x; imgOut[r * 3u + 1u] = y.y; imgOut[r * 3u + 2u] = y.z; }
+`;
+}
+
+/** The scatter pass's view of the training sampler: position of record r at the current Adam step (group 1: dims at binding 1). */
+export const IMAGE_HASH_RECORD_POS = /* wgsl */ `
+struct ImageDims { width: u32, height: u32, seed: u32, _pad: u32 }
+@group(1) @binding(1) var<uniform> imgDims: ImageDims;
+fn imgHash(x: u32) -> u32 {
+  let state = x * 747796405u + 2891336453u;
+  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+fn imgRand(x: u32) -> f32 { return f32(imgHash(x) >> 8u) / 16777216.0; }
+fn nnHgRecordPos(r: u32) -> vec3f {
+  let key = imgHash(r ^ imgHash(nnState.step * 0x9e3779b9u + imgDims.seed));
+  return vec3f(imgRand(key), imgRand(key + 1u), 0.0);
+}
+`;
 
 /**
  * The image task's defaults after the N1.3 A/B (256², f16, 1024 steps; relMSE): 8 octaves (Nyquist for 256²) with two
