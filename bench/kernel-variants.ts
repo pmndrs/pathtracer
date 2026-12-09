@@ -26,6 +26,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   const variants: Record<string, () => string> = {
     plain: () => mk(caps, { format: {}, layout }),
     env: () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } }),
+    // P2.8a: the environment map drawn through an alias table (the `env` text above is the CDF default and must not move).
+    'env-alias2d': () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance', envSampler: 'alias2d' } }),
+    'env-aliashier': () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance', envSampler: 'aliasHier' } }),
     pcg: () => mk(caps, { format: {}, layout, integrator: { sampler: 'pcg', nee: false } }),
     readable: () => mk(caps, { format: {}, layout, minify: false, shortenNames: false }),
     // Wide BVH walks (X1.i): bvh4 (nested, single-loop L7) and cwbvh8, folded plane decode (the default of a wide format), and the exact decode.

@@ -4,7 +4,7 @@
  *
  *   node bench/adapters/matrix.ts [--renderers tgpt-wavefront,tgpt-megakernel,mutracer] [--scenes a,b] [--spp 256]
  *                                 [--snapshots 16,64] [--name baseline] [--timeout 600000] [--force] [--budget N] [--emitters rect|mesh]
- *                                 [--repeat 3] [--interleave] [--append] [--extra k=v,k=v]
+ *                                 [--repeat 3] [--interleave] [--append] [--extra k=v,k=v] [--load-wait S] [--no-lock]
  *
  * --extra k=v,k=v: more page args for every cell (e.g. the pt-megakernel settings `pt_sampler=pcg,pt_nee=0`, see bench/pages/competitor.ts).
  * --repeat N: the runner repeats every cell N times (CSV rows run 1..N plus median; uploads go to slots 1-run..N-run; the report
@@ -74,6 +74,8 @@ function main(): void {
       'load-wait': { type: 'string', default: '' },
       /** Passed to the runner as `--gpu` (apple | nvidia | intel | amd). On a Windows laptop without it Chrome may hand out the iGPU. */
       gpu: { type: 'string', default: '' },
+      /** Skip the shared GPU lock (the runner's `--no-lock`): image-correctness cells only, never a timing (another agent's page may run alongside). */
+      'no-lock': { type: 'boolean', default: false },
     },
   });
   const renderers = values.renderers!.split(',').filter(Boolean);
@@ -100,7 +102,7 @@ function main(): void {
     return args;
   };
   const runRunner = (repeatArg: string, extra: string[], args: string[]): string => {
-    const run = spawnSync(process.execPath, [join(REPO, 'bench/runner/run.ts'), '--page', 'competitor', '--suite', 'competitor', '--timeout', values.timeout!, '--repeat', repeatArg, ...(values['load-wait'] ? ['--load-wait', values['load-wait']] : []), ...(values.gpu ? ['--gpu', values.gpu] : []), ...extra, '--args', ...args], { cwd: REPO, encoding: 'utf8' });
+    const run = spawnSync(process.execPath, [join(REPO, 'bench/runner/run.ts'), '--page', 'competitor', '--suite', 'competitor', '--timeout', values.timeout!, '--repeat', repeatArg, ...(values['load-wait'] ? ['--load-wait', values['load-wait']] : []), ...(values['no-lock'] ? ['--no-lock'] : []), ...(values.gpu ? ['--gpu', values.gpu] : []), ...extra, '--args', ...args], { cwd: REPO, encoding: 'utf8' });
     const out = `${run.stdout}${run.stderr}`;
     const lines = out.split('\n').filter((l) => /PASS|FAIL|metrics:|FAILED|The page reported|Timed out/.test(l));
     console.log(lines.map((l) => l.slice(0, 400)).join('\n'));

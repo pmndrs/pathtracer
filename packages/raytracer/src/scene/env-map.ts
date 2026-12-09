@@ -19,11 +19,43 @@
  * texels of `ENV_TEXEL_WORDS` words: r, g, b (f32 bit patterns, the file's radiance, not multiplied by `scale`) and the f32
  * conditional CDF of the pixel inside its row (last = 1). A search finds the first entry with `cdf > u`, so zero-weight rows and
  * pixels are never picked. Black or non-finite texels count as zero weight (negative and NaN are clamped to 0).
+ *
+ * Sampler variants (P2.8a, `EnvSampler`): `cdf` is the layout above. `aliasHier` and `alias2d` append alias-table words right after
+ * it (`envAliasBase`), so the CDF part, the pdf and the lookup are untouched and every sampler draws from the SAME piecewise-constant
+ * density (only which `u` lands in which pixel changes):
+ *
+ *   aliasHier: `[H row entries][H * W column entries]`, an entry is 2 words `(f32 prob, u32 alias)`. `u.y` picks the row
+ *       (`k = floor(u H)`, the leftover is the coin, 24 - 8 = 16 bits), `u.x` the column inside that row (15 bits of coin). Indices
+ *       stay at 8-9 bits, so the coin keeps 15-16 bits (a flat table over all pixels left ~7: the P1.4d trap).
+ *   alias2d: ONE table over the pixels padded to a power of two `Np` (a bin boundary of `u * Np` is then exact in f32; a non-power
+ *       of two gives bins one grid point of 2^-24 apart, up to 2% off at 2^18 bins), `Np` entries. `u.x` picks the bin
+ *       (17 bits for 512 x 256), `u.y` is the FULL-precision coin (no leftover), the position inside the pixel comes from the
+ *       rescaled coin (x) and the 7 leftover bits of `u.x` (y). Padding entries have weight 0, so they only redirect.
+ *
+ * In both, a sampled direction is the pixel's `(i + du, j + dv)` with the rescaled coins as `du`, `dv`: the density inside a pixel
+ * is uniform whichever way it was reached.
  */
 import { luminance, f32Bits, bitsF32, type Rgb3 } from './material.ts';
-import type { Vec3Tuple } from './lights.ts';
+import { buildAliasTable, type Vec3Tuple } from './lights.ts';
 
 export const ENV_TEXEL_WORDS = 4;
+
+/** How the map is sampled (P2.8a): the marginal / conditional CDFs with a binary search (default), a flat alias table, or rows then columns. */
+export type EnvSampler = 'cdf' | 'alias2d' | 'aliasHier';
+export const ENV_SAMPLERS: readonly EnvSampler[] = ['cdf', 'alias2d', 'aliasHier'];
+const F32_BELOW_ONE = 1 - 2 ** -24;
+const f32r = Math.fround;
+
+/** Entries of the flat table: the pixel count rounded up to a power of two. */
+export const envFlatEntries = (width: number, height: number): number => 2 ** Math.ceil(Math.log2(Math.max(1, width * height)));
+/** Words the alias tables of `sampler` add after the CDF part (0 for `cdf`). */
+export function envAliasWords(sampler: EnvSampler, width: number, height: number): number {
+  if (sampler === 'alias2d') return envFlatEntries(width, height) * 2;
+  if (sampler === 'aliasHier') return (height + width * height) * 2;
+  return 0;
+}
+/** Word index (relative to the map base) of the alias tables. */
+export const envAliasBase = (width: number, height: number): number => height + width * height * ENV_TEXEL_WORDS;
 
 export interface EnvMapInput {
   width: number;
@@ -77,10 +109,11 @@ export function envMapMean(img: EnvMapInput): Rgb3 {
   return [(sum[0] as number) / weight, (sum[1] as number) / weight, (sum[2] as number) / weight];
 }
 
-export function buildEnvMapTable(img: EnvMapInput): EnvMapTable {
+export function buildEnvMapTable(img: EnvMapInput, sampler: EnvSampler = 'cdf'): EnvMapTable {
   checkInput(img);
+  if (!ENV_SAMPLERS.includes(sampler)) throw new RangeError(`environment map: unknown sampler '${sampler}'`);
   const { width: w, height: h } = img;
-  const words = new Uint32Array(h + w * h * ENV_TEXEL_WORDS);
+  const words = new Uint32Array(h + w * h * ENV_TEXEL_WORDS + envAliasWords(sampler, w, h));
   const rowSum = new Float64Array(h);
   const weights = new Float64Array(w * h);
   let total = 0;
@@ -114,8 +147,48 @@ export function buildEnvMapTable(img: EnvMapInput): EnvMapTable {
       words[at + 3] = f32Bits(i === w - 1 ? 1 : Math.min(1, c / (r > 0 ? r : w)));
     }
   }
+  if (sampler !== 'cdf') {
+    // An all-black map falls back to the sin-weighted sphere, as the CDFs do (its pdf is 0 anyway).
+    const rows = Float64Array.from({ length: h }, (_, j) => (uniform ? sinRow(j, h) : (rowSum[j] as number)));
+    const pixel = (j: number, i: number): number => (uniform ? sinRow(j, h) : (weights[j * w + i] as number));
+    words.set(sampler === 'aliasHier' ? hierAliasWords(w, h, rows, pixel) : flatAliasWords(w, h, pixel), envAliasBase(w, h));
+  }
   const norm = uniform ? 0 : (w * h) / (total * 2 * Math.PI * Math.PI);
   return { width: w, height: h, words, pdfNorm: Math.fround(norm), weightSum: uniform ? 0 : total };
+}
+
+/** `(f32 prob, u32 alias)` pairs of an alias table, written at `at` (2 words per entry). Zero-weight entries never carry mass. */
+function writeAlias(out: Uint32Array, at: number, weights: ArrayLike<number>): void {
+  const n = weights.length;
+  const t = buildAliasTable(weights);
+  let heaviest = 0;
+  for (let k = 1; k < n; k++) if ((weights[k] as number) > (weights[heaviest] as number)) heaviest = k;
+  for (let k = 0; k < n; k++) {
+    // Rounding in the table's leftover pass could leave a zero-weight entry with prob 1 (its own alias): it would then be picked. Redirect it.
+    const dead = !((weights[k] as number) > 0) && (t.prob[k] as number) > 0 && (weights[heaviest] as number) > 0;
+    out[at + k * 2] = f32Bits(dead ? 0 : (t.prob[k] as number));
+    out[at + k * 2 + 1] = dead ? heaviest : (t.alias[k] as number);
+  }
+}
+
+function hierAliasWords(w: number, h: number, rows: ArrayLike<number>, pixel: (j: number, i: number) => number): Uint32Array {
+  const out = new Uint32Array((h + w * h) * 2);
+  writeAlias(out, 0, rows);
+  const col = new Float64Array(w);
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) col[i] = pixel(j, i);
+    writeAlias(out, (h + j * w) * 2, col);
+  }
+  return out;
+}
+
+function flatAliasWords(w: number, h: number, pixel: (j: number, i: number) => number): Uint32Array {
+  const n = envFlatEntries(w, h);
+  const weights = new Float64Array(n);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) weights[j * w + i] = pixel(j, i);
+  const out = new Uint32Array(n * 2);
+  writeAlias(out, 0, weights);
+  return out;
 }
 
 function sinRowSum(h: number): number {
@@ -136,11 +209,13 @@ export interface EnvMapView {
   height: number;
   rotationY: number;
   pdfNorm: number;
+  /** Which tables the words carry and `sampleEnvMap` reads. Default `cdf`. */
+  sampler?: EnvSampler;
 }
 
-/** A view over a standalone table (tests). */
-export function envMapViewOfTable(table: EnvMapTable, rotationY = 0): EnvMapView {
-  return { words: table.words, base: 0, width: table.width, height: table.height, rotationY, pdfNorm: table.pdfNorm };
+/** A view over a standalone table (tests). `sampler` must be the one the table was built with (or `cdf`, which every table carries). */
+export function envMapViewOfTable(table: EnvMapTable, rotationY = 0, sampler: EnvSampler = 'cdf'): EnvMapView {
+  return { words: table.words, base: 0, width: table.width, height: table.height, rotationY, pdfNorm: table.pdfNorm, sampler };
 }
 
 /** World direction -> map direction (the bench's `sampleEquirect` rotation). */
@@ -238,6 +313,8 @@ export interface EnvMapSample {
  * places the point inside the pixel. Returns `pdf = 0` for an all-black map.
  */
 export function sampleEnvMap(view: EnvMapView, u0: number, u1: number): EnvMapSample {
+  if (view.sampler === 'aliasHier') return sampleEnvMapAliasHier(view, u0, u1);
+  if (view.sampler === 'alias2d') return sampleEnvMapAlias2d(view, u0, u1);
   const { width: w, height: h, words, base } = view;
   const j = searchCdf(words, base, 1, h, u1);
   const rowLo = j > 0 ? bitsF32(words[base + j - 1] as number) : 0;
@@ -251,4 +328,59 @@ export function sampleEnvMap(view: EnvMapView, u0: number, u1: number): EnvMapSa
   const m = envUvToDir((i + du) / w, (j + dv) / h);
   const wi = envMapToWorld(view.rotationY, m);
   return { wi, pdf: pixelPdf(view, i, j, Math.sqrt(Math.max(0, 1 - m[1] * m[1]))), radiance: envMapLookup(view, wi) };
+}
+
+interface AliasPick {
+  index: number;
+  /** The coin rescaled to [0, 1): where inside the chosen entry's cell the point lies. */
+  frac: number;
+}
+
+/** Twin of `rtEnvAliasPick`: bin `k = floor(u n)`, the f32 leftover is the coin (a flat bin of `n` entries at `entry` words from `at`). */
+function aliasPick(words: ArrayLike<number>, at: number, n: number, u: number): AliasPick {
+  const t = f32r(u * n);
+  const k = Math.min(Math.floor(t), n - 1);
+  const c = Math.min(Math.max(f32r(t - k), 0), F32_BELOW_ONE);
+  return aliasDecide(words, at, k, c);
+}
+
+function aliasDecide(words: ArrayLike<number>, at: number, k: number, c: number): AliasPick {
+  const prob = bitsF32(words[at + k * 2] as number);
+  if (c < prob) return { index: k, frac: Math.min(f32r(c / prob), F32_BELOW_ONE) };
+  return { index: words[at + k * 2 + 1] as number, frac: Math.min(Math.max(f32r(f32r(c - prob) / f32r(1 - prob)), 0), F32_BELOW_ONE) };
+}
+
+/**
+ * In-pixel coordinates of an alias sample stay this far from the pixel's edges: a leftover or coin of exactly 0 is likely (the leftover of a
+ * flat bin has 7 bits), it would put the point on the pixel boundary (the next lookup of its pdf could read the neighbour) and, in the top row,
+ * on the pole (sin theta = 0, pdf 0). The cdf sampler never lands there except at u = a CDF value exactly.
+ */
+const ENV_ALIAS_EDGE = 2 ** -12;
+const edgeClamp = (x: number): number => Math.min(Math.max(x, ENV_ALIAS_EDGE), 1 - ENV_ALIAS_EDGE);
+
+function finishSample(view: EnvMapView, i: number, j: number, du: number, dv: number): EnvMapSample {
+  const m = envUvToDir((i + edgeClamp(du)) / view.width, (j + edgeClamp(dv)) / view.height);
+  const wi = envMapToWorld(view.rotationY, m);
+  return { wi, pdf: pixelPdf(view, i, j, Math.sqrt(Math.max(0, 1 - m[1] * m[1]))), radiance: envMapLookup(view, wi) };
+}
+
+/** Twin of the `aliasHier` `rtSampleEnvMap`: `u1` picks the row, `u0` the column of that row, each with its own leftover coin. */
+export function sampleEnvMapAliasHier(view: EnvMapView, u0: number, u1: number): EnvMapSample {
+  const { width: w, height: h, words } = view;
+  const at = view.base + envAliasBase(w, h);
+  const row = aliasPick(words, at, h, u1);
+  const col = aliasPick(words, at + (h + row.index * w) * 2, w, u0);
+  return finishSample(view, col.index, row.index, col.frac, row.frac);
+}
+
+/** Twin of the `alias2d` `rtSampleEnvMap`: `u0` picks the bin of the padded flat table, `u1` is the coin; the position is the rescaled coin and the bin's leftover. */
+export function sampleEnvMapAlias2d(view: EnvMapView, u0: number, u1: number): EnvMapSample {
+  const { width: w, height: h, words } = view;
+  const at = view.base + envAliasBase(w, h);
+  const np = envFlatEntries(w, h);
+  const t = f32r(u0 * np);
+  const k = Math.min(Math.floor(t), np - 1);
+  const leftover = Math.min(Math.max(f32r(t - k), 0), F32_BELOW_ONE);
+  const pick = aliasDecide(words, at, k, u1);
+  return finishSample(view, pick.index % w, Math.floor(pick.index / w), pick.frac, leftover);
 }
