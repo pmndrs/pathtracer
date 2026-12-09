@@ -152,8 +152,13 @@ export function ptShadingModulesWgsl(options: Pick<PtMegakernelOptions, 'layout'
   if (integrator.primary === 'vbuffer' && !options.layout.positions) throw new Error("ptMegakernelBuild: integrator.primary 'vbuffer' needs a surface layout with positions (the hit position comes from the barycentrics)");
   if (integrator.restirShared && !options.layout.positions) throw new Error('ptMegakernelBuild: integrator.restir.sharedHit needs a surface layout with positions (the hit position comes from the barycentrics)');
   if (mats?.features.aniso && !options.layout.tangents) throw new Error('ptMegakernelBuild: anisotropic materials (features.aniso) need a surface layout with tangents');
+  if (mats?.features.diffTransLayered) {
+    if ((mats.layered?.layering ?? 'albedo') !== 'albedo') throw new Error("ptShadingModulesWgsl: materials.diffTransLayer (P2.29b) needs layered.layering 'albedo' (the stochastic walk has no transmitting base)");
+    if (mats.features.fuzz) throw new Error('ptShadingModulesWgsl: materials.diffTransLayer (P2.29b) does not combine with fuzz');
+    if (integrator.lod !== 'off') throw new Error("ptShadingModulesWgsl: materials.diffTransLayer (P2.29b) does not combine with materialLod 'secondary' (the reduced vertex has no layered transmitting base)");
+  }
   const bsdfOptions = { ...(options.integrator ?? {}), ...(mats?.features.thin ? { thin: true } : {}), ...(mats?.features.aniso ? { aniso: true } : {}), ...(mats?.features.thinFilm ? { thinFilm: true } : {}), ...(mats?.features.diffTrans ? { diffTrans: true } : {}) };
-  const layered = mats?.features.layered ? [stripWgslComments(ptLayeredWgsl({ ...mats.layered, vndf: bsdfOptions.vndf, transport: bsdfOptions.transport, ...(mats.features.coatedMetal ? { conductorBase: true } : {}), ...(mats.features.thinFilm ? { thinFilm: true } : {}) })), ptLayeredDispatchWgsl(!!mats.features.coatedMetal)] : [];
+  const layered = mats?.features.layered ? [stripWgslComments(ptLayeredWgsl({ ...mats.layered, vndf: bsdfOptions.vndf, transport: bsdfOptions.transport, ...(mats.features.coatedMetal ? { conductorBase: true } : {}), ...(mats.features.thinFilm ? { thinFilm: true } : {}), ...(mats.features.diffTransLayered ? { diffTransBase: true } : {}) })), ptLayeredDispatchWgsl(!!mats.features.coatedMetal, !!mats.features.diffTransLayered)] : [];
   const film = mats?.features.thinFilm ? [stripWgslComments(ptThinFilmWgsl(!!integrator.spectral))] : [];
   const fuzz = mats?.features.fuzz ? [stripWgslComments(ptFuzzWgsl({ layered: !!mats.features.layered }))] : [];
   const diffTrans = mats?.features.diffTrans ? [stripWgslComments(ptDiffTransWgsl())] : [];

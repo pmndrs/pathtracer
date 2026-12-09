@@ -66,6 +66,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   // Diffuse transmission (P2.29): only compiled for scenes with a subsurface weight (the variants above stay byte-identical).
   variants['pbr-albedo-diffTrans'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true }) } as never);
   variants['pbr-diffTrans-only'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: { mix: false, thin: false, layered: false, medium: false, diffTrans: true }, layered: { layering: 'albedo' } } } } as never);
+  // P2.29b (V640): the specular layer kept over the diffuse reflecting + transmitting base (new files only), plain and with coated metals.
+  variants['pbr-albedo-diffTransLayered'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, diffTransLayered: true }) } as never);
+  variants['pbr-albedo-diffTransLayered-coatedMetal'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, diffTransLayered: true, coatedMetal: true }) } as never);
   variants['pbr-albedo-diffTrans-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, thinFilm: true }) } as never);
   variants['pbr-albedo-fuzz-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { fuzz: true, thinFilm: true }) } as never);
   // Participating media (P5): only compiled when `integrator.volumes` is set (the variants above stay byte-identical). One homogeneous medium bounded by an interface material, and the same plus a grid medium.

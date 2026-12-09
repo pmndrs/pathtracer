@@ -135,6 +135,8 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   transmissionTint?: boolean;
   /** V610: `'stochastic'` takes a fractional `coatWeight` / `transmissionWeight` layer with probability = weight (OpenPBR's linear mix); `'threshold'` (default) is the old 0.5 cut. Page arg `pt_weight_blend`. */
   weightBlend?: 'threshold' | 'stochastic';
+  /** P2.29b (V640): keep the specular lobe / coat of a diffuse-transmitting material as a layer over its diffuse reflection + transmission (albedo layering; forces `layering: 'albedo'`). Default off (V495). Page arg `pt_dt_layer`. */
+  diffTransLayer?: boolean;
   /** Render `openpbr` materials that use lobes we do not implement (fuzz, thin film, dispersion, subsurface, anisotropy) with those lobes ignored, instead of skipping the scene. Default false. */
   coverage?: boolean;
   /**
@@ -418,6 +420,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.materialLod === 'secondary' ? { materialLod: 'secondary', materialLodDepth: settings.materialLodDepth ?? 1 } : settings.materialLod === 'full' ? { materialLod: 'full' } : {}),
         transmissionTint: settings.transmissionTint ?? true,
         ...(settings.weightBlend === 'stochastic' ? { weightBlend: 'stochastic' } : {}),
+        ...(settings.diffTransLayer ? { diffTransLayer: true } : {}),
         ...(settings.textureLod === 'cone' ? { textureConeScale: settings.textureConeScale ?? 'auto' } : {}),
       },
     };
@@ -525,15 +528,19 @@ export class PtMegakernelAdapter implements RendererAdapter {
       const modeLayered = this.settings.mode ? ptModePreset(this.settings.mode).layered : null;
       const layered: PtLayeredOptions = { layering: this.settings.layering ?? modeLayered?.layering ?? 'stochastic', maxDepth: this.settings.layerDepth ?? 64, nSamples: 1, ...((this.settings.albedoBase ?? modeLayered?.albedoBase) ? { albedoBase: (this.settings.albedoBase ?? modeLayered?.albedoBase) as 'openpbr' | 'internal' } : {}), ...(this.settings.albedoCorrection ? { albedoCorrection: this.settings.albedoCorrection } : {}), ...(this.settings.exitMis ? { exitMis: this.settings.exitMis } : {}) };
       const weightBlend = this.settings.weightBlend === 'stochastic' ? ('stochastic' as const) : undefined;
-      const features = ptMaterialFeatures([...input.materials.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { weightBlend });
-      // Diffuse transmission (P2.29) is pbrt's diffusetransmission alone: the dielectric specular lobe / coat of such a material is dropped (DIVERGES V495).
-      if (features.diffTrans && input.materials.some((m) => (m.subsurfaceWeight ?? 0) > 0 && ((m.specularWeight ?? 1) > 0 || (m.coatWeight ?? 0) > 0.5))) this.approximations.push('diffuse transmission: the dielectric specular lobe and coat are dropped (V495)');
+      const diffTransLayer = this.settings.diffTransLayer === true;
+      const features = ptMaterialFeatures([...input.materials.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { weightBlend, ...(diffTransLayer ? { diffTransLayer } : {}) });
+      // Diffuse transmission (P2.29) is pbrt's diffusetransmission alone: the dielectric specular lobe / coat of such a material is dropped (DIVERGES V495) unless diffTransLayer (P2.29b, V640) layers it.
+      if (features.diffTransLayered) {
+        layered.layering = 'albedo';
+        this.approximations.push('diffuse transmission layered (V640): albedo layering of the interface / coat over a diffuse reflecting + transmitting base (no pbrt or Mitsuba reference)');
+      } else if (features.diffTrans && input.materials.some((m) => (m.subsurfaceWeight ?? 0) > 0 && ((m.specularWeight ?? 1) > 0 || (m.coatWeight ?? 0) > 0.5))) this.approximations.push('diffuse transmission: the dielectric specular lobe and coat are dropped (V495)');
       // The thin film (P2.27) lives in the albedo layering's Fresnel; the stochastic walk has no film (DIVERGES V82).
       if (features.thinFilm && layered.layering === 'stochastic') {
         layered.layering = 'albedo';
         this.approximations.push('thin film: layering albedo (the stochastic walk has no film)');
       }
-      materials = { features, layered, layerThickness: this.settings.layerThickness ?? 1e-6, transmissionTint: this.settings.transmissionTint ?? true, ...(this.settings.reducedCorrection === 'match' ? { reducedCorrection: 'match' as const } : {}), ...(weightBlend ? { weightBlend } : {}) };
+      materials = { features, layered, layerThickness: this.settings.layerThickness ?? 1e-6, transmissionTint: this.settings.transmissionTint ?? true, ...(this.settings.reducedCorrection === 'match' ? { reducedCorrection: 'match' as const } : {}), ...(weightBlend ? { weightBlend } : {}), ...(diffTransLayer ? { diffTransLayer } : {}) };
     }
     const t1 = performance.now();
     const alphaRecords = input.materials.map((m) => createMaterial(m));
