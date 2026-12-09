@@ -12,6 +12,10 @@
  * Timing: `renderSample()` is called back to back with no readback inside the timed region. The number of calls
  * that reaches the requested spp is found first in an untimed calibration pass (sample counts polled after every
  * call, which is also where snapshot images are read); the timed pass replays exactly that many calls.
+ *
+ * Event loop (P0.28, V550): the timed loop returns to the event loop on a macrotask every `yieldMs` (default 50 ms of wall
+ * time) so DevTools can answer during a minutes-long render. It adds no GPU sync and no readback; `stats.yield*` say what it cost.
+ * GPU timestamps (P0.21, V551, opt-in `gpuTimestamps`): per-pass begin/end stamps from our own query sets, resolved once after the clock.
  */
 import * as THREE from 'three/webgpu';
 import { TRANSMISSIVE_BACKGROUND_ENVIRONMENT, WebGPUPathTracer } from 'three-gpu-pathtracer/webgpu';
@@ -19,6 +23,8 @@ import type { FeatureSupport, Image, RenderBudget, RenderResult, RendererAdapter
 import type { SceneDesc } from '../../scenes/schema.ts';
 import { loadEnvironment } from '../shared/env.ts';
 import { createMaxDevice, nowMs, type GpuContext } from '../shared/gpu.ts';
+import { PassTimestamps } from '../shared/pass-timestamps.ts';
+import { createYielder } from '../shared/yield.ts';
 import { convertQuadEmittersToRectLights } from '../shared/rect-lights.ts';
 import { buildThreeScene } from '../shared/three-scene.ts';
 import { TGPT_VERSION } from './version.ts';
@@ -34,6 +40,10 @@ export interface TgptOptions {
   bounces?: number;
   /** Where the PFM environments live (default /bench/assets). */
   assetsUrl?: string;
+  /** Timed loop: return to the event loop every N ms of wall time (default 50; 0 = never, the pre-V550 single block). */
+  yieldMs?: number;
+  /** Also record GPU pass timestamps during the timed pass (needs `timestamp-query`; adds stats.gpuPassMs / gpuSpanMs / gpuPasses). Changes the passes (timestampWrites): the wall clock stays the result. */
+  gpuTimestamps?: boolean;
 }
 
 const MAX_CALLS = 2_000_000;
@@ -75,7 +85,7 @@ export class TgptAdapter implements RendererAdapter {
       version: TGPT_VERSION.package,
       commit: `npm three-gpu-pathtracer@${TGPT_VERSION.package}, three@${TGPT_VERSION.three}, three-mesh-bvh@${TGPT_VERSION.bvh}`,
       backend: 'webgpu',
-      config: { scheduler, emitters: options.emitters ?? 'rect', frameBudget: options.frameBudget ?? 250000, sampler: 'sobol', mis: true, clampDirect: 0, clampIndirect: 0, filterGlossy: 0 },
+      config: { scheduler, emitters: options.emitters ?? 'rect', frameBudget: options.frameBudget ?? 250000, sampler: 'sobol', mis: true, clampDirect: 0, clampIndirect: 0, filterGlossy: 0, ...(options.gpuTimestamps ? { gpuTimestamps: true } : {}) },
     };
   }
 
@@ -210,17 +220,26 @@ export class TgptAdapter implements RendererAdapter {
     await device.queue.onSubmittedWorkDone();
     const checkpoints = new Map<number, number>();
     const checkpointAtCall = new Map<number, number>(snapshotSpps.map((s) => [callsAt.get(s)!, s]));
+    const stamps = this.options.gpuTimestamps ? new PassTimestamps(device, this.renderer!.backend) : null;
+    stamps?.install();
+    const yielder = createYielder(this.options.yieldMs ?? 50);
     const t0 = nowMs();
     for (let call = 1; call <= totalCalls; call++) {
       tracer.renderSample();
+      const yielded = yielder.maybeYield();
+      if (yielded) await yielded;
       const snapshotSpp = checkpointAtCall.get(call);
       if (snapshotSpp !== undefined) {
         await device.queue.onSubmittedWorkDone();
         checkpoints.set(snapshotSpp, nowMs() - t0);
+        yielder.touch(); // an awaited GPU wait also returns to the event loop
       }
     }
+    // The loop only SUBMITS (the GPU runs behind it), so its blocking stretches end here; the wait below is async.
+    const yieldStats = yielder.finish();
     await device.queue.onSubmittedWorkDone();
     const wallMs = nowMs() - t0;
+    const gpuStamps = stamps ? await stamps.finish() : null;
 
     // ---- After the clock: verify the replay really reached spp, read the result. ----------------------------------------------
     let counts = await this.counts();
@@ -244,6 +263,11 @@ export class TgptAdapter implements RendererAdapter {
         minSppReached: counts.min,
         avgSppReached: counts.avg,
         frameBudget: tracer.frameBudget,
+        yieldMs: yieldStats.intervalMs,
+        yieldCount: yieldStats.yields,
+        yieldAwaitMs: yieldStats.yieldMs,
+        maxBlockMs: yieldStats.maxBlockMs,
+        ...(gpuStamps ? { gpuPasses: gpuStamps.passes, gpuPassMs: gpuStamps.passMs, gpuSpanMs: gpuStamps.spanMs, gpuInvalidPairs: gpuStamps.invalidPairs } : {}),
         ...Object.fromEntries(snapshotSpps.map((s) => [`snapshot${s}AvgSpp`, snapshotImages.get(s)!.avg])),
       },
     };
