@@ -11,7 +11,7 @@
  * Pure data: no DOM, no imports (vite.config.ts and Node scripts load it).
  */
 
-export type CategoryId = 'showcase' | 'start' | 'raytracer' | 'pathtracer' | 'realtime' | 'lab';
+export type CategoryId = 'showcase' | 'start' | 'raytracer' | 'pathtracer' | 'realtime' | 'lab' | 'learn';
 
 /**
  * - `stable`: built on the published API with its current defaults.
@@ -85,6 +85,7 @@ export const CATEGORIES: readonly Category[] = [
   { id: 'pathtracer', title: 'Path tracer', blurb: '@pmndrs/pathtracer features one at a time.' },
   { id: 'realtime', title: 'Real time', blurb: 'One sample per pixel per frame, denoised and upscaled.' },
   { id: 'lab', title: 'Lab', blurb: 'Tools for checking images and GPUs.' },
+  { id: 'learn', title: 'Field guides', blurb: 'Interactive guides that teach an idea from scratch. Text and small demos, no renderer to wait for.' },
 ];
 
 export const STATUS_LABELS: Record<ExampleStatus, { label: string; blurb: string }> = {
@@ -599,6 +600,45 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     docs: 'raytracer/capabilities',
     source: 'examples/lab/caps',
     check: { image: false },
+  },
+  {
+    slug: 'nrc-guide',
+    path: 'learn/nrc/',
+    title: 'From one neuron to a radiance cache',
+    summary: 'Train a two-neuron network in the page, then follow a ray through the Classroom to see how a bigger one learns indirect light.',
+    description:
+      'An interactive guide to the multilayer perceptron behind the neural radiance cache of the Classroom showcase. You run one forward pass by hand, train a function with two hidden neurons, ' +
+      'follow a ray through the Classroom to see what the cache is asked to remember, and then design your own cache inputs. It is a page of text and small demos: nothing here ray traces, and it has its own header instead of the example frame.',
+    brief: {
+      kind: 'educational',
+      shows: 'What a neural radiance cache is made of: a small network that learns the light bouncing around a scene while you look at it, built up from a single neuron you can train in the page.',
+      tryThis: ['Work down from What is a neuron to One forward pass and Teach it a curve, and train the two-neuron network until the curve fits', 'Open Follow the light to see what the cache is asked to remember under a desk in the Classroom', 'Finish at Design your own and read the three recipes (a material response, animation corrections, a streamed courtyard)'],
+    },
+    category: 'learn',
+    status: 'research',
+    tags: ['nrc', 'mlp', 'guide'],
+    source: 'examples/learn/nrc',
+    check: { samples: 0, image: false },
+  },
+  {
+    slug: 'elbow-guide',
+    path: 'learn/nrc/elbow/',
+    title: 'Train an elbow correction',
+    summary: 'Pick pose inputs, record a labelled rig, train a small network and measure its error on a motion it has never seen.',
+    description:
+      'A workshop that uses the same kind of network on a character: a corrective shape restores volume when an arm bends, and a small MLP predicts how strongly to apply it from the pose. ' +
+      'You capture training poses from a rig, choose the inputs, train the network, and score it on a separate movement, so you see what the inputs buy and where it fails. ' +
+      'It is the same train-then-test loop the radiance cache runs, on a problem small enough to fit in a page. Nothing here ray traces.',
+    brief: {
+      kind: 'educational',
+      shows: 'Why a network that fits its training data can still fail on new input: an elbow-correction model trained on captured poses and scored on a movement it has not seen.',
+      tryThis: ['Capture the rig at -60, 0 and +60 degrees of twist, choose what the model can see, and press Train 500 steps', 'Under Test a different movement, run a motion it was not trained on and compare its error with the training error'],
+    },
+    category: 'learn',
+    status: 'research',
+    tags: ['mlp', 'guide', 'generalisation'],
+    source: 'examples/learn/nrc/elbow',
+    check: { samples: 0, image: false },
   },
 ];
 
