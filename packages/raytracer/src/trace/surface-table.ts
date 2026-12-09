@@ -62,6 +62,11 @@ export interface SurfaceTableOptions {
   tangents?: boolean;
   /** Store a second uv set (8 B per vertex more). Default: true when any mesh has one (the loader gives it only to meshes whose materials read it). */
   uvs1?: boolean;
+  /**
+   * Incremental rebuild (P1.4b): the packed `indices` and `vertices` of an earlier build over the SAME meshes and options. They depend on the meshes only (no
+   * instance, material or light), so they are returned as given and the O(vertices) packing loop is skipped. Throws when their lengths do not match the meshes.
+   */
+  reuse?: { indices: Uint32Array; vertices: Float32Array };
 }
 
 export interface SurfaceTable {
@@ -164,8 +169,12 @@ export function buildSurfaceTable(
     indexCount += triangleCountOf(mesh) * 3;
     vertexCount += mesh.positions.length / 3;
   }
-  const indices = new Uint32Array(Math.max(indexCount, 1));
-  const vertices = new Float32Array(Math.max(vertexCount * stride, 1));
+  const reuse = options.reuse;
+  if (reuse && (reuse.indices.length !== Math.max(indexCount, 1) || reuse.vertices.length !== Math.max(vertexCount * stride, 1))) {
+    throw new RangeError(`buildSurfaceTable: reused indices / vertices (${reuse.indices.length} / ${reuse.vertices.length} words) do not match the meshes (${Math.max(indexCount, 1)} / ${Math.max(vertexCount * stride, 1)})`);
+  }
+  const indices = reuse ? reuse.indices : new Uint32Array(Math.max(indexCount, 1));
+  const vertices = reuse ? reuse.vertices : new Float32Array(Math.max(vertexCount * stride, 1));
 
   const meshRecords: number[][] = [];
   let indexCursor = 0;
@@ -173,13 +182,13 @@ export function buildSurfaceTable(
   for (const mesh of meshes) {
     const triangles = triangleCountOf(mesh);
     const vertexTotal = mesh.positions.length / 3;
-    for (let i = 0; i < triangles * 3; i++) indices[indexCursor + i] = mesh.indices ? (mesh.indices[i] as number) : i;
+    if (!reuse) for (let i = 0; i < triangles * 3; i++) indices[indexCursor + i] = mesh.indices ? (mesh.indices[i] as number) : i;
     let flags = 0;
     if (layout.normals && mesh.normals) flags |= MESH_FLAG.HAS_NORMALS;
     if (layout.uvs && mesh.uvs) flags |= MESH_FLAG.HAS_UVS;
     if (layout.tangents && mesh.tangents) flags |= MESH_FLAG.HAS_TANGENTS;
     if (layout.uvs1 && mesh.uvs1) flags |= MESH_FLAG.HAS_UVS1;
-    for (let v = 0; v < vertexTotal; v++) {
+    for (let v = 0; v < (reuse ? 0 : vertexTotal); v++) {
       const base = (vertexCursor + v) * stride;
       if (layout.normals && mesh.normals) for (let k = 0; k < 3; k++) vertices[base + offsets.normal + k] = mesh.normals[v * 3 + k] as number;
       if (layout.uvs && mesh.uvs) for (let k = 0; k < 2; k++) vertices[base + offsets.uv + k] = mesh.uvs[v * 2 + k] as number;

@@ -3,7 +3,7 @@
  * Nothing here runs in the frame loop: a scene change is a rebuild + upload, never a readback.
  */
 import { Downsampler } from '@pmndrs/downsampler/webgpu';
-import { DEFAULT_SCENE_PACKING, PACKED_TABLE_BASE_VEC4S, SCENE_CHUNK_LOG2_MAX, SCENE_CHUNK_LOG2_MIN, parseScenePacking, sceneCopyChunkedPacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyBinding, type SceneCopyPacking } from './constants.ts';
+import { DEFAULT_SCENE_PACKING, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_CHUNK_LOG2_MAX, SCENE_CHUNK_LOG2_MIN, parseScenePacking, sceneCopyChunkedPacking, sceneCopyStorageBuffers, scenePackingIsPacked, type SceneCopyBinding, type SceneCopyPacking } from './constants.ts';
 import type { EnvSampler } from './env-map.ts';
 import { chunkSceneData, packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
 import type { SceneCopyUpdate } from './scene-update.ts';
@@ -361,18 +361,67 @@ export function writeSceneCopy(device: GPUDevice, buffers: SceneCopyBuffers, cop
 }
 
 /**
- * Uploads an instance-only update (`updateSceneCopyInstances`, scene-update.ts) into the buffers of an earlier upload: one `writeBuffer` per
- * changed run of table words (the instance transforms, and the light records and header words when emitters or the radius moved). The data
- * buffer is not touched; `packed` finds the table inside its buffer (`PACKED_TABLE_BASE_VEC4S`), whose header does not change. `copy` must be
- * the object that was updated, and `buffers` an upload of the copy before the update (or after a previous `writeSceneCopyUpdate`).
+ * Uploads an update (`updateSceneCopy` / `updateSceneCopyInstances`, scene-update.ts) into the buffers of an earlier upload: one `writeBuffer` per
+ * changed run of table words (instance transforms, material records, light records, header words) and, after the rebuild path, per changed run of data
+ * words (the light maps and what follows them; the indices and vertices never change). Works for every packing: `split` (table / data buffers),
+ * `packed` (header + table + data in one buffer: its 16-byte header is rewritten when the data length changed, and a table that changed length moves the data
+ * region, so that case rewrites the whole buffer), and chunked data (each run is cut at the chunk boundaries). `copy` must be the object that was updated, and
+ * `buffers` an upload of the copy before the update (or after a previous `writeSceneCopyUpdate`).
+ * Returns false, writing nothing, when the new copy needs more room than the buffers have (the light set grew past the uploaded size) or the texture arrays
+ * were rebuilt: upload the copy again (`uploadSceneCopy`) then. Bytes past the new end of a buffer that shrank are stale and never read.
  */
-export function writeSceneCopyUpdate(device: GPUDevice, buffers: SceneCopyBuffers, copy: SceneCopy, update: SceneCopyUpdate): void {
+export function writeSceneCopyUpdate(device: GPUDevice, buffers: SceneCopyBuffers, copy: SceneCopy, update: SceneCopyUpdate): boolean {
+  if (buffers.packing === 'shared') throw new Error("writeSceneCopyUpdate: a 'shared' scene copy lives in the shared buffer: use its `writeScene(device, copy)` (rtPackShared)");
+  if (update.texturesChanged) return false;
   const isPacked = scenePackingIsPacked(buffers.packing);
-  const target = isPacked ? (buffers.packed as GPUBuffer) : (buffers.table as GPUBuffer);
-  const base = isPacked ? PACKED_TABLE_BASE_VEC4S * 16 : 0;
-  for (const [start, end] of update.tableRanges) {
-    device.queue.writeBuffer(target, base + start * 4, copy.table.buffer as ArrayBuffer, copy.table.byteOffset + start * 4, (end - start) * 4);
+  const chunked = !!buffers.dataChunks;
+  const { chunks, chunkWordsLog2 } = parseScenePacking(buffers.packing);
+  const head = (isPacked ? buffers.packed : buffers.table) as GPUBuffer;
+  const tableBase = isPacked ? PACKED_TABLE_BASE_VEC4S * 16 : 0;
+  const resized = update.tableResized || update.dataResized;
+  if (resized) {
+    // Room first, so a refusal writes nothing.
+    if (isPacked && !chunked && update.tableResized) return writeSceneCopy(device, buffers, copy); // the data region moved: rewrite the whole buffer
+    if (head.size < (isPacked ? packedSceneCopyBytes(copy, { dataInline: !chunked }) : Math.max(16, copy.table.byteLength))) return false;
+    if (chunked) {
+      if (copy.data.length > chunks * 2 ** chunkWordsLog2) return false;
+      const pieces = chunkSceneData(copy.data, chunks, chunkWordsLog2);
+      if (pieces.some((piece, c) => ((buffers.dataChunks as readonly GPUBuffer[])[c] as GPUBuffer).size < Math.max(16, Math.ceil(piece.byteLength / 16) * 16))) return false;
+    } else if (!isPacked && (buffers.data as GPUBuffer).size < Math.max(16, copy.data.byteLength)) return false;
   }
+  for (const [start, end] of update.tableRanges) {
+    device.queue.writeBuffer(head, tableBase + start * 4, copy.table.buffer as ArrayBuffer, copy.table.byteOffset + start * 4, (end - start) * 4);
+  }
+  if (isPacked && resized) {
+    // The header holds the data base, data length and total, which move with a resized table or data.
+    const dataBase = PACKED_TABLE_BASE_VEC4S + copy.table.length / 4;
+    const words = new Uint32Array(4);
+    words[PACKED_HEADER.dataBase] = dataBase;
+    words[PACKED_HEADER.tableBase] = PACKED_TABLE_BASE_VEC4S;
+    words[PACKED_HEADER.dataWords] = copy.data.length;
+    words[PACKED_HEADER.totalVec4s] = dataBase + (chunked ? 0 : Math.ceil(copy.data.length / 4));
+    device.queue.writeBuffer(head, 0, words.buffer as ArrayBuffer, 0, 16);
+  }
+  const dataSource = (start: number, end: number) => [copy.data.buffer as ArrayBuffer, copy.data.byteOffset + start * 4, (end - start) * 4] as const;
+  for (const [start, end] of update.dataRanges) {
+    if (chunked) {
+      const size = 2 ** chunkWordsLog2;
+      for (let at = start; at < end; ) {
+        const c = Math.floor(at / size);
+        const stop = Math.min(end, (c + 1) * size);
+        const [buffer, offset, bytes] = dataSource(at, stop);
+        device.queue.writeBuffer((buffers.dataChunks as readonly GPUBuffer[])[c] as GPUBuffer, (at - c * size) * 4, buffer, offset, bytes);
+        at = stop;
+      }
+    } else if (isPacked) {
+      const [buffer, offset, bytes] = dataSource(start, end);
+      device.queue.writeBuffer(head, (PACKED_TABLE_BASE_VEC4S + copy.table.length / 4) * 16 + start * 4, buffer, offset, bytes);
+    } else {
+      const [buffer, offset, bytes] = dataSource(start, end);
+      device.queue.writeBuffer(buffers.data as GPUBuffer, start * 4, buffer, offset, bytes);
+    }
+  }
+  return true;
 }
 
 /**
