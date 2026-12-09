@@ -93,6 +93,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['out-pbr-albedo-all'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } }, hooks: hookDemo, counters: true, aovs: true } } as never);
   // P2.16 firefly / non-finite policy (opt-in): the variants above stay byte-identical.
   for (const [name, integrator] of Object.entries(POLICY_VARIANTS)) variants[`policy-${name}`] = () => mk(caps, { format: {}, layout, integrator } as never);
+  // R4 (V590-V594): the alpha-step counters need alpha MASK; `countWalk` compiles bvh's counted walk in.
+  variants['out-counters-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, counters: true } } as never);
+  variants['out-counters-walk'] = () => mk(caps, { format: {}, layout, integrator: { counters: true, countWalk: true } } as never);
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
   // Textured emitters in NEE (P1.4c6, V490-V494): the textured kernel + the light's texture read and the MIS factor at an emitter hit. `tex` above stays byte-identical.
   variants['tex-emitters'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true } });
@@ -185,6 +188,9 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'tex-mask-vbuffer': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, primary: 'vbuffer' } },
     // P2.16 firefly / non-finite policy: the shade and shadow kernels carry `ptTame`; the camera, intersect and args kernels are the plain text.
     ...Object.fromEntries(Object.entries(POLICY_VARIANTS).map(([name, integrator]) => [`policy-${name}`, { format: {}, layout, integrator }])),
+    // R4: counters with alpha MASK (intersect and shadow kernels bind the counters) and with the counted BVH walk.
+    'out-counters-mask': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, counters: true } },
+    'out-counters-walk': { format: {}, layout, integrator: { counters: true, countWalk: true } },
     'pbr-albedo': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } } } },
     'pbr-albedo-wblend': { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' }, weightBlend: 'stochastic' } } },
     'pbr-stochastic-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'stochastic', maxDepth: 64 } } } },

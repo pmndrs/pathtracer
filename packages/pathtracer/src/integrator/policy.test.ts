@@ -1,6 +1,6 @@
 import { buildCaps } from '@pmndrs/raytracer';
 import { describe, expect, it } from 'vitest';
-import { PT_COUNTER, ptPolicyWgsl, ptSummarizeCounters, ptTameF32 } from './outputs-wgsl.ts';
+import { PT_COUNTER, PT_COUNTER_WORDS, ptPolicyWgsl, ptSummarizeCounters, ptTameF32 } from './outputs-wgsl.ts';
 import { resolveIntegratorOptions } from './integrator-wgsl.ts';
 import { ptMegakernelWgsl } from './megakernel.ts';
 import { ptWavefrontBuild } from '../wavefront/wavefront.ts';
@@ -57,9 +57,9 @@ describe('firefly / non-finite policy (P2.16)', () => {
     expect(ptPolicyWgsl({ nonFinite: 'zero', sampleClamp: 'all' })).not.toContain('ptCounters');
     expect(ptPolicyWgsl({})).toBe('');
     expect(mk({ nonFinite: 'zero', counters: true })).toContain('ptCounters');
-    const raw = new Uint32Array(12 * 2);
+    const raw = new Uint32Array(PT_COUNTER_WORDS * 2);
     raw[PT_COUNTER.policy] = 3 | (5 << 16);
-    raw[12 + PT_COUNTER.policy] = 1;
+    raw[PT_COUNTER_WORDS + PT_COUNTER.policy] = 1;
     const s = ptSummarizeCounters(raw, 2, 1, 4);
     expect(s.nonFinite).toBeCloseTo(4 / 8);
     expect(s.clamped).toBeCloseTo(5 / 8);

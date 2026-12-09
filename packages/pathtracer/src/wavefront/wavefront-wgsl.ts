@@ -27,7 +27,7 @@
  * kernels: inline refill restarts a finished slot in the shade kernel, batch refill dispatches the camera kernel over the film from the args kernel's decision.
  */
 import { PT_ESCAPED_WGSL, ptCutoffWgsl, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
-import { ptFrameAddWgsl, ptHookVertexExpr, ptHooksWgsl, ptHookWantsRadiance } from '../integrator/outputs-wgsl.ts';
+import { PT_COUNTER, ptCountersWgsl, ptFrameAddWgsl, ptHookVertexExpr, ptHooksWgsl, ptHookWantsRadiance } from '../integrator/outputs-wgsl.ts';
 import { PT_RESTIR_OCT_WGSL, PT_RESTIR_SHADE_BINDING, PT_RESTIR_UNPACK_WGSL } from '../restir/restir-wgsl.ts';
 import { PT_RESTIR_GI_SHADE_BINDING, ptRestirGiShadeWgsl } from '../restir/restir-gi-wgsl.ts';
 import { ptSpectralWgsl } from '../spectral/spectral-wgsl.ts';
@@ -52,7 +52,6 @@ export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
   if (o.restir && o.restirShared) return 'integrator.restir.sharedHit (the shared primary hit joins the wavefront camera kernel: TASKS P4.2a follow-up)';
   if (o.restir && o.hooks) return 'integrator.restir with hooks';
   if (o.restir && o.volumes) return 'integrator.restir with integrator.volumes (V5.4: megakernel only; the shadow kernel has no reservoir transmittance path)';
-  if (o.alphaMask && o.counters) return 'integrator.counters with alpha MASK (the cutout re-traces happen in the intersect kernel, which has no counter buffer)';
   if (o.cutoutLod === 'primary') return "integrator.cutoutLod 'primary' (P5.4b: the intersect kernel decides cutouts with the cone footprint at every depth; megakernel only)";
   return null;
 }
@@ -351,10 +350,13 @@ function ptwfIntersectKernelWgsl(options: PtIntegratorOptions, wf: PtwfConfig): 
   const o = resolveIntegratorOptions(options);
   if (o.alphaMask) return ptwfIntersectMaskWgsl(o, wf);
   if (o.volumes) return ptwfIntersectVolWgsl(o, wf);
+  // R4 `countWalk`: this kernel walks, so it binds the counters and adds the walk's counts to its path's pixel at the end
+  const walkText = o.countWalk ? `\n${ptCountersWgsl(PTWF_BINDING.counters, false, 'kernel')}` : '';
+  const walkFlush = o.countWalk ? '    ptCountWalk(path);\n' : '';
   if (o.primary === 'vbuffer') {
     return /* wgsl */ `
 ${PT_PARAMS_WGSL}
-${bindings(['params', 'state', 'hit', 'count', 'queue'])}
+${bindings(['params', 'state', 'hit', 'count', 'queue'])}${walkText}
 const PT_FAR: f32 = 1.0e30;
 ${commonWgsl(wf)}${stateWgsl(o)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
@@ -379,12 +381,12 @@ fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_in
     ptwfHit[path] = vec4u(bitcast<u32>(hit.t), hit.instance, hit.triangle, hit.material);
     ptwfHit[n + path] = vec4u(bitcast<vec2u>(hit.bary), select(0u, 1u, hit.frontFace), 0u);
     ptwfHit[2u * n + path] = vec4u(bitcast<vec3u>(hit.normal), 0u);
-}
+${walkFlush}}
 `;
   }
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
-${bindings(['params', 'state', 'hit', 'count', 'queue'])}
+${bindings(['params', 'state', 'hit', 'count', 'queue'])}${walkText}
 const PT_FAR: f32 = 1.0e30;
 ${commonWgsl(wf)}${stateWgsl(o)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
@@ -403,7 +405,7 @@ fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_in
     ptwfHit[path] = vec4u(bitcast<u32>(hit.t), hit.instance, hit.triangle, hit.material);
     ptwfHit[n + path] = vec4u(bitcast<vec2u>(hit.bary), select(0u, 1u, hit.frontFace), 0u);
     ptwfHit[2u * n + path] = vec4u(bitcast<vec3u>(hit.normal), 0u);
-}
+${walkFlush}}
 `;
 }
 
@@ -550,9 +552,10 @@ function ptwfIntersectMaskWgsl(o: ResolvedIntegratorOptions, wf: PtwfConfig): st
   const blend = o.alphaBlend;
   // BLEND random: pixel + sample + seed + (depth, ordinal of the skip on this ray) as in the megakernel. Refill modes do not know the sample here: the ray's own bits stand in.
   const blendRand = `ptBlendRand(vec2u(path % ptParams.dims.x, path / ptParams.dims.x), ${wf.refill ? 'bitcast<u32>(st.origin.x) ^ (bitcast<u32>(st.dir.y) * 0x85ebca6bu) ^ (bitcast<u32>(st.origin.z) * 0xc2b2ae35u)' : 'ptParams.dims.z'}, ptParams.dims.w, st.depth * 65u + skips)`;
+  const walkFlush = o.countWalk ? '    ptCountWalk(path);\n' : '';
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
-${bindings(['params', 'state', 'hit', 'count', 'queue'])}
+${bindings(['params', 'state', 'hit', 'count', 'queue'])}${o.counters ? `\n${ptCountersWgsl(PTWF_BINDING.counters, true, o.countWalk ? 'kernel' : 'none')}` : ''}
 ${ptCommonHeadWgsl(o)}
 ${commonWgsl(wf)}${stateWgsl(o)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
@@ -600,7 +603,9 @@ ${medium ? `        st.beta = st.beta * exp(-st.sigma * hit.t);
             over = 1u;
             break;
         }
-${tex ? `        st.coneWidth = coneW;
+${o.counters ? `        ptCountAlpha(path, select(${PT_COUNTER.alphaBounce}u, ${PT_COUNTER.alphaCamera}u, st.depth == 0u), 1u);
+        ptCountRay(path, 1u, 0u); // the megakernel's re-trace after a pass-through is one more extension ray
+` : ''}${tex ? `        st.coneWidth = coneW;
 ` : ''}        st.origin = ptOffsetOriginErr(surf.position, ptSideNormal(hit.normal, ray.direction), surf.positionError);
         moved = true;
         ray = RtRay(st.origin, 0.0, ray.direction, PT_FAR);
@@ -612,7 +617,7 @@ ${tex ? `        st.coneWidth = coneW;
     ptwfHit[path] = vec4u(bitcast<u32>(hit.t), hit.instance, hit.triangle, hit.material);
     ptwfHit[n + path] = vec4u(bitcast<vec2u>(hit.bary), select(0u, 1u, hit.frontFace), over);
     ptwfHit[2u * n + path] = vec4u(bitcast<vec3u>(hit.normal), 0u);
-}
+${walkFlush}}
 `;
 }
 
@@ -629,11 +634,13 @@ function ptwfShadowKernelWgsl(options: PtIntegratorOptions, wf: PtwfConfig): str
   // The optional radiance callback: the shade kernel stored (vertex, flags, sample, pixel) in the 4th shadow-ray section.
   const onRadiance = ptHookWantsRadiance(options.hooks);
   const weighted = ptShadowWeighted(o);
+  const alphaCount = o.counters && (masked || weighted); // R4: cutout steps of the shadow rays
+  const walkFlush = o.countWalk ? '    ptCountWalk(path);\n' : ''; // R4 `countWalk`
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
-${bindings(['params', 'accum', 'count', 'queue', 'shadow'])}
+${bindings(['params', 'accum', 'count', 'queue', 'shadow'])}${alphaCount || o.countWalk ? `\n${ptCountersWgsl(PTWF_BINDING.counters, alphaCount, o.countWalk ? 'kernel' : 'none')}` : ''}
 ${masked || weighted ? `${ptCommonHeadWgsl(o)}
-${masked || ptShadowNeedsScene(o) ? ptVisibleMaskedWgsl(o) : ''}${ptShadowWeightWgsl(o)}` : ''}${onRadiance ? `${ptHooksWgsl(options.hooks ?? null)}\n` : ''}${o.frame ? `${ptFrameAddWgsl()}\n` : ''}${commonWgsl(wf)}
+${masked || ptShadowNeedsScene(o) ? ptVisibleMaskedWgsl(alphaCount ? { ...o, alphaCounters: true } : o) : ''}${ptShadowWeightWgsl(o)}` : ''}${onRadiance ? `${ptHooksWgsl(options.hooks ?? null)}\n` : ''}${o.frame ? `${ptFrameAddWgsl()}\n` : ''}${commonWgsl(wf)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfShadow(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
@@ -646,20 +653,25 @@ fn ptwfShadow(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index
     let r0 = ptwfShadowRay[path];
     let r1 = ptwfShadowRay[n + path];
     let r2 = ptwfShadowRay[2u * n + path];
-${weighted ? `    let vis = ptShadowWeight(RtRay(ptwfF3(r0), bitcast<f32>(r0.w), ptwfF3(r1), bitcast<f32>(r1.w)), vec3u(path ^ r0.x, r1.x, r0.z ^ r1.y));
-    if (vis > 0.0) {
+${weighted ? `${alphaCount ? `    ptAlphaShadowN = 0u;
+` : ''}    let vis = ptShadowWeight(RtRay(ptwfF3(r0), bitcast<f32>(r0.w), ptwfF3(r1), bitcast<f32>(r1.w)), vec3u(path ^ r0.x, r1.x, r0.z ^ r1.y));
+${alphaCount ? `    ptCountAlpha(path, ${PT_COUNTER.alphaShadow}u, ptAlphaShadowN);
+` : ''}    if (vis > 0.0) {
         ptAccum[path] = ptAccum[path] + vec4f(ptwfF3(r2) * vis, 0.0);
 ${o.frame ? `        ptFrameAdd(path, n, ptwfF3(r2) * vis);
 ` : ''}${onRadiance ? `        let info = ptwfShadowRay[3u * n + path];
         ptOnRadiance(info.w, info.z, info.x, info.y, ptwfF3(r2) * vis);
 ` : ''}    }
-` : `    if (${masked ? 'ptVisibleMasked' : 'rtVisible'}(RtRay(ptwfF3(r0), bitcast<f32>(r0.w), ptwfF3(r1), bitcast<f32>(r1.w)), RT_MASK_ALL)) {
+` : `${alphaCount ? `    ptAlphaShadowN = 0u;
+    let visible = ptVisibleMasked(RtRay(ptwfF3(r0), bitcast<f32>(r0.w), ptwfF3(r1), bitcast<f32>(r1.w)), RT_MASK_ALL);
+    ptCountAlpha(path, ${PT_COUNTER.alphaShadow}u, ptAlphaShadowN);
+    if (visible) {` : `    if (${masked ? 'ptVisibleMasked' : 'rtVisible'}(RtRay(ptwfF3(r0), bitcast<f32>(r0.w), ptwfF3(r1), bitcast<f32>(r1.w)), RT_MASK_ALL)) {`}
         ptAccum[path] = ptAccum[path] + vec4f(ptwfF3(r2), 0.0);
 ${o.frame ? `        ptFrameAdd(path, n, ptwfF3(r2));
 ` : ''}${onRadiance ? `        let info = ptwfShadowRay[3u * n + path];
         ptOnRadiance(info.w, info.z, info.x, info.y, ptwfF3(r2));
 ` : ''}    }
-`}}
+`}${walkFlush}}
 `;
 }
 
