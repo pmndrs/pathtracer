@@ -178,11 +178,13 @@ ${o.dispersion ? `fn ptMaterialDispersion(id: u32) -> f32 {
 }
 
 // Cauchy law n(l) = A + B / l^2 through \`ior\` at the d line with Abbe number 20 / dispersion, at the hero wavelength.
+// The last step is an explicit fma: written \`a + b / (um * um)\`, the megakernel and the wavefront kernels contracted it differently, the hero IOR differed by an ulp and long
+// glass paths flipped Fresnel / TIR decisions (#25). An explicit fma is fused in every compiled context.
 fn ptSpecIor(ior: f32, dispersion: f32) -> f32 {
     let b = (ior - 1.0) * dispersion * ${f32(uc / 20)};
     let a = ior - b / ${f32((ABBE_LINES.d * 1e-3) ** 2)};
     let um = ptLam.x * 0.001;
-    return a + b / (um * um);
+    return fma(b, 1.0 / (um * um), a);
 }
 
 ` : ''}// The material as the three wavelengths see it: colours uplifted (reflectances) or illuminant-weighted (emission), a dispersive dielectric at the hero IOR.

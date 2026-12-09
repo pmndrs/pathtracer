@@ -11,9 +11,9 @@
  * image means of both, non-finite pixels. A pixel where a path flipped a discrete decision (a delta-tracking accept, a roulette) because of a 1-ulp difference would show as a
  * large max with a tiny `over` count: the page lists `over` so that is visible.
  *
- * KNOWN LIMIT (TASKS P5.s7, V272): `dispersion-test` (DispersionTest-notex, spectral with dispersion, maxDepth 16) does NOT meet the gate: 210 of 512,000 pixels differ by more than 1e-5 at 16 spp, up to 0.33 of the
- * pixel (21 pixels over 1e-3 per channel), while the image means agree to 2e-6. The depth sweep (`dispersion-test-d2 / d4 / d8 / d16`) shows it growing with the bounce count, the controls
- * (RGB, spectral without dispersion, dispersion with the IOR an exact function of the sample, the megakernel built for the other scene packing) show 0 flipped pixels. `dispersion-test-d2` is the gated case.
+ * FIXED (TASKS P5.s9, #25): `dispersion-test` (DispersionTest-notex, spectral with dispersion, maxDepth 16) used to flip 210 of 512,000 pixels (up to 0.33 of the pixel) while the means agreed: the two compiled
+ * kernels contracted `a + b / (um * um)` in `ptSpecIor` differently (an ulp of the hero IOR, amplified by the glass path's Fresnel / TIR decisions). `ptSpecIor` now ends in an explicit `fma`, and
+ * `dispersion-test` (all 16 bounces) is a gated default case; `dispersion-test-d2 / d4 / d8 / d16` stay as the depth sweep.
  *
  * `timing=1` (BEST EFFORT, the quiet pass owns numbers): the same kernels timed ABBA, `rounds` rounds of `spp` passes per sample (one at a time, `onSubmittedWorkDone` between), megakernel and variants interleaved,
  * paired wavefront / megakernel ratios per round (min..max).
@@ -371,7 +371,7 @@ try {
   const gpu = await navigator.gpu.requestAdapter();
   if (!gpu) throw new Error('requestAdapter() returned null: no usable GPU.');
   adapterSummary = summarizeAdapter(gpu);
-  const names = (args.cases ?? 'vol-absorb-slab,vol-furnace-sphere,vol-grid-slab,vol-cornell-smoke,vol-vdb-smoke,cornell,swatches-refl,dispersion-prism,dispersion-test-d2').split(',');
+  const names = (args.cases ?? 'vol-absorb-slab,vol-furnace-sphere,vol-grid-slab,vol-cornell-smoke,vol-vdb-smoke,cornell,swatches-refl,dispersion-prism,dispersion-test').split(',');
   const variants = (args.variants ?? 'plain,inline,batch').split(',');
   const o = { spp: numberArg(args, 'spp', 16), tol: numberArg(args, 'tol', 1e-5), timing: numberArg(args, 'timing', 0) === 1, rounds: numberArg(args, 'rounds', 5), packing: (args.packing ?? 'packed') as 'packed' | 'split', control: numberArg(args, 'control', 0) === 1 };
   if (o.timing) metrics.timing_best_effort = 1;
