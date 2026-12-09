@@ -12,6 +12,7 @@
  */
 import { PtMegakernel, ptSceneOptions, type PtLookAtCamera, type PtSamplerKind } from '@pmndrs/pathtracer';
 import type { GpuScene } from '@pmndrs/raytracer';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { FRAME_VIEWS, FrameView, type FrameViewMode } from '../../shared/frame-view.ts';
 import { scenePicker, type ScenePicker } from '../../shared/scene-picker.ts';
@@ -90,6 +91,8 @@ defineExample(async (ctx) => {
   });
   render.addBinding(params, 'scale', { label: 'render scale', min: 0.25, max: 1, step: 0.25 }).on('change', () => ctx.setRenderScale(params.scale));
 
+  const labels = canvasLabels(pane);
+  const SAMPLER_NAMES = { bluenoise: 'Blue noise', 'owen-sobol': 'Owen-Sobol', pcg: 'PCG' } as const;
   // Headless checks: the averaged view as linear values, and the frame count.
   (globalThis as { __realtime?: unknown }).__realtime = {
     get frames() { return view.rendered; },
@@ -99,6 +102,7 @@ defineExample(async (ctx) => {
 
   ctx.loop((encoder, dt) => {
     if (!pt || !camera) return false;
+    labels.set([{ text: `${Object.entries(FRAME_VIEWS).find(([, v]) => v === params.view)![0]} · Sampler: ${SAMPLER_NAMES[params.sampler as keyof typeof SAMPLER_NAMES] ?? params.sampler} (1 spp per frame)` }]);
     if (params.spin && picker) {
       picker.orbit.yaw += Math.min(dt, 50) * 0.0004;
       camera = picker.orbit.camera;
