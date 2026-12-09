@@ -30,7 +30,8 @@ const statusEl = $<HTMLDivElement>('status');
 const num = (id: string) => Number($<HTMLInputElement>(id).value);
 const checked = (id: string) => $<HTMLInputElement>(id).checked;
 const value = (id: string) => $<HTMLSelectElement>(id).value;
-const queryDepth = () => value('queryDepth') === 'diffuse-first' ? 1 : Number(value('queryDepth'));
+const queryDepth = () => value('queryDepth') === 'diffuse-first' || value('queryDepth') === 'spread' ? 1 : Number(value('queryDepth'));
+const terminationMode = (): 'fixed' | 'spread' | 'diffuse-first' => (value('queryDepth') === 'diffuse-first' || value('queryDepth') === 'spread' ? (value('queryDepth') as 'spread' | 'diffuse-first') : 'fixed');
 
 // sponza-white-vknrc: VkNRC's lighting (sky 10, no sun, 7 scattering vertices), for side-by-side views with the native baseline (N6.2).
 const SCENES: Record<string, SceneDesc> = { [nrcMaterials.name]: nrcMaterials, [nrcMaterialsCard.name]: nrcMaterialsCard, [nrcMaterialsGrazing.name]: nrcMaterialsGrazing, 'sponza-white': sponzaWhite, 'sponza-white-vknrc': sponzaWhiteVknrc, cornell };
@@ -165,6 +166,8 @@ async function buildCache(l: Pick<Live, 'adapter' | 'device' | 'plain' | 'width'
   $<HTMLSelectElement>('positionBands').disabled = hash;
   const depth = $<HTMLSelectElement>('queryDepth');
   depth.querySelector<HTMLOptionElement>('[value="diffuse-first"]')!.disabled = value('training') !== 'inline';
+  depth.querySelector<HTMLOptionElement>('[value="spread"]')!.disabled = value('training') !== 'inline' || hash;
+  if ((value('training') !== 'inline' || hash) && depth.value === 'spread') depth.value = '1';
   if (value('training') !== 'inline' && depth.value === 'diffuse-first') depth.value = '1';
   const material = directionSelect.value === 'legacy' ? 'legacy' : 'evaluated';
   const direction = directionSelect.value === 'reflected' ? 'reflected' : 'view';
@@ -182,7 +185,9 @@ async function buildCache(l: Pick<Live, 'adapter' | 'device' | 'plain' | 'width'
   const { caps, trace, sceneBuffers } = l.adapter.debug;
   const cache = await NrcCache.create(l.device, caps, l.plain, [trace, sceneBuffers], { width: l.width, height: l.height, camera: camera(), ...limits(l.scene) }, l.bounds, {
     ...(backend.startsWith('hash-') ? phase10Settings(backend.slice(5)) : hash ? { model: 'hash' as const } : {}),
-    termination: value('queryDepth') === 'diffuse-first' ? 'diffuse-first' : 'fixed',
+    termination: terminationMode(),
+    // N6: the VkNRC start (He-normal output layer, no EMA) instead of N6f's zero output layer + warm-up EMA.
+    ...(checked('vknrcInit') ? { outputInit: 'he' as const, ema: 'off' as const } : {}),
     ...(inlineMlp ? materialArgs(args.get('factorization'), material, direction) : {}),
     frozenDisplayOnly: true,
     positionBands: hash ? 12 : Number(value('positionBands')),
@@ -194,7 +199,7 @@ async function buildCache(l: Pick<Live, 'adapter' | 'device' | 'plain' | 'width'
     trainWidth,
     trainHeight,
     training: value('training') === 'replay' ? 'replay' : 'inline',
-    trainSelect: value('trainSelect') === 'pixel' ? 'pixel' : 'tile',
+    trainSelect: value('trainSelect') === 'pixel' || value('trainSelect') === 'subgroup' ? (value('trainSelect') as 'pixel' | 'subgroup') : 'tile',
     stepsPerFrame: num('steps'),
     learningRate: num('lr'),
   });
@@ -475,9 +480,9 @@ window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 window.addEventListener('blur', () => keys.clear());
 
 for (const id of ['scene', 'res', 'maxDepth']) $(id).addEventListener('change', () => void build(true));
-for (const id of ['backend', 'directionInput', 'positionBands', 'lr', 'trainDepth', 'training', 'trainSelect']) $(id).addEventListener('change', () => void build(false));
+for (const id of ['backend', 'directionInput', 'positionBands', 'lr', 'trainDepth', 'training', 'trainSelect', 'vknrcInit']) $(id).addEventListener('change', () => void build(false));
 $('queryDepth').addEventListener('change', () => {
-  if ((value('queryDepth') === 'diffuse-first') !== (live?.cache.settings.termination === 'diffuse-first')) {
+  if (terminationMode() !== live?.cache.settings.termination) {
     void build(false);
     return;
   }
@@ -503,6 +508,33 @@ $('pause').addEventListener('click', () => {
   lastFrameEnd = 0;
   fps = 0;
 });
+/**
+ * The VkNRC configuration (N6, bench/nrc/vknrc.ts; DIVERGES V530-V535): sponza-white-vknrc (sky 10, 7 scattering vertices, no RR), cache where the
+ * path has spread (c = 0.01), training paths in 8 x 4 subgroup units (1 in 32), 4 steps of 16,384 records, lr 0.002, He-normal start, no EMA.
+ * Returns whether the scene or the film changed (a full rebuild).
+ */
+function applyVknrc(): boolean {
+  const sceneSelect = $<HTMLSelectElement>('scene');
+  const full = sceneSelect.value !== 'sponza-white-vknrc';
+  sceneSelect.value = 'sponza-white-vknrc';
+  if (full) $<HTMLInputElement>('maxDepth').value = '7';
+  $<HTMLSelectElement>('training').value = 'inline';
+  $<HTMLSelectElement>('queryDepth').value = 'spread';
+  $<HTMLSelectElement>('trainSelect').value = 'subgroup';
+  $<HTMLInputElement>('steps').value = '4';
+  $<HTMLInputElement>('lr').value = '0.002';
+  $<HTMLInputElement>('trainDepth').value = '4';
+  $<HTMLInputElement>('vknrcInit').checked = true;
+  const backend = $<HTMLSelectElement>('backend');
+  if ([...backend.options].some((o) => o.value === 'sgm-4')) backend.value = 'sgm-4';
+  return full;
+}
+$('vknrc').addEventListener('click', () => {
+  applyVknrc();
+  needsReset = true;
+  void build(true);
+});
+
 /** A setup that runs at interactive rates on the M5 Pro: 640 × 360, the cache's view only, 2 training steps per frame. */
 $('realtime').addEventListener('click', () => {
   const res = $<HTMLSelectElement>('res');
@@ -541,6 +573,7 @@ for (const id of ['directionInput', 'positionBands', 'queryDepth', 'res']) {
 $<HTMLInputElement>('refineStill').checked = args.get('refineStill') === '1';
 const steps = args.get('steps');
 if (steps && /^([0-9]|1[0-6])$/.test(steps)) $<HTMLInputElement>('steps').value = steps;
+if (args.get('config') === 'vknrc') applyVknrc();
 await build(true);
 requestAnimationFrame(frame);
 // Headless checks and the runner: frame count and a benchmark hook.

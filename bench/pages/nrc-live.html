@@ -78,11 +78,11 @@
         <fieldset>
           <h2>View</h2>
           <label>Show <select id="view"><option value="split">Split</option><option value="plain">Path tracing only</option><option value="nrc">With NRC only</option><option value="diff">Difference ×4</option></select></label>
-          <label>Cache at <select id="queryDepth"><option value="0">first hit (predict the reflection)</option><option value="1" selected>second hit (trace one bounce)</option><option value="diffuse-first">first hit on diffuse, second on glossy</option><option value="2">third hit</option><option value="3">fourth hit</option></select></label>
+          <label>Cache at <select id="queryDepth"><option value="0">first hit (predict the reflection)</option><option value="1" selected>second hit (trace one bounce)</option><option value="diffuse-first">first hit on diffuse, second on glossy</option><option value="spread">where the path has spread (VkNRC, c = 0.01)</option><option value="2">third hit</option><option value="3">fourth hit</option></select></label>
           <label>Exposure <input id="exposure" type="range" min="-4" max="4" step="0.25" value="0" /></label>
           <label class="check"><input id="accumulate" type="checkbox" checked /> Accumulate while still</label>
           <label class="check"><input id="refineStill" type="checkbox" /> Trace full paths after 64 still samples</label>
-          <div class="row"><button id="pause">Pause</button><button id="realtime">Real-time setup</button></div>
+          <div class="row"><button id="pause">Pause</button><button id="realtime">Real-time setup</button><button id="vknrc">VkNRC configuration</button></div>
           <p class="note">Only the side on screen renders: "With NRC only" shows the cache's own frame rate.</p>
         </fieldset>
         <fieldset>
@@ -97,8 +97,9 @@
           <label>Direction input <select id="directionInput"><option value="legacy">View, legacy material</option><option value="view">View, evaluated material</option><option value="reflected">Reflected view, evaluated material</option></select></label>
           <label class="check"><input id="train" type="checkbox" checked /> Train every frame</label>
           <label>Training paths <select id="training"><option value="inline" selected>in the render pass</option><option value="replay">replayed (extra passes)</option></select></label>
-          <label>Training layout <select id="trainSelect"><option value="tile" selected>whole 8 × 8 tiles</option><option value="pixel">single pixels</option></select></label>
+          <label>Training layout <select id="trainSelect"><option value="tile" selected>whole 8 × 8 tiles</option><option value="pixel">single pixels</option><option value="subgroup">8 × 4 subgroup units, 1 in 32 (VkNRC)</option></select></label>
           <label>Training steps / frame <input id="steps" type="number" min="0" max="16" value="4" /></label>
+          <label class="check"><input id="vknrcInit" type="checkbox" /> VkNRC network start (He weights, no EMA)</label>
           <label>Learning rate <input id="lr" type="number" min="0.0001" max="0.1" step="0.001" value="0.002" /></label>
           <label>Training path depth <input id="trainDepth" type="number" min="1" max="8" value="4" /></label>
           <div class="row"><button id="resetCache">Reset cache</button><button id="resetImage">Clear image</button><button id="resetView">Reset view</button></div>
