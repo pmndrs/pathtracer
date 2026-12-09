@@ -268,6 +268,31 @@ describe('wavefront WGSL (P3.1)', () => {
     expect(bytes.primary).toBeLessThan(3000);
   });
 
+  it("V660 refill 'primary': a separate primary-ray queue; every other kernel text keeps its queue selection", () => {
+    const raw = { prune: false, shortenNames: false, minify: false };
+    const ordered = ptWavefrontBuild(caps, { ...variants.plain!, refill: 'ordered', ...raw });
+    const primary = ptWavefrontBuild(caps, { ...variants.plain!, refill: 'primary', ...raw });
+    // off: the intersect / shade text reads Q[iter & 1] only
+    for (const k of ['intersect', 'shade'] as const) expect(ordered[k].code).not.toContain('qc');
+    for (const k of ['intersect', 'shade'] as const) expect(primary[k].code).toContain('let pq = (iter >> 2u) & 1u;');
+    expect(primary.shade.code).toContain('ptwfQueue[qr * n + slot]');
+    expect(primary.shade.code).toContain('atomicLoad(&ptwfCount[qc])');
+    expect(primary.primary?.code).toContain('ptwfCount[5u + ((ptParams.limits.w + 1u) & 1u)]');
+    expect(primary.primary?.code).toContain('let nq = 3u + ((ptParams.limits.w + 1u) & 1u);');
+    expect(primary.args.code).toContain('atomicStore(&ptwfCount[5u + cur], 0u);');
+    expect(ordered.args.code).not.toContain('5u + cur');
+    // the restart is the ordered one (flag, no atomicAdd)
+    expect(primary.shade.code).toContain('ptwfState[path].w = 0xffffffffu;');
+    // the camera and shadow kernels are untouched
+    expect(primary.camera.code).toBe(ordered.camera.code);
+    expect(primary.shadow.code).toBe(ordered.shadow.code);
+    expect(() => ptWavefrontBuild(caps, { ...variants.plain!, refill: 'primary', sort: 'both' })).toThrow(/sort/);
+    expect(() => ptWavefrontBuild(caps, { ...variants.plain!, refill: 'primary', integrator: { materialLod: 'secondary' } as never })).toThrow(/materialLod/);
+    // subgroup appends read the same queue selection
+    const sg = ptWavefrontBuild(caps, { ...variants.plain!, refill: 'primary', appends: 'subgroup', ...raw });
+    expect(sg.shade.code).toContain('ptwfQueue[qr * n + slot]');
+  });
+
   it('R1b: materialLod secondary with refill gates each shade kernel on the path depth class', () => {
     const lodOptions = { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } }, materialLod: 'secondary', materialLodDepth: 2 }, prune: false, shortenNames: false, minify: false } as never;
     const plain = ptWavefrontBuild(caps, lodOptions);

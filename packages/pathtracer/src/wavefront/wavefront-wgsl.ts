@@ -34,7 +34,7 @@ import { ptSpectralWgsl } from '../spectral/spectral-wgsl.ts';
 import { ptMediumStackPack, ptMediumsEmit } from '../volume/volume.ts';
 import { ptVolPhaseEvalExpr, ptVolPhaseSampleWgsl, ptVolumeRatioShadows, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
 import { ptTripFlushWgsl } from '../integrator/trip-log.ts';
-import { PTWF_ARGS_MAIN, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_COUNT_IDLE, PTWF_INIT, PTWF_START_ITER, PTWF_STRIDE, PTWF_TRIP_WORD, PTWF_WORKGROUP } from './layout.ts';
+import { PTWF_ARGS_MAIN, PTWF_ARGS_PRIMARY, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_INIT, PTWF_QUEUE_REGION_PRIMARY, PTWF_START_ITER, PTWF_STRIDE, PTWF_TRIP_WORD, PTWF_WORKGROUP } from './layout.ts';
 
 /** Why a scene or option cannot run on the wavefront scheduler yet (slice 1), or null. */
 export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
@@ -67,6 +67,11 @@ export interface PtwfConfig {
   subgroup?: boolean;
   /** P3.10: `refill: 'ordered'`: the shade kernel starts the next sample inline but only flags the slot; the `primary` kernel appends the flagged slots in slot (pixel) order. Needs `refill`. */
   ordered?: boolean;
+  /**
+   * V660 `refill: 'primary'` (implies `ordered`): the `primary` kernel appends the restarted slots to their own queue `P[(iter + 1) & 1]` (counter words 5 / 6, queue regions 3 / 4) and the
+   * intersect / shade kernels read it in their own dispatches (record `iter` = 4 | parity) before the extension queue, so a dispatch holds only primary rays or only extension rays.
+   */
+  primaryQueue?: boolean;
   /** P3.4: the `sortHit` kernel (counting sort of each 64-entry block of the queue by material, between intersect and shade) is built and dispatched. */
   sortHit?: boolean;
   /** P3.4: the `sortRay` kernel (block sort of the next queue by ray-direction octant, before the next intersect) is built and dispatched. */
@@ -92,6 +97,11 @@ export const PTWF_PLAIN: PtwfConfig = { refill: false, batch: false, threshold: 
 const fyOf = (wf: PtwfConfig, row: string): string => (wf.tile ? `(${row} + u32(ptParams.origin.w))` : row);
 /** P3.5 tile mode: the film height as an f32 expression (`right.w`), else `f32(dims.y)`. */
 const filmH = (wf: PtwfConfig): string => (wf.tile ? 'ptParams.right.w' : 'f32(dims.y)');
+
+/** V660: input queue of an intersect / shade dispatch: a record with bit 2 of `iter` set reads the primary queue (counter `qc`, region `qr`); else `q` for both (text unchanged). */
+const qDecl = (wf: PtwfConfig): string => (wf.primaryQueue ? `let q = iter & 1u;\n    let pq = (iter >> 2u) & 1u;\n    let qc = q + ${PTWF_COUNT_PRIMARY}u * pq;\n    let qr = q + ${PTWF_QUEUE_REGION_PRIMARY}u * pq;` : 'let q = iter & 1u;');
+const qc = (wf: PtwfConfig): string => (wf.primaryQueue ? 'qc' : 'q');
+const qr = (wf: PtwfConfig): string => (wf.primaryQueue ? 'qr' : 'q');
 
 const f32Literal = (v: number): string => (Number.isInteger(v) ? `${v}.0` : String(v));
 
@@ -362,13 +372,13 @@ ${commonWgsl(wf)}${stateWgsl(o)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
-    let q = iter & 1u;
+    ${qDecl(wf)}
     let slot = ptwfSlot(wid, li);
-    if (slot >= atomicLoad(&ptwfCount[q])) {
+    if (slot >= atomicLoad(&ptwfCount[${qc(wf)}])) {
         return;
     }
     let n = ptwfSlots(ptParams.dims);
-    let path = ptwfQueue[q * n + slot];
+    let path = ptwfQueue[${qr(wf)} * n + slot];
     let o = ptwfState[path];
     let d = ptwfState[n + path];
     let ray = RtRay(ptwfF3(o), 0.0, ptwfF3(d), PT_FAR);
@@ -392,13 +402,13 @@ ${commonWgsl(wf)}${stateWgsl(o)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
-    let q = iter & 1u;
+    ${qDecl(wf)}
     let slot = ptwfSlot(wid, li);
-    if (slot >= atomicLoad(&ptwfCount[q])) {
+    if (slot >= atomicLoad(&ptwfCount[${qc(wf)}])) {
         return;
     }
     let n = ptwfSlots(ptParams.dims);
-    let path = ptwfQueue[q * n + slot];
+    let path = ptwfQueue[${qr(wf)} * n + slot];
     let o = ptwfState[path];
     let d = ptwfState[n + path];
     let hit = rtClosest(RtRay(ptwfF3(o), 0.0, ptwfF3(d), PT_FAR), RT_MASK_ALL);
@@ -449,13 +459,13 @@ fn ptwfVoHash(x0: u32) -> u32 {
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
-    let q = iter & 1u;
+    ${qDecl(wf)}
     let slot = ptwfSlot(wid, li);
-    if (slot >= atomicLoad(&ptwfCount[q])) {
+    if (slot >= atomicLoad(&ptwfCount[${qc(wf)}])) {
         return;
     }
     let n = ptwfSlots(ptParams.dims);
-    let path = ptwfQueue[q * n + slot];
+    let path = ptwfQueue[${qr(wf)} * n + slot];
     var st = ptwfLoadPath(path, n);
     ptVolState = st.volState;
     var ray = RtRay(st.origin, 0.0, st.dir, PT_FAR);
@@ -561,13 +571,13 @@ ${commonWgsl(wf)}${stateWgsl(o)}
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
-    let q = iter & 1u;
+    ${qDecl(wf)}
     let slot = ptwfSlot(wid, li);
-    if (slot >= atomicLoad(&ptwfCount[q])) {
+    if (slot >= atomicLoad(&ptwfCount[${qc(wf)}])) {
         return;
     }
     let n = ptwfSlots(ptParams.dims);
-    let path = ptwfQueue[q * n + slot];
+    let path = ptwfQueue[${qr(wf)} * n + slot];
     var st = ptwfLoadPath(path, n);
     var ray = RtRay(st.origin, 0.0, st.dir, PT_FAR);
 ${o.primary === 'vbuffer' ? `    var hit: RtHit;
@@ -768,7 +778,11 @@ ${wf.batch ? `        atomicStore(&ptwfCount[${PTWF_COUNT_IDLE}u], 0u); // the s
         ptwfArgs[${PTWF_ARGS_MAIN / 4}] = g.x;
         ptwfArgs[${PTWF_ARGS_MAIN / 4 + 1}] = g.y;
         ptwfArgs[${PTWF_ARGS_MAIN / 4 + 2}] = g.z;
-        return;
+${wf.primaryQueue ? `        let gp = ptwfGroups(atomicLoad(&ptwfCount[${PTWF_COUNT_PRIMARY}u + (iter & 1u)]));
+        ptwfArgs[${PTWF_ARGS_PRIMARY / 4}] = gp.x;
+        ptwfArgs[${PTWF_ARGS_PRIMARY / 4 + 1}] = gp.y;
+        ptwfArgs[${PTWF_ARGS_PRIMARY / 4 + 2}] = gp.z;
+` : ''}        return;
     }
 ` : `    if (iter == PTWF_INIT) {
         atomicStore(&ptwfCount[0], ptParams.dims.x * ptParams.dims.y);
@@ -804,7 +818,12 @@ ${wf.batch ? `    let live = atomicLoad(&ptwfCount[nxt]);
     ptwfArgs[${PTWF_ARGS_SHADOW / 4}] = gs.x;
     ptwfArgs[${PTWF_ARGS_SHADOW / 4 + 1}] = gs.y;
     ptwfArgs[${PTWF_ARGS_SHADOW / 4 + 2}] = gs.z;
-    atomicStore(&ptwfCount[cur], 0u);
+${wf.primaryQueue ? `    let gp = ptwfGroups(atomicLoad(&ptwfCount[${PTWF_COUNT_PRIMARY}u + nxt]));
+    ptwfArgs[${PTWF_ARGS_PRIMARY / 4}] = gp.x;
+    ptwfArgs[${PTWF_ARGS_PRIMARY / 4 + 1}] = gp.y;
+    ptwfArgs[${PTWF_ARGS_PRIMARY / 4 + 2}] = gp.z;
+    atomicStore(&ptwfCount[${PTWF_COUNT_PRIMARY}u + cur], 0u);
+` : ''}    atomicStore(&ptwfCount[cur], 0u);
     atomicStore(&ptwfCount[2u + nxt], 0u);
 }
 `;
@@ -1426,14 +1445,14 @@ ${wf.subgroup ? `    ptwfWantNext = true;
 @compute @workgroup_size(${PTWF_WORKGROUP})
 fn ptwfShade(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
     let iter = ptParams.limits.w;
-    let q = iter & 1u;
+    ${qDecl(wf)}
     let slot = ptwfSlot(wid, li);
-${wf.subgroup ? ptwfShadeEntrySubgroup(wf) : `    if (slot >= atomicLoad(&ptwfCount[q])) {
+${wf.subgroup ? ptwfShadeEntrySubgroup(wf) : `    if (slot >= atomicLoad(&ptwfCount[${qc(wf)}])) {
         return;
     }
     let n = ptwfSlots(ptParams.dims);
 ${wf.refill ? `    ptwfLive = false;
-    let path = ptwfQueue[q * n + slot];
+    let path = ptwfQueue[${qr(wf)} * n + slot];
 ${wf.lodGate ? `    if (${ptwfGateTest(wf, `(ptwfState[2u * n + path].w & 0x1fffffffu)`, true)}) {
         return;
     }
@@ -1442,7 +1461,7 @@ ${wf.lodGate ? `    if (${ptwfGateTest(wf, `(ptwfState[2u * n + path].w & 0x1fff
         ptwfRestart(path);
     }
 ${wf.lodGate?.role === 'first' ? `    ptwfQueue[q * n + slot] = PTWF_CONSUMED;
-` : ''}` : `    ptwfShadePath(ptwfQueue[q * n + slot]);
+` : ''}` : `    ptwfShadePath(ptwfQueue[${qr(wf)} * n + slot]);
 `}`}}
 `;
 }
@@ -1468,8 +1487,8 @@ function ptwfShadeEntrySubgroup(wf: PtwfConfig): string {
     ptwfWantShadow = false;
     ptwfWantNext = false;
 ${wf.refill ? `    ptwfLive = false;
-` : ''}    if (slot < atomicLoad(&ptwfCount[q])) {
-        path = ptwfQueue[q * n + slot];
+` : ''}    if (slot < atomicLoad(&ptwfCount[${qc(wf)}])) {
+        path = ptwfQueue[${qr(wf)} * n + slot];
         go = ${wf.lodGate ? ptwfGateTest(wf, '(ptwfState[2u * n + path].w & 0x1fffffffu)', false) : 'true'};
     }
     if (go) {
@@ -1578,12 +1597,12 @@ fn ptwfPrimary(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_inde
         }
         ptwfBase = 0u;
         if (total > 0u) {
-            ptwfBase = atomicAdd(&ptwfCount[(ptParams.limits.w + 1u) & 1u], total);
+            ptwfBase = atomicAdd(&ptwfCount[${wf.primaryQueue ? `${PTWF_COUNT_PRIMARY}u + ((ptParams.limits.w + 1u) & 1u)` : '(ptParams.limits.w + 1u) & 1u'}], total);
         }
     }
     workgroupBarrier();
     if (flag == 1u) {
-        let nq = (ptParams.limits.w + 1u) & 1u;
+        let nq = ${wf.primaryQueue ? `${PTWF_QUEUE_REGION_PRIMARY}u + ((ptParams.limits.w + 1u) & 1u)` : '(ptParams.limits.w + 1u) & 1u'};
         ptwfQueue[nq * n + ptwfBase + ptwfRank[li]] = slot;
     }
 }

@@ -34,7 +34,7 @@ pt.setLimits({ maxDepth: 8, rrStartDepth: 3 });
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `refill` | `false` | `false`: one path per pixel per sample pass. `true` or `'inline'`: when a path ends, its slot starts the pixel's next sample at once. `'batch'`: finished slots wait until the live queue is small, then start together. `'ordered'`: inline, but restarted slots are queued in pixel order. |
+| `refill` | `false` | `false`: one path per pixel per sample pass. `true` or `'inline'`: when a path ends, its slot starts the pixel's next sample at once. `'batch'`: finished slots wait until the live queue is small, then start together. `'ordered'`: inline, but restarted slots are queued in pixel order. `'primary'`: as `'ordered'`, with the restarted slots in a queue of their own that is traced before the extension queue (not with `sort` or `materialLod: 'secondary'`). |
 | `refillThreshold` | `0.25` | `'batch'` only: start the idle slots when the live queue falls below this fraction of the slots. |
 | `layers` | `1` | Path slots per pixel (1 to 64). Needs `refill`. For films too small to fill the GPU. |
 | `appends` | `'atomic'` | How the shade kernel appends to the queues. `'subgroup'`: one atomic per subgroup (needs the `subgroups` feature, throws without it). `'auto'`: subgroup when the device has it. |

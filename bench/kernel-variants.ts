@@ -226,6 +226,10 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'vol-grid-stoch': { format: {}, layout, integrator: { volumes: { ...volGrid, densityFilter: 'stochastic' } } },
     'vol-grid-brick-decomp': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', freeFlight: 'decomposition' } } },
     'vol-tex': { format: {}, layout: texLayout, textures, integrator: { volumes: volHomog } },
+    // P3.10 / V660: ordered restart and the separate primary-ray queue (the `primary` kernel is written below; the other kernels carry the iteration's queue selection)
+    'refill-ordered': { format: {}, layout, refill: 'ordered' },
+    'refill-primary': { format: {}, layout, refill: 'primary' },
+    'refill-primary-sg': { format: {}, layout, refill: 'primary', appends: 'subgroup', layers: 2 },
     spectral: { format: {}, layout, integrator: { spectral: true } },
     'spectral-dispcoat': { format: {}, layout, integrator: { spectral: { dispersiveCoat: true } } },
     'spectral-nodisp': { format: {}, layout, integrator: { spectral: { dispersion: false } } },
@@ -241,6 +245,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     for (const kernel of ['camera', 'intersect', 'shade', 'shadow', 'args'] as const) {
       variants[`wf-${name}-${kernel}`] = () => ptWavefrontBuild(caps, (scenePacking ? { ...options, scenePacking } : options) as never)[kernel].code;
     }
+    if (name.startsWith('refill-')) variants[`wf-${name}-primary`] = () => (ptWavefrontBuild(caps, (scenePacking ? { ...options, scenePacking } : options) as never).primary as { code: string }).code;
   }
   return variants;
 }

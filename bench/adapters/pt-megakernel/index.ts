@@ -149,7 +149,7 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   /** Scheduler (P3.1): `megakernel` (default) or `wavefront` (queues + indirect dispatch; same estimator, alpha MASK in intersect and shadow (P3.7)). The `pt-wavefront` renderer id sets it. */
   scheduler?: 'megakernel' | 'wavefront';
   /** Wavefront scheduling (P3.2): `refill` starts a slot's next sample inline when its path ends (A/B; `finish()` drains the tail inside the timed region), `layers` = slots per pixel (needs refill). */
-  refill?: boolean | 'inline' | 'batch' | 'ordered';
+  refill?: boolean | 'inline' | 'batch' | 'ordered' | 'primary';
   refillThreshold?: number;
   /** Wavefront queue appends (P3.3): `atomic` (default), `subgroup` (one `atomicAdd` per subgroup) or `auto` (subgroup when the device has the feature). */
   appends?: 'atomic' | 'subgroup' | 'auto';
@@ -694,7 +694,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
       stageStats.wf_stage_ms_per_spp_total = t.totalMs / spp;
       stageStats.wf_stage_untimed_passes = t.untimed;
     }
-    const wfStats: Record<string, number> = kernel instanceof PtWavefront && this.settings.refill ? { wf_refill: this.settings.refill === 'batch' ? 2 : this.settings.refill === 'ordered' ? 3 : 1, wf_layers: kernel.layers, wf_finish_chunks: kernel.lastFinish.chunks, wf_finish_iterations: kernel.lastFinish.iterations, wf_finish_ms: kernel.lastFinish.ms, wf_min_samples: kernel.sampleCount.min, wf_max_samples: kernel.sampleCount.max } : {};
+    const wfStats: Record<string, number> = kernel instanceof PtWavefront && this.settings.refill ? { wf_refill: this.settings.refill === 'batch' ? 2 : this.settings.refill === 'ordered' ? 3 : this.settings.refill === 'primary' ? 4 : 1, wf_layers: kernel.layers, wf_finish_chunks: kernel.lastFinish.chunks, wf_finish_iterations: kernel.lastFinish.iterations, wf_finish_ms: kernel.lastFinish.ms, wf_min_samples: kernel.sampleCount.min, wf_max_samples: kernel.sampleCount.max } : {};
     return { image, spp, timings: { wallMs }, snapshots, stats: { ...this.lastStats, ...(kernel.instrumented ? { instrumented: 1 } : {}), ...this.outputStats, ...wfStats, ...stageStats } };
   }
 
