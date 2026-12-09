@@ -79,8 +79,19 @@ export interface PtwfConfig {
    * `materialLod: 'secondary'`, textures, cone LOD and alpha MASK are all on; absent = the intersect text is unchanged).
    */
   lodTexDepth?: number;
+  /**
+   * P3.5 tile mode (plain scheduler only): the kernels see a SLAB of `dims.y` rows of the film (`dims.x` = film width), so a path is a slab pixel and the accumulator the
+   * slab's own sub-range. Film coordinates are `row + origin.w` (the slab's first row, an exact f32) and the film height is `right.w`: they feed the sampler's pixel seed,
+   * the camera ray and the cone spread, so every pixel draws the same numbers as in an untiled render. Absent = every kernel's text is unchanged.
+   */
+  tile?: boolean;
 }
 export const PTWF_PLAIN: PtwfConfig = { refill: false, batch: false, threshold: 0.25, layers: 1 };
+
+/** P3.5 tile mode: the film row of slab row `row` (the slab's first row rides in `origin.w`); `row` itself when untiled. */
+const fyOf = (wf: PtwfConfig, row: string): string => (wf.tile ? `(${row} + u32(ptParams.origin.w))` : row);
+/** P3.5 tile mode: the film height as an f32 expression (`right.w`), else `f32(dims.y)`. */
+const filmH = (wf: PtwfConfig): string => (wf.tile ? 'ptParams.right.w' : 'f32(dims.y)');
 
 const f32Literal = (v: number): string => (Number.isInteger(v) ? `${v}.0` : String(v));
 
@@ -286,10 +297,11 @@ fn ptwfCamera(@builtin(global_invocation_id) id: vec3u) {
     }
     let path = id.y * dims.x + id.x;
     let n = ptwfSlots(dims);
-    let pixelSeed = ptPixelSeed(id.x, id.y, dims.w);
-${o.sampler === 'bluenoise' ? `    ptBnPixel = id.xy;
+${wf.tile ? `    let fy = id.y + u32(ptParams.origin.w);
+` : ''}    let pixelSeed = ptPixelSeed(id.x, ${wf.tile ? 'fy' : 'id.y'}, dims.w);
+${o.sampler === 'bluenoise' ? `    ptBnPixel = ${wf.tile ? 'vec2u(id.x, fy)' : 'id.xy'};
 ` : ''}    let jitter = ${o.primary === 'vbuffer' ? 'vec2f(ptParams.origin.w, ptParams.right.w)' : 'ptSample2D(pixelSeed, dims.z, PT_PAIR_JITTER)'};
-    let ndc = vec2f(((f32(id.x) + jitter.x) / f32(dims.x)) * 2.0 - 1.0, 1.0 - ((f32(id.y) + jitter.y) / f32(dims.y)) * 2.0);
+    let ndc = vec2f(((f32(id.x) + jitter.x) / f32(dims.x)) * 2.0 - 1.0, 1.0 - ((f32(${wf.tile ? 'fy' : 'id.y'}) + jitter.y) / ${filmH(wf)}) * 2.0);
     var p: PtwfPath;
     p.origin = ptParams.origin.xyz;
     p.dir = normalize(ptParams.forward.xyz + ptParams.right.xyz * ndc.x + ptParams.up.xyz * ndc.y);
@@ -302,7 +314,7 @@ ${o.sampler === 'bluenoise' ? `    ptBnPixel = id.xy;
     p.sigma = vec3f(0.0);
     p.coneWidth = 0.0;
 ${o.aovs ? `    p.aovDone = false;
-` : ''}    p.coneSpread = ${tex ? 'bitcast<f32>(ptParams.limits.z) * 2.0 * length(ptParams.up.xyz) / (length(ptParams.forward.xyz) * f32(dims.y))' : '0.0'};
+` : ''}    p.coneSpread = ${tex ? `bitcast<f32>(ptParams.limits.z) * 2.0 * length(ptParams.up.xyz) / (length(ptParams.forward.xyz) * ${filmH(wf)})` : '0.0'};
 ${ptwfStartExtraWgsl(o, 'dims.z')}    ptwfStorePath(path, n, p);
     ptAccum[path] = ${o.accumulate ? 'ptAccum[path] + ' : ''}vec4f(0.0, 0.0, 0.0, 1.0);
     ptwfQueue[path] = path;
@@ -447,7 +459,7 @@ fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_in
     var med = st.med;
 ${vo ? `    if (iter == 0u) {
         let px = path % ptParams.dims.x;
-        let py = path / ptParams.dims.x;
+        let py = ${fyOf(wf, 'path / ptParams.dims.x')};
         ptVoBegin(ray, med, ptwfVoHash(px ^ ptwfVoHash(py ^ ptParams.dims.w)), ptParams.dims.z);
         ptAccum[n + path].w += ptVoT;
     }
@@ -1164,8 +1176,8 @@ ${wf.refill ? `    let sampleIndex = ptwfSampleIndex(path);
     let pixel = path % (dims.x * dims.y);
     let pixelSeed = ptPixelSeed(pixel % dims.x, pixel / dims.x, dims.w);
 ` : `    let sampleIndex = dims.z;
-    let pixelSeed = ptPixelSeed(path % dims.x, path / dims.x, dims.w);
-`}${bn ? `    ptBnPixel = vec2u(${pixelOf} % dims.x, ${pixelOf} / dims.x);
+    let pixelSeed = ptPixelSeed(path % dims.x, ${fyOf(wf, 'path / dims.x')}, dims.w);
+`}${bn ? `    ptBnPixel = vec2u(${pixelOf} % dims.x, ${fyOf(wf, `${pixelOf} / dims.x`)});
 ` : ''}
     let st = ptwfLoadPath(path, n);
 ${vol ? `    ptVolState = st.volState;

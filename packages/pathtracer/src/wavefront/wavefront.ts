@@ -38,7 +38,7 @@ import type { PtVolumeOptions } from '../volume/volume.ts';
 import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
 import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
-import { PTWF_ARGS_BYTES, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes } from './layout.ts';
+import { PTWF_ARGS_BYTES, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan } from './layout.ts';
 import { ptwfAutoLayersForFilm } from './auto-policy.ts';
 import { PtwfStageTimer, type PtwfStageTimes } from './stage-timing.ts';
 import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
@@ -89,6 +89,14 @@ export interface PtWavefrontOptions extends PtMegakernelOptions {
    * and shade by miss / material id; `'octant'` sorts the next queue by ray-direction octant before its intersect; `'both'`; `'none'` (default). Costs one extra dispatch per iteration each.
    */
   sort?: 'none' | 'material' | 'octant' | 'both';
+  /**
+   * Tile / slab mode (P3.5, opt-in): the film is rendered as full-width row slabs, each a complete sample pass (camera -> depth loop) into the shared accumulator, and the path state /
+   * hit / queue / shadow buffers are sized for ONE slab, so a film whose state exceeds `maxStorageBufferBindingSize` (4K: 8.3 M paths x 64 B) still fits. `true` = as many rows per
+   * slab as the device limit allows (one slab when the film fits); `{ rows }` asks for a slab height (rounded to a multiple the accumulator binding offset allows, `PtwfTilePlan`),
+   * `{ maxPaths }` caps a slab (a memory budget). Per-pixel sampler numbers, jitter and the image are those of an untiled render. Plain scheduler only: refill / layers, aovs, counters,
+   * hooks, frame planes, ReSTIR, V-buffer primaries and volume outputs refuse (their buffers are indexed by the film pixel, not by the slab path). `tilePlan` reports what `setFilm` chose.
+   */
+  tiles?: boolean | { rows?: number; maxPaths?: number };
 }
 
 /** Options with `layers` decided (`create` resolves `'auto'` first). */
@@ -113,7 +121,7 @@ function resolveLayers(device: GPUDevice, o: PtWavefrontOptions): number {
   }).layers;
 }
 
-function scheduling(options: Pick<PtwfResolved, 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort'>, caps?: Caps): PtwfConfig {
+function scheduling(options: Pick<PtwfResolved, 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort' | 'tiles'>, caps?: Caps): PtwfConfig {
   const layers = options.layers ?? 1;
   if (!Number.isInteger(layers) || layers < 1 || layers > 64) throw new RangeError(`PtWavefront: layers must be an integer in 1..64, got ${layers}`);
   if (layers > 1 && !options.refill) throw new Error('PtWavefront: layers > 1 needs refill: true (a slot must be able to start the next sample)');
@@ -124,9 +132,10 @@ function scheduling(options: Pick<PtwfResolved, 'refill' | 'layers' | 'refillThr
   if (appends === 'subgroup' && caps && !caps.subgroups) throw new Error("PtWavefront: appends 'subgroup' needs the `subgroups` device feature (use 'auto' to fall back to atomic appends)");
   const sort = options.sort ?? 'none';
   if (sort !== 'none' && sort !== 'material' && sort !== 'octant' && sort !== 'both') throw new RangeError(`PtWavefront: sort must be 'none' | 'material' | 'octant' | 'both', got ${String(sort)}`);
+  if (options.tiles && (options.refill || layers > 1)) throw new Error('PtWavefront: tiles needs the plain scheduler (refill: false, layers: 1): a refill slot restarts at its own time and its state is indexed by the film pixel');
   const subgroup = appends === 'subgroup' || (appends === 'auto' && !!caps?.subgroups);
   // optional fields are left out when off, so a default config is the same object shape (and kernel text) as before P3.3 / P3.4 / P3.10
-  return { refill: !!options.refill, batch: options.refill === 'batch', threshold, layers, ...(options.refill === 'ordered' ? { ordered: true } : {}), ...(subgroup ? { subgroup: true } : {}), ...(sort === 'material' || sort === 'both' ? { sortHit: true } : {}), ...(sort === 'octant' || sort === 'both' ? { sortRay: true } : {}) };
+  return { refill: !!options.refill, batch: options.refill === 'batch', threshold, layers, ...(options.refill === 'ordered' ? { ordered: true } : {}), ...(options.tiles ? { tile: true } : {}), ...(subgroup ? { subgroup: true } : {}), ...(sort === 'material' || sort === 'both' ? { sortHit: true } : {}), ...(sort === 'octant' || sort === 'both' ? { sortRay: true } : {}) };
 }
 
 export const PTWF_KERNELS = ['camera', 'intersect', 'shade', 'shadow', 'args'] as const;
@@ -159,7 +168,7 @@ function stripWalkBindings(code: string): string {
 }
 
 /** The five kernels' source and source maps. Throws for options the wavefront does not support (`ptwfUnsupported`). */
-export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format' | 'layout' | 'integrator' | 'textures' | 'scenePacking' | 'minify' | 'prune' | 'shortenNames' | 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort'>): PtWavefrontBuild {
+export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format' | 'layout' | 'integrator' | 'textures' | 'scenePacking' | 'minify' | 'prune' | 'shortenNames' | 'refill' | 'layers' | 'refillThreshold' | 'appends' | 'sort' | 'tiles'>): PtWavefrontBuild {
   const wf = scheduling(options, caps);
   const requested = resolveIntegratorOptions({ ...options.integrator, ...(options.textures ? { textures: true } : {}) });
   // P4.1b / P4.2a: frames and ReSTIR run on the PLAIN scheduler only: one sample per pixel, path = pixel = G-buffer texel. A refill slot restarts at its own time (not sample-aligned).
@@ -173,6 +182,11 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format
   if (resolveIntegratorOptions(options.integrator ?? {}).primary === 'vbuffer') {
     if (wf.refill) throw new Error("PtWavefront: integrator.primary 'vbuffer' does not support refill / layers (a slot starts its next sample at its own time; a V-buffer is one frame)");
     if (!options.layout.positions) throw new Error("PtWavefront: integrator.primary 'vbuffer' needs a surface layout with positions");
+  }
+  if (wf.tile) {
+    const o = resolveIntegratorOptions(options.integrator ?? {});
+    const bad = o.aovs ? 'aovs' : o.counters ? 'counters' : o.hooks ? 'hooks' : o.frame ? 'frame' : o.restir ? 'restir' : o.primary === 'vbuffer' ? "primary 'vbuffer'" : o.volumes?.outputs ? 'volumes.outputs' : '';
+    if (bad) throw new Error(`PtWavefront: tiles does not support integrator.${bad} yet (it lives in per-film-pixel buffers or the accumulator tail, which a slab's sub-range does not index)`);
   }
   if (wf.layers > 1) {
     const o = resolveIntegratorOptions(options.integrator ?? {});
@@ -332,6 +346,9 @@ export class PtWavefront {
   private ioGroups: Record<PtwfKernel, GPUBindGroup> | null = null;
   private emptyGroup: GPUBindGroup | null = null;
   private argsGroup: GPUBindGroup | null = null;
+  /** P3.5: the slabs of the current film (`tiles` option), or null; the per-slab io bind groups (accumulator sub-range at the slab's first row). */
+  tilePlan: PtwfTilePlan | null = null;
+  private tileGroups: Record<PtwfKernel, GPUBindGroup>[] | null = null;
   private buffers: { accum: GPUBuffer; state: GPUBuffer; hit: GPUBuffer; count: GPUBuffer; queue: GPUBuffer; shadow: GPUBuffer } | null = null;
   private width = 0;
   private height = 0;
@@ -479,7 +496,7 @@ export class PtWavefront {
   /** Bytes of path state per path, and of all per-path buffers, for the current film (the spec budget is 96 B of state). */
   memory(): { stateBytesPerPath: number; totalBytes: number } {
     const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}) };
-    const paths = this.width * this.height * this.wf.layers;
+    const paths = this.tilePlan ? this.tilePlan.maxPaths : this.width * this.height * this.wf.layers;
     return { stateBytesPerPath: ptwfStateBytes(o), totalBytes: ptwfBufferBytes(paths, o).total + paths * 16 };
   }
 
@@ -488,6 +505,7 @@ export class PtWavefront {
     if (this.options.integrator?.primary !== 'vbuffer') throw new Error("PtWavefront.setVbuffer: the kernels were built without integrator.primary: 'vbuffer'");
     this.vbufferView = 'createView' in texture ? texture.createView() : texture;
     this.ioGroups = null;
+    this.tileGroups = null;
   }
 
   /** `primary: 'vbuffer'`: the sub-pixel offset the rasteriser used for the frame the next `encode` shades (pixels, x right / y down, 0 = pixel centre, [-0.5, 0.5]). */
@@ -497,10 +515,13 @@ export class PtWavefront {
 
   setFilm(width: number, height: number): void {
     if (width === this.width && height === this.height && this.buffers) return;
-    const paths = width * height * this.wf.layers;
     const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}) };
-    const bytes = ptwfBufferBytes(paths, o);
     const max = this.device.limits.maxStorageBufferBindingSize;
+    // P3.5: with tiles the per-path buffers hold one slab; the accumulator stays the whole film (a slab binds a sub-range of it)
+    const tileOption = this.options.tiles;
+    this.tilePlan = this.wf.tile ? ptwfPlanTiles({ width, height, bytesPerPath: ptwfMaxBytesPerPath(o), maxBinding: max, offsetAlign: this.device.limits.minStorageBufferOffsetAlignment, ...(typeof tileOption === 'object' ? tileOption : {}) }) : null;
+    const paths = this.tilePlan ? this.tilePlan.maxPaths : width * height * this.wf.layers;
+    const bytes = ptwfBufferBytes(paths, o);
     if (bytes.state > max || paths * PTWF_HIT_VEC4 * 16 > max) throw new RangeError(`PtWavefront.setFilm: ${width}x${height} needs ${(bytes.state / 2 ** 20).toFixed(0)} MiB of path state, the device binds at most ${(max / 2 ** 20).toFixed(0)} MiB per storage buffer`);
     this.width = width;
     this.height = height;
@@ -510,7 +531,7 @@ export class PtWavefront {
     const frameBytes = this.options.integrator?.frame ? ptFrameTailBytes(paths) : 0;
     if (frameBytes > max) throw new RangeError(`PtWavefront.setFilm: the beauty + per-frame planes need ${frameBytes} bytes, past maxStorageBufferBindingSize (${max}); render a smaller film`);
     this.buffers = {
-      accum: make('accum', frameBytes || paths * 16 * (this.options.integrator?.aovs ? 1 + PT_AOV_VEC4 : this.options.integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1), STORAGE | COPY_SRC | COPY_DST),
+      accum: make('accum', frameBytes || (this.tilePlan ? width * height : paths) * 16 * (this.options.integrator?.aovs ? 1 + PT_AOV_VEC4 : this.options.integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1), STORAGE | COPY_SRC | COPY_DST),
       state: make('state', bytes.state, STORAGE | COPY_DST),
       hit: make('hit', bytes.hit),
       count: make('counters', bytes.counters, STORAGE | COPY_SRC | COPY_DST),
@@ -521,6 +542,7 @@ export class PtWavefront {
     this.counterBuffer = this.options.integrator?.counters ? make('debug counters', paths * PT_COUNTER_WORDS * 4, STORAGE | COPY_SRC | COPY_DST) : null;
     this.restir?.setFilm(width, height);
     this.ioGroups = null;
+    this.tileGroups = null;
     this.samples = 0;
     this.iterBase = 0;
   }
@@ -683,7 +705,12 @@ export class PtWavefront {
   /** How many sample passes one `encode` call can take with the current `maxDepth` (the params ring must not wrap inside one encoder). */
   maxPassesPerEncode(): number {
     if (this.wf.refill) return Infinity; // only the parity of an iteration is ever read: 4 uniform records per encode, any length
-    return Math.max(1, Math.floor(PTWF_PARAM_SLOTS / ptwfRecordsPerSample(this.iterDepth())));
+    return Math.max(1, Math.floor(PTWF_PARAM_SLOTS / this.recordsPerPass()));
+  }
+
+  /** Uniform records one sample pass writes: one per depth iteration of every slab (the whole film is one slab without `tiles`). */
+  private recordsPerPass(): number {
+    return (this.tilePlan?.tiles.length ?? 1) * ptwfRecordsPerSample(this.iterDepth());
   }
 
   /**
@@ -704,6 +731,7 @@ export class PtWavefront {
     if (this.frameParamsBuffer) this.frameParamsBuffer = this.device.createBuffer({ label: 'ptwf frame params', size: this.slotBytes * records, usage: UNIFORM | COPY_DST });
     this.slot = 0;
     this.ioGroups = null; // they bind the old buffers
+    this.tileGroups = null;
   }
 
   /** Depth iterations a sample can need: `maxDepth`, plus `maxVolumeDepth` with `volumes.separateDepth` (a medium scatter is an iteration that does not count toward `maxDepth`). */
@@ -712,16 +740,17 @@ export class PtWavefront {
   }
 
   /** `sampleIndex` is the pass number in the plain scheduler and the TARGET samples per pixel in refill mode (`dims.z`). */
-  private paramsRecord(sampleIndex: number, iter: number): ArrayBuffer {
+  private paramsRecord(sampleIndex: number, iter: number, tile?: { y0: number; rows: number }): ArrayBuffer {
     if (!this.camera) throw new Error('PtWavefront: setCamera() first');
     const basis = ptCameraBasis(this.camera, this.width, this.height);
     const buffer = new ArrayBuffer(PT_PARAMS_BYTES);
     const u = new Uint32Array(buffer);
     const f = new Float32Array(buffer);
-    u.set([this.width, this.height, sampleIndex >>> 0, this.seed, this.limits.maxDepth >>> 0, (this.limits.rrStartDepth ?? 0) >>> 0, 0, iter >>> 0]);
+    u.set([this.width, tile ? tile.rows : this.height, sampleIndex >>> 0, this.seed, this.limits.maxDepth >>> 0, (this.limits.rrStartDepth ?? 0) >>> 0, 0, iter >>> 0]);
     f[6] = this.limits.textureConeScale ?? 1;
     const vb = this.options.integrator?.primary === 'vbuffer';
     f.set([...basis.origin, vb ? 0.5 + this.jitter[0] : 0, ...basis.right, vb ? 0.5 + this.jitter[1] : 0, ...basis.up, 0, ...basis.forward, 0], 8);
+    if (tile) f.set([tile.y0], 11), f.set([this.height], 15); // P3.5: the slab's first film row (origin.w) and the film height (right.w), exact f32s (a V-buffer jitter would use these lanes: refused with tiles)
     if (this.options.integrator?.volumes?.separateDepth) u[23] = Math.min(this.limits.maxVolumeDepth ?? this.limits.maxDepth, 16383) >>> 0; // forward.w (V1.3)
     if (this.finalRegionBase !== 0) u[19] = this.finalRegionBase; // up.w: the ReSTIR final-reservoir region (P4.2a), a u32 the shade kernel bitcasts
     return buffer;
@@ -733,7 +762,7 @@ export class PtWavefront {
     if (!this.walkGroup || !this.sceneGroup) throw new Error('PtWavefront: setScene() first');
     const b = this.buffers;
     if (!b) throw new Error('PtWavefront: setFilm() first');
-    if (this.nanovdb?.update(encoder)) this.ioGroups = null; // the pool's buffer was replaced
+    if (this.nanovdb?.update(encoder)) this.ioGroups = this.tileGroups = null; // the pool's buffer was replaced
     if (this.wf.refill) {
       this.samples += passes;
       this.encodeIterations(encoder, Math.max(1, Math.round((passes * this.iterationsPerPass()) / this.wf.layers)), true, timestampWrites);
@@ -747,14 +776,17 @@ export class PtWavefront {
     // One sample needs maxDepth + 2 uniform records; past the ring the records of a single sample overwrite each other and the image came out black (found
     // by the volumes regression sweep at maxDepth 4096). Refuse instead of rendering nothing; refill mode reuses 4 records and has no such limit.
     // (deep paths: the ring grows to hold one whole sample, see `ensureRing`; one `encode` is then one sample pass)
-    this.ensureRing(ptwfRecordsPerSample(this.iterDepth()));
+    this.ensureRing(this.recordsPerPass());
     if (passes > this.maxPassesPerEncode()) throw new RangeError(`PtWavefront.encode: at most ${this.maxPassesPerEncode()} passes per call at maxDepth ${this.iterDepth()}`);
-    this.ioGroups ??= this.makeIoGroups(b);
+    // P3.5: one io bind group set per slab (the accumulator binding is the slab's sub-range); without tiles the one set of the film
+    const slabs: ({ y0: number; rows: number } | undefined)[] = this.tilePlan ? this.tilePlan.tiles : [undefined];
+    const slabGroups: Record<PtwfKernel, GPUBindGroup>[] = this.tilePlan ? (this.tileGroups ??= this.tilePlan.tiles.map((t) => this.makeIoGroups(b, t))) : [(this.ioGroups ??= this.makeIoGroups(b))];
     this.argsGroup ??= this.device.createBindGroup({ label: 'ptwf args', layout: this.layouts.args, entries: [{ binding: 0, resource: { buffer: this.argsBuffer } }] });
     this.emptyGroup ??= this.device.createBindGroup({ label: 'ptwf empty', layout: this.layouts.empty, entries: [] });
     const walkGroup = this.walkGroup;
     const sceneGroup = this.sceneGroup;
-    const ioGroups = this.ioGroups;
+    let ioGroups = slabGroups[0] as Record<PtwfKernel, GPUBindGroup>;
+    let slab: { y0: number; rows: number } | undefined;
     const argsGroup = this.argsGroup;
     const emptyGroup = this.emptyGroup;
     if (this.layouts.hooks && !this.hookGroup) {
@@ -780,14 +812,14 @@ export class PtWavefront {
     };
     if (!timer) pass = encoder.beginComputePass({ label: 'ptwf samples', timestampWrites });
     const gx = Math.ceil(this.width / 8);
-    const gy = Math.ceil(this.height / 8);
+    let gy = Math.ceil(this.height / 8);
     let offset = 0;
     const frame = !!this.options.integrator?.frame;
     const voOut = !!this.options.integrator?.volumes?.outputs;
     const record = (sampleIndex: number, iter: number): void => {
       offset = (this.slot % this.ringSlots) * this.slotBytes;
       this.slot++;
-      this.device.queue.writeBuffer(this.paramsBuffer, offset, this.paramsRecord(sampleIndex, iter));
+      this.device.queue.writeBuffer(this.paramsBuffer, offset, this.paramsRecord(sampleIndex, iter, slab));
       // the previous camera is read by the depth-0 shade only (the motion of the primary hit): one record per frame, at the slot of iteration 0
       if (frame && iter === 0 && this.frameParamsBuffer) this.device.queue.writeBuffer(this.frameParamsBuffer, offset, this.frameParamsRecord());
     };
@@ -802,7 +834,10 @@ export class PtWavefront {
       else if (kernel === 'shade' && hookGroup) pass.setBindGroup(3, hookGroup);
       else if (kernel === 'shadow' && hookRadianceGroup) pass.setBindGroup(3, hookRadianceGroup);
     };
-    for (let i = 0; i < passes; i++) {
+    for (let i = 0; i < passes; i++) for (let t = 0; t < slabs.length; t++) {
+      slab = slabs[t];
+      ioGroups = slabGroups[t] as Record<PtwfKernel, GPUBindGroup>;
+      gy = Math.ceil((slab ? slab.rows : this.height) / 8);
       if (this.restir) {
         if (!this.camera) throw new Error('PtWavefront: setCamera() first');
         // P4.2a: the four ReSTIR passes run before the sample (same passes module as the megakernel's, same previous-camera rule); the camera kernel's jitter pair and the G-buffer's are the same sampler draw
@@ -839,8 +874,10 @@ export class PtWavefront {
         use('voFinish'); // the dims of the last iteration's record are the same: no extra uniform slot
         pass.dispatchWorkgroups(gx, gy);
       }
-      this.samples++;
-      this.lastEncodedCamera = this.camera;
+      if (t === slabs.length - 1) {
+        this.samples++;
+        this.lastEncodedCamera = this.camera;
+      }
     }
     if (!timer || open) pass.end();
     timer?.resolve(encoder);
@@ -860,7 +897,7 @@ export class PtWavefront {
     if (!this.walkGroup || !this.sceneGroup) throw new Error('PtWavefront: setScene() first');
     const b = this.buffers;
     if (!b) throw new Error('PtWavefront: setFilm() first');
-    if (this.nanovdb?.update(encoder)) this.ioGroups = null; // the pool's buffer was replaced
+    if (this.nanovdb?.update(encoder)) this.ioGroups = this.tileGroups = null; // the pool's buffer was replaced
     this.ioGroups ??= this.makeIoGroups(b);
     this.argsGroup ??= this.device.createBindGroup({ label: 'ptwf args', layout: this.layouts.args, entries: [{ binding: 0, resource: { buffer: this.argsBuffer } }] });
     this.emptyGroup ??= this.device.createBindGroup({ label: 'ptwf empty', layout: this.layouts.empty, entries: [] });
@@ -1002,10 +1039,10 @@ export class PtWavefront {
     this.lastFinish = { chunks, iterations: this.iterBase - startIter, ms: performance.now() - t0 };
   }
 
-  private makeIoGroups(b: NonNullable<PtWavefront['buffers']>): Record<PtwfKernel, GPUBindGroup> {
+  private makeIoGroups(b: NonNullable<PtWavefront['buffers']>, slab?: { y0: number; rows: number }): Record<PtwfKernel, GPUBindGroup> {
     const resources: Record<number, GPUBindingResource | undefined> = {
       0: { buffer: this.paramsBuffer, offset: 0, size: PT_PARAMS_BYTES },
-      1: { buffer: b.accum },
+      1: slab ? { buffer: b.accum, offset: slab.y0 * this.width * 16, size: slab.rows * this.width * 16 } : { buffer: b.accum },
       2: this.fuzzTable ? { buffer: this.fuzzTable } : undefined,
       3: { buffer: b.state },
       4: { buffer: b.hit },

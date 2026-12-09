@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PTWF_INIT, PTWF_LIVE, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP, ptwfArgsStart, ptwfArgsStep, ptwfBlockSortPositions, ptwfBufferBytes, ptwfDispatchesPerSample, ptwfGroups, ptwfHasNext, ptwfHitSortKey, ptwfLodClass, ptwfOrderedAppend, ptwfPackDepth, ptwfQueueOffsets, ptwfRefillDecision, ptwfRecordsPerSample, ptwfRaySortKey, ptwfSampleOf, ptwfSlot, ptwfStateBytes, ptwfSubgroupAppend, ptwfUnpackDepth } from './layout.ts';
+import { PTWF_INIT, PTWF_LIVE, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP, ptwfArgsStart, ptwfArgsStep, ptwfBlockSortPositions, ptwfBufferBytes, ptwfDispatchesPerSample, ptwfGroups, ptwfHasNext, ptwfHitSortKey, ptwfLodClass, ptwfMaxBytesPerPath, ptwfOrderedAppend, ptwfPlanTiles, ptwfTileRowStep, ptwfPackDepth, ptwfQueueOffsets, ptwfRefillDecision, ptwfRecordsPerSample, ptwfRaySortKey, ptwfSampleOf, ptwfSlot, ptwfStateBytes, ptwfSubgroupAppend, ptwfUnpackDepth } from './layout.ts';
 
 describe('wavefront layout (P3.1)', () => {
   it('path state is 64 B plain and 80 B with a medium or textures, under the 96 B budget', () => {
@@ -283,4 +283,57 @@ t2('params ring grows only for samples deeper than it', () => {
   e2(ringSlotsFor(recordsFor(RING - 2))).toBe(RING);
   e2(ringSlotsFor(recordsFor(4096))).toBe(4098);
   e2(ringSlotsFor(recordsFor(16383 + 16))).toBe(recordsFor(16383 + 16));
+});
+
+describe('tile / slab planner (P3.5)', () => {
+  const lim = { maxBinding: 128 * 2 ** 20, offsetAlign: 256, bytesPerPath: 64 };
+  it('a film that fits is one slab', () => {
+    const p = ptwfPlanTiles({ ...lim, width: 512, height: 512 });
+    expect(p.tiles).toEqual([{ y0: 0, rows: 512 }]);
+    expect(p.maxPaths).toBe(512 * 512);
+  });
+  it('4K at 64 B state: the limit, not the film, sets the slab height; slabs cover the film exactly once', () => {
+    const p = ptwfPlanTiles({ ...lim, width: 3840, height: 2160 });
+    expect(p.tiles.length).toBeGreaterThan(1);
+    expect(p.maxPaths * 64).toBeLessThanOrEqual(lim.maxBinding);
+    expect(p.rows % ptwfTileRowStep(3840, 256)).toBe(0);
+    let y = 0;
+    for (const t of p.tiles) {
+      expect(t.y0).toBe(y);
+      expect(t.rows).toBeGreaterThan(0);
+      y += t.rows;
+    }
+    expect(y).toBe(2160);
+  });
+  it('every slab start is a multiple of the offset alignment (odd widths need a coarser row step)', () => {
+    for (const width of [1, 7, 130, 253, 1000, 3841]) {
+      const p = ptwfPlanTiles({ ...lim, width, height: 700, rows: 37 });
+      for (const t of p.tiles) expect((t.y0 * width * 16) % 256).toBe(0);
+      expect(p.tiles.reduce((n, t) => n + t.rows, 0)).toBe(700);
+    }
+    expect(ptwfTileRowStep(253, 256)).toBe(16);
+    expect(ptwfTileRowStep(8, 256)).toBe(2);
+    expect(ptwfTileRowStep(256, 256)).toBe(1);
+  });
+  it('a requested height rounds to the step; a remainder slab can be odd; maxPaths caps a slab', () => {
+    const a = ptwfPlanTiles({ ...lim, width: 253, height: 131, rows: 50 });
+    expect(a.rows).toBe(48);
+    expect(a.tiles.map((t) => t.rows)).toEqual([48, 48, 35]);
+    const b = ptwfPlanTiles({ ...lim, width: 253, height: 131, rows: 5 });
+    expect(b.rows).toBe(16); // below the step: rounded up, it still fits
+    const c = ptwfPlanTiles({ ...lim, width: 130, height: 77, maxPaths: 2000 });
+    expect(c.maxPaths).toBeLessThanOrEqual(2000);
+    expect(c.rows).toBe(8);
+    expect(c.tiles[c.tiles.length - 1]?.rows).toBe(5);
+    expect(ptwfPlanTiles({ ...lim, width: 64, height: 64, rows: 500 }).tiles).toEqual([{ y0: 0, rows: 64 }]);
+  });
+  it('refuses a film whose single aligned row does not fit', () => {
+    expect(() => ptwfPlanTiles({ ...lim, width: 253, height: 100, maxPaths: 1000 })).toThrow(RangeError);
+    expect(() => ptwfPlanTiles({ ...lim, width: 0, height: 10 })).toThrow(RangeError);
+  });
+  it('bytes per path is the largest per-path binding', () => {
+    expect(ptwfMaxBytesPerPath({ medium: false, textures: false })).toBe(64);
+    expect(ptwfMaxBytesPerPath({ medium: false, textures: true })).toBe(80);
+    expect(ptwfMaxBytesPerPath({ medium: false, textures: false, volumes: true })).toBe(80);
+  });
 });

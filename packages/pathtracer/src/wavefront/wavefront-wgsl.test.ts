@@ -41,6 +41,9 @@ const variants: Record<string, Parameters<typeof ptWavefrontBuild>[1]> = {
   'vol-grid-brick': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick' } } },
   'vol-tex-refill': { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { volumes: volHomog }, refill: 'ordered', layers: 2, appends: 'subgroup' },
   spectral: { format: {}, layout, integrator: { spectral: true } },
+  // P3.5: tile / slab mode
+  tiles: { format: {}, layout, tiles: true },
+  'tiles-tex-vol-bn': { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { volumes: volHomog, sampler: 'bluenoise' }, tiles: { rows: 64 } },
   'spectral-tex-env-refill': { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { spectral: true, envMap: true, envSampling: 'importance' }, refill: 'batch' },
   'spectral-pbr-albedo': { format: {}, layout, integrator: { spectral: true, materials: { features: feat, layered: { layering: 'albedo' } } } } as never,
 };
@@ -58,6 +61,29 @@ describe('wavefront WGSL (P3.1)', () => {
       }
     });
   }
+
+  it('tile mode (P3.5) reads the slab row and the film height from the params record; without it the text has neither', () => {
+    const raw = { prune: false, shortenNames: false, minify: false };
+    const off = ptWavefrontBuild(caps, { ...variants.plain!, ...raw });
+    const on = ptWavefrontBuild(caps, { ...variants.plain!, tiles: true, ...raw });
+    for (const k of ['camera', 'shade'] as const) {
+      expect(off[k].code).not.toContain('ptParams.origin.w');
+      expect(on[k].code, k).toContain('u32(ptParams.origin.w)');
+    }
+    expect(on.camera.code).toContain('ptParams.right.w');
+    expect(off.camera.code).not.toContain('ptParams.right.w');
+    // the untiled kernels are the same text whether or not the option exists in the config object
+    expect(ptWavefrontBuild(caps, { ...variants.plain!, tiles: false, ...raw }).camera.code).toBe(off.camera.code);
+  });
+
+  it('tile mode refuses what is indexed by the film pixel or lives in the accumulator tail, and refill / layers', () => {
+    const tiled = { ...variants.plain!, tiles: true };
+    expect(() => ptWavefrontBuild(caps, { ...tiled, refill: true })).toThrow(/tiles needs the plain scheduler/);
+    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { aovs: true } })).toThrow(/tiles does not support integrator.aovs/);
+    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { counters: true } })).toThrow(/integrator.counters/);
+    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { frame: true } })).toThrow(/integrator.frame/);
+    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { primary: 'vbuffer' } })).toThrow(/vbuffer/);
+  });
 
   it('the shade kernel is smaller than the megakernel (no walk code), intersect and shadow are walk only', () => {
     const wf = ptWavefrontKernelBytes(ptWavefrontBuild(caps, variants.plain!));
