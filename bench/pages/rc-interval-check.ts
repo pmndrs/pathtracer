@@ -29,6 +29,7 @@ import {
   RtBatchTracer,
   RtIntervalTracer,
   bundleDirection,
+  intervalCellIndex,
   buildSceneCopy,
   cascadeEnd,
   cascadeIndex,
@@ -106,6 +107,8 @@ const tally = {
   probeRays: 0,
   probeDiff: 0,
   probeFail: 0,
+  mortonRays: 0,
+  mortonFail: 0,
   helperFail: 0,
   shadedRays: 0,
   shadedFail: 0,
@@ -254,6 +257,8 @@ interface Tracers {
   openIndirect: RtIntervalTracer;
   probes: RtIntervalTracer;
   probesIndirect: RtIntervalTracer;
+  probesMorton: RtIntervalTracer;
+  probesMortonIndirect: RtIntervalTracer;
 }
 
 async function makeTracers(device: GPUDevice, caps: Caps, format: Format): Promise<Tracers> {
@@ -269,6 +274,8 @@ async function makeTracers(device: GPUDevice, caps: Caps, format: Format): Promi
     openIndirect: await make({ source: 'rays', output: 'hit', indirect: true }),
     probes: await make({ source: 'probes', output: 'hit' }),
     probesIndirect: await make({ source: 'probes', output: 'hit', indirect: true }),
+    probesMorton: await make({ source: 'probes', output: 'hit', order: 'morton' }),
+    probesMortonIndirect: await make({ source: 'probes', output: 'hit', order: 'morton', indirect: true }),
   };
 }
 
@@ -489,15 +496,15 @@ async function checkProbes(device: GPUDevice, scene: TraceTestScene, sets: RaySe
   // expected: rays source on the open-low tracer; a probe with scale 0 is skipped (miss), which an empty interval also gives (tMax 0 < tMin)
   const expected = await runRays(device, tr.open, gpuScene, packRays(rays.map((r, i) => (Math.floor(i / D) % 7 === 0 ? { ...r, tMin: 1, tMax: 0 } : r))));
   const exp = readHits(expected, rays.length);
-  const run = async (tracer: RtIntervalTracer, indirect: boolean): Promise<ArrayBuffer> => {
+  const run = async (tracer: RtIntervalTracer, indirect: boolean, dirs = N): Promise<ArrayBuffer> => {
     const probes = upload(device, positions);
-    const results = empty(device, rays.length * tracer.resultBytes);
+    const results = empty(device, probeCount * dirs * dirs * tracer.resultBytes);
     const counts = indirect ? upload(device, new Uint32Array([probeCount + 99, probeCount, 0, 0])) : null;
     tracer.beginFrame();
     const encoder = device.createCommandEncoder();
-    tracer.encode(encoder, gpuScene, { source: probes, results, count: counts ? { buffer: counts, word: 1, capacity: probeCount } : probeCount, interval: { t0, t1 }, directions: N, jitter });
+    tracer.encode(encoder, gpuScene, { source: probes, results, count: counts ? { buffer: counts, word: 1, capacity: probeCount } : probeCount, interval: { t0, t1 }, directions: dirs, jitter });
     device.queue.submit([encoder.finish()]);
-    const data = await readBack(device, results, rays.length * tracer.resultBytes);
+    const data = await readBack(device, results, probeCount * dirs * dirs * tracer.resultBytes);
     for (const buffer of [probes, results, counts]) buffer?.destroy();
     return data;
   };
@@ -536,6 +543,32 @@ async function checkProbes(device: GPUDevice, scene: TraceTestScene, sets: RaySe
       note('probe-indirect', `${label}: indirect probes differ from direct at word ${w}`);
       break;
     }
+  }
+
+  // order 'morton' (P5.rc6): the same results, permuted inside each probe. Every record (bit for bit) of the row-order run must sit at the
+  // Z-order index of its cell in the morton run, for 4 x 4 (D = 16: less than a workgroup), 8 x 8 and 16 x 16 (D = 256) bundles.
+  for (const dirs of [4, 8, 16]) {
+    const D2 = dirs * dirs;
+    const rowRun = new Uint32Array(dirs === N ? direct : await run(tr.probes, false, dirs));
+    const mortonRun = new Uint32Array(await run(tr.probesMorton, false, dirs));
+    const mortonIndirect = new Uint32Array(await run(tr.probesMortonIndirect, true, dirs));
+    const words = tr.probes.resultBytes / 4;
+    let bad = 0;
+    for (let p = 0; p < probeCount && bad < 4; p++)
+      for (let y = 0; y < dirs; y++)
+        for (let x = 0; x < dirs; x++) {
+          const a = (p * D2 + y * dirs + x) * words;
+          const b = (p * D2 + intervalCellIndex('morton', x, y, dirs)) * words;
+          tally.mortonRays++;
+          for (let k = 0; k < words; k++) {
+            if (rowRun[a + k] !== mortonRun[b + k] || mortonRun[b + k] !== mortonIndirect[b + k]) {
+              bad++;
+              note('morton', `${label}: N=${dirs} probe ${p} cell (${x}, ${y}) word ${k}: row ${rowRun[a + k]} morton ${mortonRun[b + k]} morton-indirect ${mortonIndirect[b + k]}`);
+              break;
+            }
+          }
+        }
+    if (bad > 0) tally.mortonFail++;
   }
 }
 
@@ -832,8 +865,9 @@ try {
   }
   metrics.kernel_bytes_rays_hit = Math.max(...[...tracerByFormat.values()].map((t) => t.open.kernelBytes));
   metrics.kernel_bytes_probes_hit = Math.max(...[...tracerByFormat.values()].map((t) => t.probes.kernelBytes));
+  metrics.kernel_bytes_probes_morton = Math.max(...[...tracerByFormat.values()].map((t) => t.probesMorton.kernelBytes));
 
-  const failing = ['cpuMismatch', 'outside', 'partition', 'exactFail', 'outputFail', 'probeFail', 'helperFail', 'shadedFail'] as const;
+  const failing = ['cpuMismatch', 'outside', 'partition', 'exactFail', 'outputFail', 'probeFail', 'mortonFail', 'helperFail', 'shadedFail'] as const;
   const failures = failing.filter((key) => tally[key] > 0).map((key) => `${key}: ${tally[key]}`);
   await drainDevice(device);
   if (deviceErrors.length) failures.push(`device errors: ${deviceErrors.join('; ')}`);

@@ -10,7 +10,8 @@
  *    and a direction bundle of `directions x directions` equal-area octahedral cells per probe. The ray `i` is probe `i / D`, cell
  *    `i % D` (D = directions^2, cell = (c % directions, c / directions)): a workgroup of 64 is one probe's directions when D >= 64
  *    (one origin, neighbouring directions: coherent rays, no ray buffer traffic) and the results come out in (probe, cell) order,
- *    ready for a merge that reads a probe's cells contiguously. The interval is `(t0, t1] * scale` from the dispatch.
+ *    ready for a merge that reads a probe's cells contiguously. With `order: 'morton'` (P5.rc6) the cell is the Z-order decode of `c`
+ *    instead (directions a power of two): the same results, permuted inside each probe, so the four children of a cell are one contiguous run. The interval is `(t0, t1] * scale` from the dispatch.
  *
  * Outputs (`output`): `hit` (the 40 / 24 B closest-hit record, as `RtBatchTracer`), `distance` (one f32 per ray, `RT_MISS_T` = no hit
  * in the interval), `visible` (one u32, 1 = nothing in the interval; an any-hit walk) or `shaded` (one `vec4f` per ray: rtShade's
@@ -32,7 +33,7 @@ import type { TextureLayout } from '../scene/texture.ts';
 import type { RtShadeMode, RtShadeOptions } from '../shade/shade.ts';
 import { RAY_BYTES, HIT_BYTES, HIT_COMPACT_BYTES, DEFAULT_BATCH_WORKGROUP_SIZE, type BatchWorkgroupSize } from './constants.ts';
 import { rtSceneBindGroupEntries, withBindings, type RtIndirectCount } from './batch.ts';
-import type { IntervalConvention } from './interval.ts';
+import { isPow2Cells, type IntervalConvention, type IntervalOrder } from './interval.ts';
 import { rtModuleWgsl, rtWalkEntries, sceneFormatOf, type ResolvedSceneFormat, type RtModuleOptions, type SceneFormat } from './modules.ts';
 import { dispatchGrid } from './records.ts';
 import { rtCreateComputePipelineAsync } from './wgsl-source-map.ts';
@@ -57,6 +58,11 @@ export interface IntervalKernelOptions extends SceneFormat {
   output: IntervalOutput;
   /** `open-low` (t0, t1] (default, the Split RC convention) or `closed-low` [t0, t1). */
   convention?: IntervalConvention;
+  /**
+   * `probes` source: order of one probe's results. `row` (default) = `y * directions + x`; `morton` = the Z-order index of the cell
+   * (`directions` must be a power of two; checked at dispatch). The same set of results, permuted inside each probe: see `IntervalOrder`.
+   */
+  order?: IntervalOrder;
   workgroupSize?: BatchWorkgroupSize;
   /** The item count (rays, or probes) comes from a GPU buffer (`RtIndirectCount`). Default false. */
   indirect?: boolean;
@@ -81,6 +87,7 @@ export interface ResolvedIntervalOptions {
   source: IntervalSource;
   output: IntervalOutput;
   convention: IntervalConvention;
+  order: IntervalOrder;
   workgroupSize: BatchWorkgroupSize;
   indirect: boolean;
   hitRecord: 'full' | 'compact';
@@ -92,10 +99,12 @@ export interface ResolvedIntervalOptions {
 export function resolveIntervalOptions(o: IntervalKernelOptions): ResolvedIntervalOptions {
   if (o.output === 'shaded' && !o.scene) throw new RangeError("rt interval: output 'shaded' needs the scene copy layout (options.scene)");
   if (o.output !== 'shaded' && (o.scene || o.shade || o.hooksWgsl)) throw new RangeError("rt interval: scene / shade / hooksWgsl apply to output 'shaded' only");
+  if (o.order === 'morton' && o.source !== 'probes') throw new RangeError("rt interval: order 'morton' applies to the probes source (a rays source has no cells)");
   return {
     source: o.source,
     output: o.output,
     convention: o.convention ?? 'open-low',
+    order: o.order ?? 'row',
     workgroupSize: o.workgroupSize ?? DEFAULT_BATCH_WORKGROUP_SIZE,
     indirect: o.indirect ?? false,
     hitRecord: o.hitRecord ?? 'full',
@@ -176,6 +185,21 @@ const HIT_STRUCT_COMPACT = `struct RtIntervalHit {
     bary: vec2f,
 }`;
 
+/** Inverse Z-order of a cell index (twin: `mortonDecode2`); only emitted for `order: 'morton'`. */
+const MORTON_DECODE_WGSL = `
+fn rtIvMortonCompact(v: u32) -> u32 {
+    var w = v & 0x55555555u;
+    w = (w ^ (w >> 1u)) & 0x33333333u;
+    w = (w ^ (w >> 2u)) & 0x0f0f0f0fu;
+    w = (w ^ (w >> 4u)) & 0x00ff00ffu;
+    return (w ^ (w >> 8u)) & 0x0000ffffu;
+}
+
+fn rtIvMortonDecode(m: u32) -> vec2u {
+    return vec2u(rtIvMortonCompact(m), rtIvMortonCompact(m >> 1u));
+}
+`;
+
 /** The kernel text appended to the module. No preprocessor directives: the caller must not run it through `buildWgsl` again. */
 export function rtIntervalEntryWgsl(o: ResolvedIntervalOptions): string {
   const wg = o.workgroupSize;
@@ -225,7 +249,7 @@ export function rtIntervalEntryWgsl(o: ResolvedIntervalOptions): string {
     let c = i - p * d;
     let probe = rtIvSource[p];
     let origin = probe.xyz;
-    let direction = rtOctEqualAreaDecode((vec2f(f32(c % rtIv.dirs), f32(c / rtIv.dirs)) + rtIv.jitter) / f32(rtIv.dirs));
+    let direction = rtOctEqualAreaDecode((${o.order === 'morton' ? 'vec2f(rtIvMortonDecode(c))' : 'vec2f(f32(c % rtIv.dirs), f32(c / rtIv.dirs))'} + rtIv.jitter) / f32(rtIv.dirs));
     let t0 = rtIv.t0 * probe.w;
     let t1 = rtIv.t1 * probe.w;
     let live = probe.w > 0.0;
@@ -252,7 +276,7 @@ struct RtIntervalParams {
     jitter: vec2f,
     pad: vec2f,
 }
-${o.output === 'hit' ? (o.hitRecord === 'full' ? HIT_STRUCT_FULL : HIT_STRUCT_COMPACT) + '\n' : ''}
+${o.output === 'hit' ? (o.hitRecord === 'full' ? HIT_STRUCT_FULL : HIT_STRUCT_COMPACT) + '\n' : ''}${probes && o.order === 'morton' ? MORTON_DECODE_WGSL : ''}
 @group(1) @binding(0) var<uniform> rtIv: RtIntervalParams;
 @group(1) @binding(1) var<storage, read> rtIvSource: ${sourceDeclaration(o)};
 @group(1) @binding(2) var<storage, read_write> rtIvOut: ${resultDeclaration(o)};
@@ -505,6 +529,7 @@ export class RtIntervalTracer {
       directions = job.directions ?? 0;
       if (!Number.isInteger(directions) || directions < 1) throw new RangeError(`${this.label}: probes need job.directions (cells per axis, >= 1)`);
       if (!job.interval) throw new RangeError(`${this.label}: probes need job.interval { t0, t1 }`);
+      if (o.order === 'morton' && !isPow2Cells(directions)) throw new RangeError(`${this.label}: order 'morton' needs a power-of-two job.directions, got ${directions}`);
     } else if (job.interval || job.directions) {
       throw new RangeError(`${this.label}: the rays source takes its interval from each ray; job.interval / job.directions apply to probes`);
     }
