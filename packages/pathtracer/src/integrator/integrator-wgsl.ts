@@ -71,7 +71,7 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    * `'uniform'` (sphere; NEE with MIS), `'importance'` (an environment map sampled by its luminance; needs `envMap`, otherwise the
    * same as uniform) or `'none'` (pbrt's `allowIncompletePDF` for a uniform sky: BSDF sampling only for it). Default 'uniform'.
    */
-  envSampling?: 'uniform' | 'importance' | 'none';
+  envSampling?: 'uniform' | 'importance' | 'compensated' | 'none';
   /**
    * The scene copy was built with `lightSelection: 'grid'` (R5, raytracer light-grid.ts): next-event estimation picks its light with `rtSampleLightAt(u, p)` (the cell of the shading point mixed with the global
    * table) and the MIS weight of a BSDF-sampled emitter uses `rtLightPmfAt(index, prevP)`, the pmf at the previous shading point. Needs the matching scene copy (`ptSceneOptions` sets it); not combined with `restir` or `volumes`
@@ -272,6 +272,12 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    */
   lightTree?: boolean;
   /**
+   * Guide-table light pick (P2.35): `rtSampleLight` reads the scene copy's CDF + guide table instead of the alias table (light-guide.ts). The scene copy must be built with
+   * `lightSampler: 'guide'` (`setScene` checks); same probabilities and pmf, so every consumer (NEE, MIS, ReSTIR, volumes) is unchanged. Not part of the resolved options (it only
+   * changes the scene module). Both schedulers. Default false: kernel text unchanged.
+   */
+  lightGuide?: boolean;
+  /**
    * P5, MaterialX approach (b): per-material WGSL generated from MaterialX graphs (`materialx/wgsl.ts`, `mtlxProgramsWgsl`). `wgsl` is the generated text (`ptMtlxApply`, and
    * `ptMtlxNormal` when `normal`); the kernel calls `ptMtlxApply` after the texture lookups of the hit and `ptMtlxNormal` for the shading normal. Needs `textures` (uv,
    * position, tangent, texture lookups). Default null: no MaterialX code, the kernel text is unchanged. Alpha cut-outs and shadow rays do not see a generated opacity.
@@ -324,7 +330,7 @@ export interface ResolvedIntegratorOptions {
   throughputCutoff: number;
   accumulate: boolean;
   nee: boolean;
-  envSampling: 'uniform' | 'importance' | 'none';
+  envSampling: 'uniform' | 'importance' | 'compensated' | 'none';
   envMap: boolean;
   envSampler: EnvSampler;
   texturedEmitters: boolean;
@@ -453,6 +459,9 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   if (o.lightGrid && o.lightTree) throw new Error('integrator.lightGrid and integrator.lightTree are exclusive (each has its own scene copy section; one lightSelection)');
   if (o.lightTree && o.restir) throw new Error('integrator.lightTree does not combine with restir (the reservoir candidates are picked from the alias table; leave lightSelection on the alias strategies there)');
   if (o.lightTree && o.volumes) throw new Error('integrator.lightTree does not combine with volumes (the scattering vertices pick lights from the alias table, so the surface MIS weights would not match)');
+  if (o.envSampling === 'compensated' && o.restir) throw new Error("integrator.envSampling 'compensated' does not combine with restir (the reservoir candidates have no BSDF-sampled partner to cover the sky the compensated pdf leaves at zero)");
+  if (o.envSampling === 'compensated' && o.envSampler && o.envSampler !== 'cdf') throw new Error("integrator.envSampling 'compensated' needs envSampler 'cdf' (the compensated table is built on the CDF layout)");
+  if (o.lightGuide && (o.lightGrid || o.lightTree)) throw new Error('integrator.lightGuide does not combine with lightGrid or lightTree (each has its own scene copy section and its own pick; one light selection)');
   const spectral = resolveSpectralOptions(o.spectral);
   if (o.materials?.weightBlend === 'stochastic') {
     // V610: the ReSTIR target / G-buffer would need the vertex's pick, and the reduced adapter (materialLod 'secondary') keeps the 0.5 thresholds

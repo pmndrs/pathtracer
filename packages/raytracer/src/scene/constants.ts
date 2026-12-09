@@ -171,6 +171,10 @@ export const SCENE_FLAG = {
   extTextures: 4,
   /** The scene copy carries a light tree (P2.35, `lightSelection: 'tree'`, light-tree.ts) right after the light records. Exclusive with the light grid (one `lightSelection`). */
   lightTree: 8,
+  /** The scene copy carries a guide-table light CDF (P2.35, `lightSampler: 'guide'`, light-guide.ts) right after the light records. */
+  lightGuide: 16,
+  /** The environment map's sampling table is pbrt's compensated distribution (P2.8a item 2, `envCompensated`): a kernel must be built with `integrator.envSampling: 'compensated'`. */
+  envCompensated: 32,
 } as const;
 
 /**
@@ -276,6 +280,8 @@ export const LIGHT_WORD = {
   sunSolidAngle: 6,
   envScale: 4,
   envRotation: 5,
+  /** Compensated environment sampling (env-map.ts): the f32 luminance subtracted from every texel before it becomes a sampling weight; 0 = plain importance sampling. */
+  envCompensation: 6,
   edge2: 8,
   pmf: 11,
   normal: 12,

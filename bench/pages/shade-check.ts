@@ -13,7 +13,10 @@
  *     expectation, an independent estimator).
  *  5. Throughput (best effort): Mrays/s of flat / lambert / full over Cornell primary hits, wall clock, no readback inside the timed region.
  *
- * Args: rays=4096 (per twin case)  tol=2e-3  mc=262144 (Monte Carlo samples)  spp=1024 (path-tracer comparison)  perf=1 (0 skips section 5)
+ *  4b. Environment map (P2.8a item 5): `rtShade` with `scene.envMap` on env-sphere (no copper): twin for the three env samplers, then the path tracer at maxDepth 1
+ *     with the map, and the same shade without the map (the old constant mean) as the size of the error that item removes. `env=0` skips it.
+ *
+ * Args: env=1 (0 skips 4b)  rays=4096 (per twin case)  tol=2e-3  mc=262144 (Monte Carlo samples)  spp=1024 (path-tracer comparison)  perf=1 (0 skips section 5)
  */
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type TraceSceneBuffers } from '@pmndrs/bvh';
 import {
@@ -52,7 +55,8 @@ import { PtMegakernel, ptShadeBsdfHook, ptBsdfAdapterWgsl, ptBsdfEval, ptBsdfFro
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import { sceneDescToCopyInput } from '../scenes/to-scene-copy.ts';
-import { cornell, quadLight } from '../scenes/tier0/index.ts';
+import { cornell, envSphere, quadLight } from '../scenes/tier0/index.ts';
+import { readPFM } from '../metrics/pfm.ts';
 import { QUAD_LIGHT } from '../scenes/tier0/quad-light.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 
@@ -182,6 +186,8 @@ interface HarnessOptions {
   name: string;
   shade?: RtShadeOptions;
   extraWgsl?: string;
+  /** Compile the environment map into the scene module (`scene.envMap`, P2.8a item 5). */
+  envMap?: boolean;
 }
 
 /** Scene copy binding (P3.11, page arg `packing=split|packed`, default: the library default, packed since D32): every harness of the page uses it. */
@@ -230,7 +236,7 @@ class Harness {
     const copy = buildSceneCopy({ ...input, options: { ...input.options, surface: { ...input.options?.surface, positions: true } } });
     const buffers = uploadSceneCopy(device, copy, { label: `${o.name} scene`, packing: PACKING });
     const format = sceneFormatOf(trace);
-    const module = rtModuleWgsl(caps, { ...format, rayMasks: false, traceSlot: { group: 0, firstBinding: 0 }, scene: { slot: { group: 1, firstBinding: 0 }, layout: copy.layout, packing: PACKING }, shade: o.shade ?? true });
+    const module = rtModuleWgsl(caps, { ...format, rayMasks: false, traceSlot: { group: 0, firstBinding: 0 }, scene: { slot: { group: 1, firstBinding: 0 }, layout: copy.layout, packing: PACKING, ...(o.envMap ? { envMap: true } : {}) }, shade: o.shade ?? true });
     const ptParts = o.shade?.bsdf === 'external' ? `${stripWgslComments(ptBsdfWgsl({}))}\n${ptBsdfAdapterWgsl()}\n` : '';
     const code = rtMinifyWgsl(PACKING === 'packed' ? rtPackSceneAccess(`${module}\n${ptParts}${o.extraWgsl ?? ''}\n${KERNEL}`) : `${module}\n${ptParts}${o.extraWgsl ?? ''}\n${KERNEL}`);
     const COMPUTE = 0x4;
@@ -445,7 +451,7 @@ function compareToTwin(label: string, h: Harness, rays: Float32Array, u: Float32
     const dir: V3 = [rays[i * 8 + 4] as number, rays[i * 8 + 5] as number, rays[i * 8 + 6] as number];
     const uu: V3 = [u[i * 4] as number, u[i * 4 + 1] as number, u[i * 4 + 2] as number];
     if ((g[11] as number) < 0) {
-      const miss = shadeMiss(h.copy, dir, { sunVisible: options.sunVisible ?? false });
+      const miss = shadeMiss(h.copy, dir, { sunVisible: options.sunVisible ?? false, envMap: options.envMap ?? false });
       for (let c = 0; c < 3; c++) {
         const e = rel(g[c] as number, miss[c] as number, floor);
         r.maxRel = Math.max(r.maxRel, e);
@@ -744,6 +750,110 @@ async function checkAgainstPathTracer(device: GPUDevice, caps: Caps, spp: number
   h.destroy();
 }
 
+// ---- 4b. environment map (P2.8a item 5) -------------------------------------------------------------------------------
+
+/**
+ * `rtShade` with `scene.envMap` reads the environment MAP (a miss, and the radiance of the environment light samples) where it used to read the
+ * map's mean. Scene: `env-sphere` without the copper sphere (so Lambert is the whole material set), 96 x 64.
+ *  - twin: GPU against `shade()` for the three samplers (uniform over the sphere, cosine, luminance importance), primary rays, both modes that trace;
+ *  - path tracer: `rtShade` lambert (importance sampler, map on) against `PtMegakernel` maxDepth 1 with the same map: mean and per-pixel z;
+ *  - the same `rtShade` WITHOUT the map (the old behaviour: constant mean) against the path tracer, reported as the size of the item-5 error.
+ */
+async function checkEnvMap(device: GPUDevice, caps: Caps, count: number, tol: number, spp: number): Promise<void> {
+  const url = `/bench/assets/${(envSphere.environment as { path: string }).path}`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`environment ${url}: HTTP ${response.status}. Run: node bench/scenes/tier0/generate-assets.ts`);
+  const hdriMap = readPFM(await response.arrayBuffer());
+  const desc: SceneDesc = { ...envSphere, meshes: envSphere.meshes.filter((m) => m.material !== 'copper') };
+  const input = sceneDescToCopyInput(desc, { hdriMap });
+  for (const envSampling of ['uniform', 'cosine', 'importance'] as const) {
+    const options: RtShadeOptions = { envSampling, envMap: true };
+    const h = await Harness.create(device, caps, input, { name: `env-map ${envSampling}`, shade: options, envMap: true });
+    const { rays, u } = primaryRays(desc, count, rng(123));
+    for (const mode of ['lambert', 'full'] as const) {
+      const out = await h.shadeRays(rays, u, mode);
+      const r = compareToTwin(`env-map/${envSampling}`, h, rays, u, out, mode, {}, options, tol);
+      const key = `twin_envmap_${envSampling}_${mode}`;
+      metrics[`${key}_mismatch`] = r.mismatches;
+      metrics[`${key}_flips`] = r.flips;
+      metrics[`${key}_max_rel`] = r.maxRel;
+      metrics[`${key}_hits`] = r.hits;
+    }
+    if (envSampling === 'importance') metrics.kernel_bytes_envmap = h.wgslBytes;
+    h.destroy();
+  }
+
+  const width = 96;
+  const height = 64;
+  const camera = desc.camera as unknown as PtLookAtCamera;
+  const on = await Harness.create(device, caps, input, { name: 'env-map on', shade: { envSampling: 'importance', envMap: true }, envMap: true });
+  const off = await Harness.create(device, caps, input, { name: 'env-map off', shade: { envSampling: 'cosine' } });
+  const onImage = await on.accumulate(camera, width, height, 'lambert', spp, 3);
+  const offImage = await off.accumulate(camera, width, height, 'lambert', spp, 3);
+
+  const pt = await PtMegakernel.create(device, caps, { format: sceneFormatOf(on.trace), layout: on.copy.layout, scenePacking: PACKING, integrator: { envMap: true, envSampling: 'importance' }, label: 'pt maxDepth 1 env map' });
+  pt.setScene(on.trace, on.buffers);
+  pt.setFilm(width, height);
+  pt.setCamera(camera);
+  pt.setLimits({ maxDepth: 1 });
+  pt.setSeed(11);
+  {
+    const encoder = device.createCommandEncoder();
+    pt.reset(encoder);
+    device.queue.submit([encoder.finish()]);
+  }
+  for (let done = 0; done < spp; ) {
+    const n = Math.min(64, spp - done);
+    const encoder = device.createCommandEncoder();
+    pt.encode(encoder, n);
+    device.queue.submit([encoder.finish()]);
+    done += n;
+    await device.queue.onSubmittedWorkDone();
+  }
+  const reference = await pt.readImage();
+  const luma = (a: ArrayLike<number>, i: number) => 0.2126 * (a[i * 4] as number) + 0.7152 * (a[i * 4 + 1] as number) + 0.0722 * (a[i * 4 + 2] as number);
+
+  for (const [name, image] of [['on', onImage], ['off', offImage]] as const) {
+    let sumA = 0;
+    let sumB = 0;
+    let z2 = 0;
+    let zMax = 0;
+    let n = 0;
+    for (let i = 0; i < width * height; i++) {
+      const ya = luma(image.mean, i);
+      const yb = luma(reference.data, i);
+      sumA += ya;
+      sumB += yb;
+      const se = Math.sqrt(2) * (image.stdError[i] as number);
+      if (se > 1e-6) {
+        const z = (ya - yb) / se;
+        z2 += z * z;
+        zMax = Math.max(zMax, Math.abs(z));
+        n++;
+      } else if (Math.abs(ya - yb) > 1e-4 * (1 + yb)) {
+        z2 += 100;
+        n++;
+      }
+    }
+    const meanRel = sumA / sumB - 1;
+    const rms = Math.sqrt(z2 / Math.max(1, n));
+    metrics[`pt_envsphere_map_${name}_mean_rel_dev`] = meanRel;
+    metrics[`pt_envsphere_map_${name}_rms_z`] = rms;
+    metrics[`pt_envsphere_map_${name}_max_z`] = zMax;
+    // `on` is the check; `off` is the old behaviour and only reported (it must be clearly worse, or the map changed nothing).
+    if (name === 'on') {
+      const bad = Math.abs(meanRel) > 0.01 || rms > 2;
+      metrics.pt_envsphere_map_on_mismatch = bad ? 1 : 0;
+      if (bad) note(`pt env-sphere map on: mean rel dev ${meanRel}, rms z ${rms}`);
+    }
+  }
+  metrics.pt_envsphere_map_off_worse = Math.abs(metrics.pt_envsphere_map_off_mean_rel_dev as number) > 3 * Math.abs(metrics.pt_envsphere_map_on_mean_rel_dev as number) ? 1 : 0;
+  metrics.pt_envsphere_map_off_worse_mismatch = metrics.pt_envsphere_map_off_worse === 1 ? 0 : 1;
+  pt.destroy();
+  on.destroy();
+  off.destroy();
+}
+
 // ---- 5. throughput --------------------------------------------------------------------------------------------------
 
 async function throughput(device: GPUDevice, caps: Caps): Promise<void> {
@@ -793,6 +903,7 @@ try {
   await checkClosedForms(device, caps, mc);
   await abBsdf(device, caps, Math.max(count, 16384));
   await checkAgainstPathTracer(device, caps, spp);
+  if (numberArg(args, 'env', 1) !== 0) await checkEnvMap(device, caps, count, tol, spp);
   if (numberArg(args, 'perf', 1) !== 0) await throughput(device, caps);
   await drainDevice(device);
 

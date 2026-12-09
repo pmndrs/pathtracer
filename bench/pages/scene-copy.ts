@@ -6,13 +6,13 @@
  * on the GPU:
  *  - `rtMaterial` for every id (plus ids past the table and `RT_NO_MATERIAL`): every field, bit for bit against `readMaterial`;
  *  - `rtLight` for every emissive triangle, `rtSun`, `rtEnvironment`, `rtSceneInfo`: bit for bit;
- *  - `rtSampleLight` for stratified and random u: index and pmf identical to `sampleAlias`, the leftover u within 1e-5; the
+ *  - `rtSampleLight` for stratified and random u: index and pmf identical to `sampleAlias` (`sampler=guide`: `sampleGuide`, P2.35), the leftover u within 1e-5; the
  *    GPU's pick counts against power-proportional expectations;
  *  - `rtLightIndexOfHit` / `rtLightPmfOfHit` for every (instance, triangle) of the small scenes and a sample of the big one;
  *  - `rtSurface` (scene source) against `readSurfaceFromTable` (the same CPU decode the slice-1 table is tested with).
  * The module under test is the full inline module (bvh walk + core + scene copy), so a WGSL compile error anywhere fails the page.
  *
- * Args: scenes=cornell,quad-light,mixed,many-lights   lights=20000 (size of the stress scene)   packing=both|split|packed (P3.11: `packed` binds the
+ * Args: scenes=cornell,quad-light,mixed,many-lights   lights=20000 (size of the stress scene)   sampler=alias|guide (P2.35: the scene copies are built with `lightSampler` and the module with `lightGuide`; guide=K sets buckets, e.g. `sampler=guide guideBuckets=64`)   packing=both|split|packed (P3.11: `packed` binds the
  * scene copy as ONE storage buffer, header + table + data; every check above runs on both and must stay bit-exact; `tRaw` also reads raw table / data words)
  *   chunk=<log2> (P1.4e, V515): every check again with the data split over chunks of 2^log2 words (`chooseSceneCopyPacking`, both table placements): `rtSceneData0..K-1`
  *   bindings, one pick per word. The first and last word of every chunk are read raw on top of the random sample. A small scene needs a small log2 (the many-lights scene's data
@@ -41,6 +41,7 @@ import {
   rtSceneCopyBindGroupEntries,
   rtSceneCopyLayoutEntries,
   sampleAlias,
+  sampleGuide,
   type SceneCopyPacking,
   uploadSceneCopy,
   writeSceneCopy,
@@ -313,12 +314,13 @@ function manyLights(count: number): SceneCopyInput {
   return { meshes: [{ positions, indices, triangleMaterials }], instances: [{ meshIndex: 0, instanceIndex: 0, objectToWorld: matrix([0, 0, 0], 0, [1, 1, 1]), material: 0 }], materials, sun: { direction: [0, -1, 0], irradiance: [5, 5, 5] } };
 }
 
-function loadScene(name: string, lightsCount: number): { copy: SceneCopy; input: SceneCopyInput } {
-  if (name === 'cornell') return buildSceneCopyFromDesc(cornell, { copy: { surface: { positions: true } } });
-  if (name === 'quad-light') return buildSceneCopyFromDesc(quadLight);
+function loadScene(name: string, lightsCount: number, sampler: { lightSampler?: 'guide'; guideBuckets?: number }): { copy: SceneCopy; input: SceneCopyInput } {
+  if (name === 'cornell') return buildSceneCopyFromDesc(cornell, { copy: { surface: { positions: true }, ...sampler } });
+  if (name === 'quad-light') return buildSceneCopyFromDesc(quadLight, { copy: sampler });
   const input = name === 'mixed' ? mixedScene() : name === 'many-lights' ? manyLights(lightsCount) : null;
   if (!input) throw new Error(`unknown scene '${name}'`);
-  return { copy: buildSceneCopy(input), input };
+  const withSampler = { ...input, options: { ...input.options, ...sampler } };
+  return { copy: buildSceneCopy(withSampler), input: withSampler };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -485,7 +487,7 @@ async function checkScene(name: string, copy: SceneCopy, input: SceneCopyInput, 
     let wrongPmf = 0;
     let worstU = 0;
     for (let i = 0; i < n; i++) {
-      const cpu = sampleAlias(copy.alias, us[i] as number);
+      const cpu = copy.lightGuide ? sampleGuide(copy.lightGuide, copy.alias.pmf, us[i] as number) : sampleAlias(copy.alias, us[i] as number);
       const index = sampled[i * 4] as number;
       if (index !== cpu.index) wrongIndex++;
       if (sampled[i * 4 + 1] !== f32Bits(cpu.pmf)) wrongPmf++;
@@ -573,6 +575,9 @@ try {
   const lightsCount = numberArg(args, 'lights', 20000);
   const packingArg = args.packing ?? 'both';
   if (!['both', 'split', 'packed'].includes(packingArg)) throw new Error(`packing must be both, split or packed, got '${packingArg}'`);
+  const guide = args.sampler === 'guide';
+  if (args.sampler !== undefined && args.sampler !== 'alias' && !guide) throw new Error(`sampler must be alias or guide, got '${args.sampler}'`);
+  const sampler = guide ? { lightSampler: 'guide' as const, ...(args.guideBuckets ? { guideBuckets: numberArg(args, 'guideBuckets', 1) } : {}) } : {};
   const bases: Array<'split' | 'packed'> = packingArg === 'both' ? ['split', 'packed'] : [packingArg as 'split' | 'packed'];
   const chunkLog2 = args.chunk ? numberArg(args, 'chunk', 12) : undefined;
   const packings: string[] = chunkLog2 === undefined ? bases : bases.map((b) => `${b}:chunked${chunkLog2}`);
@@ -590,7 +595,7 @@ try {
   const runners = new Map<string, Runner>();
   let moduleBytes = 0;
   for (const name of sceneNames) {
-    const { copy, input } = loadScene(name, lightsCount);
+    const { copy, input } = loadScene(name, lightsCount, sampler);
     for (const base of bases) {
       // chunk=N: the packing is chosen per scene (K depends on the data), 'split:KxN' / 'packed:KxN'; the page's io group takes 2 more storage buffers (stageLimit 10: Chrome on Apple).
       const packing: SceneCopyPacking = chunkLog2 === undefined ? base : chooseSceneCopyPacking(device, copy, { base, chunkWordsLog2: chunkLog2, otherStorageBuffers: 2, stageLimit: Math.min(10, device.limits.maxStorageBuffersPerShaderStage) });
@@ -598,7 +603,7 @@ try {
       let runner = runners.get(key);
       if (!runner) {
         // The full inline module: bvh walk (never called here), core, scene copy at group 2, then the test kernels (rewritten for the packed binding).
-        const code = rtModuleWgsl(caps, { scene: { slot: { group: 2, firstBinding: 0 }, layout: copy.layout, packing } }) + rtApplyScenePacking(KERNELS, packing);
+        const code = rtModuleWgsl(caps, { scene: { slot: { group: 2, firstBinding: 0 }, layout: copy.layout, packing, ...(guide ? { lightGuide: true } : {}) } }) + rtApplyScenePacking(KERNELS, packing);
         runner = await makeRunner(device, code, packing);
         runners.set(key, runner);
         moduleBytes = Math.max(moduleBytes, runner.bytes);

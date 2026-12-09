@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SCENE_NONE } from '../scene/constants.ts';
+import { envMapLookup, envMapViewOfTable, buildEnvMapTable } from '../scene/env-map.ts';
 import { buildSceneCopy, type SceneCopy, type SceneCopyInput } from '../scene/scene-copy.ts';
 import { createMaterial } from '../scene/material.ts';
 import type { Vec3Tuple } from '../scene/lights.ts';
@@ -254,5 +255,83 @@ describe('builtin BSDF', () => {
       expect(s.pdf).toBeCloseTo(cos / Math.PI, 9);
       expect(Math.hypot(...s.wi)).toBeCloseTo(1, 9);
     }
+  });
+});
+
+describe('rtShade twin: environment map (P2.8a item 5)', () => {
+  // A 64 x 32 sky: bright zenith, dim horizon, a hot patch toward +x (so the map mean is a poor stand-in for any one direction).
+  const W = 64;
+  const H = 32;
+  const data = new Float32Array(W * H * 3);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const up = Math.cos((Math.PI * (j + 0.5)) / H);
+      const hot = i >= 28 && i < 36 && j >= 6 && j < 12 ? 40 : 0;
+      for (let c = 0; c < 3; c++) data[(j * W + i) * 3 + c] = Math.max(0, 0.1 + 1.5 * up * (c === 2 ? 1 : 0.7)) + hot;
+    }
+  }
+  const copy = buildSceneCopy({
+    meshes: [ceilingQuad(1, 1, 1).mesh],
+    instances: [{ meshIndex: 0, instanceIndex: 0, objectToWorld: ceilingQuad(1, 1, 1).matrix, material: 0, visible: false }],
+    materials: [{}],
+    environment: { radiance: [1, 1, 1], map: { width: W, height: H, channels: 3, data } },
+  });
+  const lights = { alias: copy.alias, lights: copy.lights, environmentLight: copy.environmentLight, data: copy.data };
+  const view = envMapViewOfTable(buildEnvMapTable({ width: W, height: H, channels: 3, data }));
+  const env = copy.lights[copy.environmentLight] as { radiance: number[] };
+
+  /** albedo/pi * the cosine integral of the bilinear map over the upper hemisphere (midpoint quadrature in theta/phi). */
+  function expectedLambert(): number[] {
+    const out = [0, 0, 0];
+    const n = 400;
+    for (let a = 0; a < n; a++) {
+      const theta = ((a + 0.5) / n) * (Math.PI / 2);
+      for (let b = 0; b < 2 * n; b++) {
+        const phi = ((b + 0.5) / (2 * n)) * 2 * Math.PI;
+        const l = envMapLookup(view, [Math.sin(theta) * Math.cos(phi), Math.cos(theta), Math.sin(theta) * Math.sin(phi)]);
+        const w = Math.cos(theta) * Math.sin(theta) * (Math.PI / 2 / n) * ((2 * Math.PI) / (2 * n));
+        for (let c = 0; c < 3; c++) out[c]! += l[c]! * w;
+      }
+    }
+    return out.map((v) => (0.5 / Math.PI) * v);
+  }
+
+  it('a miss reads the map along the direction when envMap is on, the constant mean otherwise', () => {
+    const d: Vec3Tuple = [0, 1, 0];
+    const on = shadeMiss(lights, d, { envMap: true });
+    const l = envMapLookup(view, d);
+    for (let c = 0; c < 3; c++) expect(on[c]).toBeCloseTo(l[c]!, 6);
+    const off = shadeMiss(lights, d, {});
+    expect(off).toEqual([env.radiance[0], env.radiance[1], env.radiance[2]]);
+    expect(Math.abs(on[1]! / off[1]! - 1)).toBeGreaterThan(0.1);
+  });
+
+  it('Lambert plane under the map: every sampler converges to the cosine integral of the map; without envMap it reads the mean instead', () => {
+    const expected = expectedLambert();
+    const std: Record<string, number> = {};
+    for (const envSampling of ['uniform', 'cosine', 'importance'] as const) {
+      const r = rng(11);
+      const sum = [0, 0, 0];
+      const sq = [0, 0, 0];
+      const n = 120000;
+      for (let i = 0; i < n; i++) {
+        const t = shadeTotal(shade(lights, surface(), 'lambert', [r(), r(), r()], always, {}, { envSampling, envMap: true }));
+        for (let c = 0; c < 3; c++) {
+          sum[c]! += t[c]!;
+          sq[c]! += t[c]! ** 2;
+        }
+      }
+      for (let c = 0; c < 3; c++) expect(Math.abs(sum[c]! / n / expected[c]! - 1), `${envSampling}[${c}]`).toBeLessThan(0.02);
+      std[envSampling] = Math.sqrt(sq[1]! / n - (sum[1]! / n) ** 2);
+    }
+    // Importance sampling removes most of the hot patch's noise against uniform.
+    expect(std.importance!).toBeLessThan(std.uniform!);
+    const flat = mean(copy, surface(), 'lambert', 40000, { envSampling: 'cosine' }).mean;
+    expect(Math.abs(flat[1]! / expected[1]! - 1)).toBeGreaterThan(0.1);
+  });
+
+  it("'importance' needs the map; the default options carry no map", () => {
+    expect(() => resolveShadeOptions({ envSampling: 'importance' })).toThrow(RangeError);
+    expect(resolveShadeOptions({}).envMap).toBe(false);
   });
 });

@@ -66,6 +66,7 @@ import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMa
 import { buildSceneTextures, textureRecordVec4s, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureSlot, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 import { LIGHT_GRID_HEADER_VEC4S, buildLightGrid, packLightGridHeader, type LightGrid, type LightGridOptions } from './light-grid.ts';
 import { buildLightTree, lightTreeVec4s, packLightTree, type LightTree } from './light-tree.ts';
+import { buildGuideTable, guideTableVec4s, packGuideTable, type GuideTable } from './light-guide.ts';
 
 export interface SceneCopyMesh extends SurfaceMeshInput {
   /** bvh's per-triangle materials (by original triangle number; 0xffff = none, then the instance's applies). */
@@ -98,6 +99,19 @@ export interface SceneCopyOptions {
   lightSelection?: LightSelection;
   /** Settings of `lightSelection: 'grid'` (R5, light-grid.ts): cells, candidates per cell, `pGlobal`, and the global table's weights (default `pbrt`). Ignored for the other selections. */
   lightGrid?: LightGridOptions;
+  /**
+   * How `rtSampleLight` reads the selection probabilities (P2.35): `alias` (default, the power alias table in the light records) or `guide` (a CDF plus a guide table of
+   * `guideBuckets` buckets after the light records, light-guide.ts). Same probabilities, same pmf, only the memory access pattern differs. A kernel reading a `guide`
+   * scene copy must be built with `integrator.lightGuide` (`setScene` checks).
+   */
+  lightSampler?: 'alias' | 'guide';
+  /** Bucket count of the guide table. Default: one per light. */
+  guideBuckets?: number;
+  /**
+   * pbrt's compensated environment sampling (`allowIncompletePDF`, P2.8a item 2): the map's sampling weights are `max(luminance - mean, 0)`. Needs a kernel built with
+   * `integrator.envSampling: 'compensated'` (`setScene` checks), BSDF sampling with MIS (not ReSTIR), and is NOT for `rtShade` (no BSDF sample: dim sky would never be sampled). Default false.
+   */
+  envCompensated?: boolean;
   /** Texture storage options (size cap, rounding, arrays, mips; texture.ts). */
   textures?: TextureOptions;
   /**
@@ -171,6 +185,10 @@ export interface SceneCopy {
   lightGrid: LightGrid | null;
   /** The light tree of `lightSelection: 'tree'` (P2.35), null otherwise. Its section sits after the light records (constants.ts `LIGHT_TREE`); never present together with a grid (one `lightSelection`). */
   lightTree: LightTree | null;
+  /** The guide table of `lightSampler: 'guide'` (P2.35), null otherwise. Its section sits right after the light records. */
+  lightGuide: GuideTable | null;
+  /** The environment map's sampling table is the compensated distribution (`SceneCopyOptions.envCompensated`). */
+  envCompensated: boolean;
   totalPower: number;
   bounds: SceneBounds;
   /** vec4u offsets of the sections inside `table`. */
@@ -397,12 +415,13 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     lights.push(makeSun(input.sun, bounds.radius, options.sunPowerScale ?? 1));
   }
   // Environment map: its words go after the light maps in `data`; the base is known once the light maps are laid out.
-  const envMapTable = input.environment?.map ? buildEnvMapTable(input.environment.map, options.envSampler ?? 'cdf') : null;
+  if (options.envCompensated && (options.envSampler ?? 'cdf') !== 'cdf') throw new RangeError("SceneCopyOptions.envCompensated needs envSampler 'cdf' (the alias tables are built on the uncompensated weights)");
+  const envMapTable = input.environment?.map ? buildEnvMapTable(input.environment.map, options.envSampler ?? 'cdf', options.envCompensated ? { compensated: true } : {}) : null;
   const envMapMeanRadiance = input.environment?.map ? envMapMean(input.environment.map) : null;
   const envLightAt = lights.length;
   if (input.environment) {
     environmentLight = lights.length;
-    lights.push(makeEnvironment(input.environment, bounds.radius, options.envPowerScale ?? 1, envMapTable && envMapMeanRadiance ? { base: 0, width: envMapTable.width, height: envMapTable.height, pdfNorm: envMapTable.pdfNorm, mean: envMapMeanRadiance } : undefined));
+    lights.push(makeEnvironment(input.environment, bounds.radius, options.envPowerScale ?? 1, envMapTable && envMapMeanRadiance ? { base: 0, width: envMapTable.width, height: envMapTable.height, pdfNorm: envMapTable.pdfNorm, mean: envMapMeanRadiance, compensation: envMapTable.compensation } : undefined));
   }
   for (const p of input.punctualLights ?? []) lights.push(makePunctualLight(p));
   const punctual = (input.punctualLights?.length ?? 0) > 0;
@@ -410,6 +429,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const alias = buildAliasTable(lightSelectionWeights(lights, useGrid ? (options.lightGrid?.global ?? DEFAULT_LIGHT_SELECTION) : (options.lightSelection ?? DEFAULT_LIGHT_SELECTION)));
   const lightGrid = useGrid ? buildLightGrid(lights, alias.pmf, bounds, options.lightGrid) : null;
   const lightTree = options.lightSelection === 'tree' ? buildLightTree(lights) : null;
+  const lightGuide = options.lightSampler === 'guide' ? buildGuideTable(alias.pmf, options.guideBuckets) : null;
+  if (lightGuide && (lightGrid || lightTree)) throw new RangeError("lightSampler: 'guide' does not combine with lightSelection 'grid' or 'tree' (each has its own section after the light records and its own pick)");
   // The real total power, whatever the selection weights are (the alias table's own total is 1 for a non-power selection).
   const totalPower = lights.reduce((sum, l) => sum + l.power, 0);
 
@@ -421,7 +442,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   const selBase = lightBase + lights.length * LIGHT_RECORD_VEC4S;
   const gridHeaderBase = selBase;
   const treeBase = selBase;
-  const textureBase = selBase + (lightGrid ? LIGHT_GRID_HEADER_VEC4S : 0) + (lightTree ? lightTreeVec4s(lightTree) : 0);
+  const guideBase = selBase;
+  const textureBase = selBase + (lightGrid ? LIGHT_GRID_HEADER_VEC4S : 0) + (lightTree ? lightTreeVec4s(lightTree) : 0) + (lightGuide ? guideTableVec4s(lightGuide) : 0);
   const textureStride = textureRecordVec4s(textures?.transforms);
   const extBase = textureBase + (textures ? textures.slots.length * textureStride : 0);
   const totalVec4s = extBase + (extUsed ? (materials.length + 1) * EXT_TEXTURE_VEC4S : 0);
@@ -485,6 +507,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   if (lightGrid) table.set(packLightGridHeader(lightGrid, lightGridBase), gridHeaderBase * 4);
   lights.forEach((light, i) => packLight(light, alias.pmf[i] as number, alias.prob[i] as number, alias.alias[i] as number, table, (lightBase + i * LIGHT_RECORD_VEC4S) * 4));
 
+  if (lightGuide) packGuideTable(lightGuide, table, guideBase);
   if (lightTree) packLightTree(lightTree, table, treeBase);
   textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * textureStride) * 4, !!textures.transforms));
   if (extUsed) for (let i = 0; i <= materials.length; i++) packMaterialExt(i < materials.length ? (materials[i] as RtMaterial) : fallback, table, (extBase + i * EXT_TEXTURE_VEC4S) * 4);
@@ -504,7 +527,7 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   h(SCENE_HEADER.triangleLightCount, triangleLightCount);
   h(SCENE_HEADER.sunLight, sunLight);
   h(SCENE_HEADER.envLight, environmentLight);
-  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (punctual ? SCENE_FLAG.punctual : 0) | (extUsed ? SCENE_FLAG.extTextures : 0) | (lightTree ? SCENE_FLAG.lightTree : 0));
+  h(SCENE_HEADER.flags, (surface.layout.positions ? SCENE_FLAG.positions : 0) | (punctual ? SCENE_FLAG.punctual : 0) | (extUsed ? SCENE_FLAG.extTextures : 0) | (lightTree ? SCENE_FLAG.lightTree : 0) | (lightGuide ? SCENE_FLAG.lightGuide : 0) | (envMapTable && options.envCompensated ? SCENE_FLAG.envCompensated : 0));
   h(SCENE_HEADER.totalPower, f32Bits(totalPower));
   h(SCENE_HEADER.sceneRadius, f32Bits(bounds.radius));
   if (textures) {
@@ -538,6 +561,8 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
     alias,
     lightGrid,
     lightTree,
+    lightGuide,
+    envCompensated: !!(envMapTable && options.envCompensated),
     totalPower,
     bounds,
     sections: { meshes: meshBase, materials: materialBase, lights: lightBase, vec4s: totalVec4s },

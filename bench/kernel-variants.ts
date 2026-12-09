@@ -35,6 +35,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
     pcg: () => mk(caps, { format: {}, layout, integrator: { sampler: 'pcg', nee: false } }),
     // P2.35: light tree selection (`lightSelection: 'tree'` scene copy); every other variant stays byte-identical.
     'light-tree': () => mk(caps, { format: {}, layout, integrator: { lightTree: true } }),
+    'light-guide': () => mk(caps, { format: {}, layout, integrator: { lightGuide: true } }),
+    'env-compensated': () => mk(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'compensated' } }),
     readable: () => mk(caps, { format: {}, layout, minify: false, shortenNames: false }),
     // Wide BVH walks (X1.i): bvh4 (nested, single-loop L7) and cwbvh8, folded plane decode (the default of a wide format), and the exact decode.
     'bvh4': () => mk(caps, { format: { nodeFormat: 'bvh4' }, layout }),
