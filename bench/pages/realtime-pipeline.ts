@@ -15,6 +15,13 @@
  *           denoised stage, k = 1 and 4; per-pose error against our own references (`pathRefs` poses, `pathRefSpp` spp) of the final stage.
  *  timing   provisional per-stage wall times (batched submissions, `session.timeStages`) at the render / display size.
  *
+ *  schedtiming  issue #20 (Q.1124b): the schedulers INTERLEAVED per round in one page (same device, scene copy, chain and clocks), instead of `timing` run once per `scheduler=`. Arms (`sched=`, default
+ *           `mk,wf`; with ReSTIR `mk,mkns,wf`): `mk` the adapter's own megakernel (the realtime preset adds restir.sharedHit), `mkns` a megakernel with sharedHit false (what the wavefront has), `wf` the plain
+ *           wavefront with the same options. First a per-pixel agreement run (`agreeFrames` frames of a short orbit, f32 planes read back; `wf` against `mkns` (or `mk` without ReSTIR) is the gate, `mk` against `mkns`
+ *           is reported, not gated: shared hits move edge pixels), then per stage (`schedStages=trace,pack,post,frame`) `schedRounds` rounds, one batch per arm per round, order alternating (ABBA for two arms): ms per
+ *           iteration (median, min, max), the per-round ratio against the first arm, and the CPU ms per iteration spent before the final wait (`_cpu`: encode + writeBuffer for trace / pack, the whole queueing loop for
+ *           frame). `frame - (trace + pack + post + tonemap)` per arm is the queued-frame overlap loss. BEST EFFORT: the load is recorded by the runner.
+ *
  * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,oidn-fast,none
  *       res=960x540 (display 2x; a scene whose film is not 16:9 uses its film as the render size)  frames=64  checkpoints=1,2,4,8,16,32,64  stableFrom=32
  *       pathFrames=64  pathRefs=3  pathRefSpp=512  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
@@ -22,7 +29,7 @@
  *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
  *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
-import type { PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
+import type { PtFrame, PtIntegratorOptions, PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
 import { compareImages, relMseMap } from '../metrics/metrics.ts';
 import { flipLdr } from '../metrics/flip.ts';
@@ -37,6 +44,7 @@ import { BoilMeter, tonemappedLuma } from '../realtime/boil.ts';
 import { readTextureRgba16f, resample, type PipelineStage } from '../realtime/chain.ts';
 import { autoExposureCpu } from '../realtime/chain-math.ts';
 import { RealtimePipelineSession } from '../realtime/session.ts';
+import { accumulateAgreement, freshAgreement, FRAME_PLANES, worstRel } from '../realtime/frame-agree.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
@@ -450,6 +458,102 @@ try {
           }
           pathRows.push(`| ${tag} | ${variant} | ${(metrics[`${tag}_path_${variant}_boil_final1`] as number).toFixed(4)} | ${(metrics[`${tag}_path_${variant}_boil_final4`] as number).toFixed(4)} | ${(metrics[`${tag}_path_${variant}_boil_den1`] as number).toFixed(4)} | ${(metrics[`${tag}_path_${variant}_boil_albedo1`] as number).toFixed(4)} | ${(100 * (metrics[`${tag}_path_${variant}_boil_final1_valid`] as number)).toFixed(0)}% | ${errs.join('; ')} |`);
         }
+      }
+
+      // ---- schedtiming (issue #20)
+      if (scenarios.includes('schedtiming')) {
+        const armNames = (args.sched ?? (restirMode === 'off' ? 'mk,wf' : 'mk,mkns,wf')).split(',');
+        const restirBase = (session.kernel.options.integrator?.restir ?? null) as PtRestirOptions | null | boolean;
+        const noShared: PtIntegratorOptions | undefined = restirBase && typeof restirBase === 'object' ? { restir: { ...restirBase, sharedHit: false } } : restirBase ? { restir: { sharedHit: false } } : undefined;
+        const wavefront = { ...(args.appends ? { appends: args.appends as 'atomic' | 'subgroup' | 'auto' } : {}), ...(args.sort ? { sort: args.sort as 'none' | 'material' | 'octant' | 'both' } : {}) };
+        const sessionName = (n: string): string => (n === 'mk' ? 'main' : n);
+        for (const n of armNames) {
+          if (n === 'mk') continue;
+          if (n === 'mkns') session.addKernel(n, await session.adapter.createKernel(noShared ? { integrator: noShared } : {}));
+          else if (n === 'wf') session.addKernel(n, (await session.adapter.createWavefrontKernel({ ...(noShared ? { integrator: noShared } : {}), wavefront })) as unknown as PtMegakernel);
+          else throw new Error(`sched arm '${n}': mk, mkns or wf`);
+        }
+        const used = armNames.map(sessionName);
+        notes[`${tag}_sched_arms`] = armNames.join(',');
+        notes[`${tag}_sched_restir`] = JSON.stringify(session.kernel.options.integrator?.restir ?? null);
+        setVariant(args.timingVariant ?? 'svgf');
+        // -- agreement: every arm from a cut, same frame indices and cameras, planes read back; the reference arm's frames are kept (`agreeFrames` of them), the others compared as they come
+        const agreeFrames = numberArg(args, 'agreeFrames', 2);
+        const agreeTol = numberArg(args, 'agreeTol', 1e-5);
+        const refArm = armNames.includes('mkns') ? 'mkns' : 'mk';
+        const refFrames: PtFrame[] = [];
+        const order = [refArm, ...armNames.filter((n) => n !== refArm)];
+        let gateBad = 0;
+        if (agreeFrames > 0) {
+          for (const n of order) {
+            session.useKernel(sessionName(n));
+            session.cutNext();
+            session.kernel.setFrameIndex(0);
+            const g = freshAgreement();
+            for (let f = 0; f < agreeFrames; f++) {
+              await session.frame(pathCamera(baseCam, agreeFrames > 1 ? f / (agreeFrames - 1) : 0), { denoise: false, upscale: false });
+              await device.queue.onSubmittedWorkDone();
+              const fr = await session.kernel.readFrame();
+              if (n === refArm) {
+                refFrames.push(fr);
+                let sum = 0;
+                for (let i = 0; i < fr.radiance.length; i += 4) sum += lum(fr.radiance, i / 4, 4);
+                metrics[`${tag}_sched_agree_ref_radiance_mean_luma_f${f}`] = sum / (fr.radiance.length / 4);
+              }
+              else accumulateAgreement(refFrames[f] as PtFrame, fr, agreeTol, g);
+            }
+            if (n === refArm) continue;
+            const key = `${tag}_sched_agree_${n}_vs_${refArm}`;
+            for (const p of FRAME_PLANES) {
+              metrics[`${key}_${p}_rel_max`] = g[p].maxRel;
+              metrics[`${key}_${p}_over_tol`] = g[p].over;
+              metrics[`${key}_${p}_non_finite`] = g[p].nonFinite;
+            }
+            metrics[`${key}_rel_max`] = worstRel(g);
+            metrics[`${key}_pixels`] = g.radiance.total;
+            // only the wavefront is gated (same estimator, same dimensions: float summation order only); the shared-hit megakernel differs at edges by design
+            if (n === 'wf') {
+              metrics[`${key}_mismatch`] = worstRel(g) > agreeTol ? 1 : 0;
+              gateBad += metrics[`${key}_mismatch`] as number;
+            }
+          }
+          refFrames.length = 0;
+        }
+        metrics[`${tag}_sched_agree_mismatch`] = gateBad;
+        // -- timing, interleaved
+        for (const n of order) {
+          // every arm gets the same history of the timed (static) camera
+          session.useKernel(sessionName(n));
+          session.cutNext();
+          await session.frame(baseCam);
+          await session.frame(baseCam);
+        }
+        const stages = (args.schedStages ?? 'trace,pack,post,frame').split(',');
+        const t = await session.timeArms(used, { stages, minMs: numberArg(args, 'timingMin', 250), rounds: numberArg(args, 'schedRounds', 5) });
+        for (const [stage, st] of Object.entries(t)) {
+          metrics[`${tag}_sched_${stage}_iterations`] = st.iterations;
+          for (const [i, a] of Object.entries(st.arms)) {
+            const n = armNames[used.indexOf(i)] as string;
+            const k = `${tag}_sched_${stage}_${n}`;
+            metrics[`${k}_ms`] = a.median;
+            metrics[`${k}_min_ms`] = a.min;
+            metrics[`${k}_max_ms`] = a.max;
+            metrics[`${k}_cpu_ms`] = a.cpuMedian;
+            if (i !== st.reference) {
+              metrics[`${k}_ratio_min`] = a.ratioMin;
+              metrics[`${k}_ratio_median`] = a.ratioMedian;
+              metrics[`${k}_ratio_max`] = a.ratioMax;
+            }
+          }
+        }
+        // queued-frame overlap loss: the whole queued frame less the sum of its stages (the tonemap is ~0.04 ms and is left in the loss)
+        if (t.trace && t.pack && t.post && t.frame) {
+          for (const i of used) {
+            const n = armNames[used.indexOf(i)] as string;
+            metrics[`${tag}_sched_frame_overlap_loss_${n}_ms`] = (t.frame.arms[i] as { median: number }).median - (t.trace.arms[i] as { median: number }).median - (t.pack.arms[i] as { median: number }).median - (t.post.arms[i] as { median: number }).median;
+          }
+        }
+        notes[`${tag}_sched_timing`] = 'BEST EFFORT: arms interleaved per round in one page (order alternates), wall clock of batched submissions (no GPU timestamps); ratios are arm / first arm per round; load recorded by the runner';
       }
 
       // ---- timing

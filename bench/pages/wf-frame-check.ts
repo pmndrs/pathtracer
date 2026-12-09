@@ -16,7 +16,7 @@
  * megakernel and the wavefront interleaved (A B B A ...). Reports ms per frame (min / median / max over the rounds) and the paired wavefront / megakernel ratio per round (min..max).
  * `res=960x540` sets the film of both kernels after the load (a file scene cannot be resized by its description; the kernels can).
  *
- * Args: cases=cornell,...  frames=6  step=1 (degrees)  restir=off|unbiased|biased|gi|giu  emit=none|primary|mirror (frameEmission)  tol=1e-5  size=128 (Cornell side; file scenes keep their film)  scheduler=plain|  packing=packed|split
+ * Args: sharedhit=false|natural (ReSTIR `sharedHit`: false on both kernels by default; `natural` = the preset's, timing only)  maxdepth=2 (path length of every case; the realtime preset's)  cases=cornell,...  frames=6  step=1 (degrees)  restir=off|unbiased|biased|gi|giu  emit=none|primary|mirror (frameEmission)  tol=1e-5  size=128 (Cornell side; file scenes keep their film)  scheduler=plain|  packing=packed|split
  */
 import type { PtLookAtCamera, PtMegakernel, PtRestirOptions, PtWavefront, PtWavefrontOptions, PtFrame } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
@@ -174,6 +174,7 @@ interface Opts {
   /** Also render the megakernel built for the other scene packing (same maths, other compiled code) and report its radiance disagreement with the first (`<case>_control_*`, not gated). */
   control: boolean;
   wavefront: Partial<PtWavefrontOptions>;
+  maxDepth: number;
 }
 
 /** ms per frame of `n` frames recorded back to back into one command buffer (nothing read back; the one wait is the end of the batch). */
@@ -232,7 +233,7 @@ async function runCase(name: string, c: Case, o: Opts): Promise<void> {
     const s = c.size ?? o.size;
     scene = { ...scene, film: { ...scene.film, width: s, height: s } };
   }
-  const settings: PtAdapterSettings = { nee: true, mode: 'realtime', scenePacking: o.packing, maxDepth: 2, rrStartDepth: 0, ...(o.restir ? { restir: o.restir } : {}), ...(o.frameEmission ? { frameEmission: o.frameEmission } : {}), ...(c.settings ?? {}) };
+  const settings: PtAdapterSettings = { nee: true, mode: 'realtime', scenePacking: o.packing, maxDepth: o.maxDepth, rrStartDepth: 0, ...(o.restir ? { restir: o.restir } : {}), ...(o.frameEmission ? { frameEmission: o.frameEmission } : {}), ...(c.settings ?? {}) };
   const adapter = new PtMegakernelAdapter(settings);
   await adapter.load(scene);
   const mk = adapter.renderer as PtMegakernel;
@@ -343,7 +344,9 @@ try {
   // `gi` / `giu` (P5): ReSTIR GI on top of DI (biased defaults / both unbiased): the wavefront's shade reads the same GI reservoirs the megakernel's does
   // `sharedHit: false` on both: the megakernel's realtime preset adds `sharedHit` (V-buffer barycentrics, unorm16: viewZ differs by 7e-5 from a traced hit), which the wavefront does not have (D32)
   const restirBase: PtRestirOptions | null = args.restir === undefined || args.restir === 'off' ? null : args.restir === 'biased' ? {} : args.restir === 'gi' ? { gi: {} } : args.restir === 'giu' ? { bias: 'unbiased', initialVisibility: false, gi: { bias: 'unbiased' } } : { bias: 'unbiased', initialVisibility: false };
-  const restir: PtRestirOptions | null = restirBase && { ...restirBase, sharedHit: false };
+  // `sharedhit=natural` (issue #20, Q.1124b): leave `sharedHit` to the realtime preset (the megakernel then shares the primary hit, the wavefront cannot), as `realtime-pipeline` runs it. The two kernels then differ per pixel at
+  // the shared hits' edges (not an error): use it with `agree=0` for timing only.
+  const restir: PtRestirOptions | null = restirBase && (args.sharedhit === 'natural' ? restirBase : { ...restirBase, sharedHit: false });
   const wavefront: Partial<PtWavefrontOptions> = { ...(args.appends ? { appends: args.appends as 'atomic' | 'subgroup' | 'auto' } : {}), ...(args.sort ? { sort: args.sort as 'none' | 'material' | 'octant' | 'both' } : {}) };
   const opts: Opts = {
     frames: numberArg(args, 'frames', 6),
@@ -361,6 +364,7 @@ try {
     agree: numberArg(args, 'agree', 1) === 1,
     control: numberArg(args, 'control', 0) === 1,
     wavefront,
+    maxDepth: numberArg(args, 'maxdepth', 2),
   };
   if (opts.timing) metrics.timing_best_effort = 1;
   for (const n of names) {
