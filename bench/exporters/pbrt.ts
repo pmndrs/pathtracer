@@ -275,6 +275,19 @@ export const toPbrt: Exporter = (scene, opts) => {
     approximations.push(`pbrt: equirect env resampled to a ${OCTA_SIZE}x${OCTA_SIZE} equal-area octahedral image (pbrt-v4 only accepts that layout); scale and rotationYDeg baked in; pbrt looks up nearest-pixel while Mitsuba interpolates bilinearly.`);
   }
   for (const l of scene.lights ?? []) {
+    if (l.type === 'point') {
+      // pbrt-v4 normalises an RGB illuminant `I` the way it does `L` (white 1 reads 1.0): W/sr 1:1.
+      lines.push(`LightSource "point" "point3 from" [ ${vec(l.position)} ] "rgb I" [ ${vec(l.intensity)} ]`);
+      continue;
+    }
+    if (l.type === 'spot') {
+      const deg = (r: number) => (r * 180) / Math.PI;
+      const outer = l.outerConeAngle ?? Math.PI / 4;
+      const inner = l.innerConeAngle ?? 0;
+      lines.push(`LightSource "spot" "point3 from" [ ${vec(l.position)} ] "point3 to" [ ${vec(l.position.map((v, k) => v + (l.direction[k] as number)))} ] "rgb I" [ ${vec(l.intensity)} ] "float coneangle" ${deg(outer)} "float conedeltaangle" ${deg(outer - inner)}`);
+      approximations.push('pbrt: spot light falloff is smoothstep(cos outer, cos inner, cos theta) (cubic); glTF squares a linear ramp in cos theta. Equal inside the inner cone and outside the outer one only (DIVERGES V525).');
+      continue;
+    }
     // pbrt distant light: `illuminance` in lux-like units; w/m² irradiance maps 1:1 for an RGB illuminant.
     lines.push(`LightSource "distant" "point3 from" [ ${vec(l.direction.map((v) => -v))} ] "point3 to" [ 0 0 0 ] "rgb L" [ ${vec(l.irradiance)} ]`);
     approximations.push('pbrt: directional light angularRadius is ignored (pbrt distant lights are delta lights); `L` is used as irradiance.');

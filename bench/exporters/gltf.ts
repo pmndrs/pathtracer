@@ -166,6 +166,17 @@ export const toGltf: Exporter = (scene: SceneDesc, opts) => {
   for (const l of scene.lights ?? []) {
     used.add('KHR_lights_punctual');
     const lights = ((extensions['KHR_lights_punctual'] as { lights: unknown[] } | undefined) ?? { lights: [] });
+    if (l.type === 'point' || l.type === 'spot') {
+      const peak = Math.max(...l.intensity, 1e-6);
+      const base = { color: l.intensity.map((v) => v / peak), intensity: peak };
+      const d = l.type === 'spot' ? l.direction : ([0, 0, -1] as const);
+      lights.lights.push(l.type === 'spot' ? { type: 'spot', ...base, spot: { innerConeAngle: l.innerConeAngle ?? 0, outerConeAngle: l.outerConeAngle ?? Math.PI / 4 } } : { type: 'point', ...base });
+      extensions['KHR_lights_punctual'] = lights;
+      const target = [l.position[0] + d[0], l.position[1] + d[1], l.position[2] + d[2]] as const;
+      nodes.push({ name: l.type, extensions: { KHR_lights_punctual: { light: lights.lights.length - 1 } }, matrix: lookAtCameraToWorld(l.position, target, Math.abs(d[1]) > 0.99 * Math.hypot(d[0], d[1], d[2]) ? [1, 0, 0] : [0, 1, 0]) });
+      approx.add('point / spot light: intensity (candela) = W/sr 1:1; range not written.');
+      continue;
+    }
     lights.lights.push({ type: 'directional', color: l.irradiance.map((v) => v / Math.max(...l.irradiance, 1e-6)), intensity: Math.max(...l.irradiance) });
     extensions['KHR_lights_punctual'] = lights;
     // direction: node -Z axis points along the light direction

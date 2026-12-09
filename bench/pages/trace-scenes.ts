@@ -143,7 +143,7 @@ export async function sponzaScene(): Promise<TraceTestScene> {
   });
   const instances: TraceSceneInstance[] = meshes.map((_, i) => ({ meshIndex: i, instanceIndex: i, objectToWorld: compose(), material: 9, mask: 0x01, static: true }));
   instances.push({ meshIndex: 0, instanceIndex: instances.length, objectToWorld: mirrored([0, 25, 0], [0.5, 0.4, 0.6], 0.3), material: 8, mask: 0x01, static: true });
-  const sun = sponzaWhite.lights?.[0]?.direction as Vec3;
+  const sun = (sponzaWhite.lights?.[0] as { direction: Vec3 } | undefined)?.direction as Vec3;
   return finish({ name: sponzaWhite.name, meshes, instances, camera: sponzaWhite.camera, aspect: sponzaWhite.film.width / sponzaWhite.film.height, emitters: [], sun: [...sun] as Vec3, closed: [] });
 }
 

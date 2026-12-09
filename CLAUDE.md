@@ -279,6 +279,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Never `pkill -f` another job's name from an agent shell (auto-mode blocks it, and it could hit other agents' runs). A background
   sweep started with `nohup sh script &` can only be waited for; plan sweeps short (3 seeds x 4 strategies x 4 scenes took ~50 min
   with Sponza at 51 s per 1024 spp cell).
+- Point and spot lights (S8a, `punctualLights` in the scene copy input, `integrator.punctual`): the sampler text is gated, so a kernel built without `punctual` falls through to the environment branch for a punctual light and reads
+  garbage, not an error: `ptSceneOptions(scene)` sets it from `scene.copy.punctual`, and `setScene` throws when kernel and scene copy disagree (a page building its own options must pass it). The lights sit AFTER the environment in the light table.
+  pbrt `"rgb I"` and Mitsuba `intensity` read W/sr 1:1 (unlike a guess at lm / candela scaling): check a new light type against the closed form first (`node bench/adapters/punctual-check.ts --report <r> --pair --refs`).
+  glTF's spot ramp differs from both tools' smoothstep (V525): a reference scene keeps the inner and outer cones 0.01 rad apart.
 - Megakernel text (P2.10): `ptMegakernelWgsl` prunes unreachable top-level declarations and renames top-level names to 1-2
   letters by default (40.4 KB, 43.2 KB with a map). Compiler messages would name `C5` at shifted lines, so there is a source map
   (P2.10b): `PtMegakernel.create`/`RtBatchTracer.create` already throw translated errors (original names, source line + context);

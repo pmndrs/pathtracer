@@ -18,10 +18,10 @@
  * triple's index, instance mask 0x02 for emitters and 0x01 otherwise (the trace-scenes convention). `file` geometry must be
  * resolved by the caller (`resolveFile`); the bench's async glb loaders live elsewhere.
  */
-import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh, RtMaterialInput, SceneCopyOptions } from '@pmndrs/raytracer';
+import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh, RtMaterialInput, SceneCopyOptions, PunctualLightInput } from '@pmndrs/raytracer';
 import { buildSceneCopy, envMapMean, openPbrToRtMaterial, rotationTurns, type SceneCopy } from '@pmndrs/raytracer';
 import { compose, tessellate, type TriangleMesh } from './geometry.ts';
-import type { EnvironmentDesc, GeometryDesc, MaterialDesc, MeshDesc, Rgb, SceneDesc } from './schema.ts';
+import type { DirectionalLightDesc, EnvironmentDesc, GeometryDesc, MaterialDesc, MeshDesc, Rgb, SceneDesc } from './schema.ts';
 import { generateTexture } from './textures.ts';
 
 /** Instance masks (same values as bench/pages/trace-scenes.ts): rays with `MASK_NO_EMITTERS` skip emitters. */
@@ -171,7 +171,7 @@ export function sceneDescToCopyInput(scene: SceneDesc, options: DescToSceneCopyO
     });
   });
 
-  const directional = (scene.lights ?? []).filter((light) => light.type === 'directional');
+  const directional = (scene.lights ?? []).filter((light): light is DirectionalLightDesc => light.type === 'directional');
   if (directional.length > 1) throw new RangeError(`scene '${scene.name}': ${directional.length} directional lights; the scene copy holds one sun`);
   const sun = directional[0] ? { direction: [...directional[0].direction] as [number, number, number], irradiance: [...directional[0].irradiance] as [number, number, number], angularRadius: directional[0].angularRadius ?? 0 } : null;
 
@@ -179,7 +179,12 @@ export function sceneDescToCopyInput(scene: SceneDesc, options: DescToSceneCopyO
     const desc = (scene.textures as NonNullable<SceneDesc['textures']>)[name] as NonNullable<SceneDesc['textures']>[string];
     return { ...generateTexture(desc), label: name, ...(desc.uvTransform ? { uvTransform: desc.uvTransform } : {}) };
   });
-  return { meshes, instances, materials, materialNames, meshNames, materialVolumes: mediumNames.length > 0 ? materialVolumes : [], ...(textures.length > 0 ? { textures } : {}), sun, environment: environmentFromDesc(scene.environment, options), options: options.copy };
+  const punctualLights = (scene.lights ?? []).flatMap((light): PunctualLightInput[] => {
+    if (light.type === 'point') return [{ type: 'point', position: light.position, intensity: light.intensity }];
+    if (light.type === 'spot') return [{ type: 'spot', position: light.position, direction: light.direction, intensity: light.intensity, ...(light.innerConeAngle !== undefined ? { innerConeAngle: light.innerConeAngle } : {}), ...(light.outerConeAngle !== undefined ? { outerConeAngle: light.outerConeAngle } : {}) }];
+    return [];
+  });
+  return { meshes, instances, materials, materialNames, meshNames, materialVolumes: mediumNames.length > 0 ? materialVolumes : [], ...(textures.length > 0 ? { textures } : {}), ...(punctualLights.length > 0 ? { punctualLights } : {}), sun, environment: environmentFromDesc(scene.environment, options), options: options.copy };
 }
 
 /** `sceneDescToCopyInput` + `buildSceneCopy`. */
