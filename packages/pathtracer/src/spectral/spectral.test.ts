@@ -143,13 +143,19 @@ describe('dispersion law', () => {
 describe('spectral WGSL', () => {
   it('is generated for the options and names its binding / constants', () => {
     const o = resolveSpectralOptions(true);
-    expect(o).toEqual({ res: 64, dispersion: true });
+    expect(o).toEqual({ res: 64, dispersion: true, dispersiveCoat: false });
     const text = ptSpectralWgsl(o!);
     expect(text).toContain('@group(2) @binding(18)');
     expect(text).toContain('const PT_SPEC_RES: u32 = 64u;');
     expect(text).toContain('fn ptSpecMaterial');
-    expect(ptSpectralWgsl({ res: 32, dispersion: false })).not.toContain('ptSpecIor');
+    expect(ptSpectralWgsl({ res: 32, dispersion: false, dispersiveCoat: false })).not.toContain('ptSpecIor');
     expect(resolveSpectralOptions(false)).toBeNull();
     expect(() => resolveSpectralOptions({ res: 5 })).toThrow(/res/);
+  });
+  it('dispersiveCoat adds the coat IOR line only when asked (V630)', () => {
+    const on = ptSpectralWgsl(resolveSpectralOptions({ dispersiveCoat: true })!);
+    expect(on).toContain('m.coatIor = ptSpecIor(m.coatIor, d);');
+    expect(ptSpectralWgsl(resolveSpectralOptions(true)!)).not.toContain('m.coatIor');
+    expect(() => resolveSpectralOptions({ dispersion: false, dispersiveCoat: true })).toThrow(/dispersiveCoat/);
   });
 });

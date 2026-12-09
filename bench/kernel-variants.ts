@@ -127,6 +127,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   // Spectral transport (P5, megakernel only): only compiled with `integrator.spectral`; every variant above stays byte-identical.
   variants['spectral'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true } } as never);
   variants['spectral-nodisp'] = () => mk(caps, { format: {}, layout, integrator: { spectral: { dispersion: false } } } as never);
+  variants['spectral-dispcoat'] = () => mk(caps, { format: {}, layout, integrator: { spectral: { dispersiveCoat: true } } } as never); // V630: the coat IOR at the hero wavelength
+  variants['spectral-pbr-albedo-dispcoat'] = () => mk(caps, { format: {}, layout, integrator: { spectral: { dispersiveCoat: true }, ...mat({ layering: 'albedo' }).integrator } } as never);
   variants['spectral-env'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, envMap: true, envSampling: 'importance' } } as never);
   variants['spectral-pbr-albedo'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'albedo' }).integrator } } as never);
   variants['spectral-pbr-albedo-thinFilm'] = () => mk(caps, { format: {}, layout, integrator: { spectral: true, ...mat({ layering: 'albedo' }, { thinFilm: true }).integrator } } as never); // P5.s6: the exact Airy film per wavelength
@@ -222,6 +224,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'vol-grid-brick-decomp': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', freeFlight: 'decomposition' } } },
     'vol-tex': { format: {}, layout: texLayout, textures, integrator: { volumes: volHomog } },
     spectral: { format: {}, layout, integrator: { spectral: true } },
+    'spectral-dispcoat': { format: {}, layout, integrator: { spectral: { dispersiveCoat: true } } },
     'spectral-nodisp': { format: {}, layout, integrator: { spectral: { dispersion: false } } },
     'spectral-env': { format: {}, layout, integrator: { spectral: true, envMap: true, envSampling: 'importance' } },
     'spectral-tex': { format: {}, layout: texLayout, textures, integrator: { spectral: true } },

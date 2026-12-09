@@ -20,11 +20,18 @@ export interface PtSpectralOptions {
   res?: number;
   /** Compile the dispersion code (`ptSpecIor`, `ptMaterialDispersion`): a dielectric's IOR follows a Cauchy law through `RtMaterial.dispersion`. Default true. */
   dispersion?: boolean;
+  /**
+   * V630 (TASKS P2.28 follow-up, DIVERGES V256): a coat's interface follows the same Cauchy law as the dielectric (`RtMaterial.dispersion` is also the coat's dispersion): `coatIor` becomes the hero
+   * lane's IOR, so the coat Fresnel (and a coated metal's inner conductor) is per wavelength, as pbrt's `coateddiffuse` / `coatedconductor` with a spectral `eta`. Needs `dispersion`. Default false (the
+   * coat keeps its scalar IOR: kernels without it are byte-identical).
+   */
+  dispersiveCoat?: boolean;
 }
 
 export interface ResolvedSpectralOptions {
   res: number;
   dispersion: boolean;
+  dispersiveCoat: boolean;
 }
 
 export const PT_SPEC_DEFAULT_RES = 64;
@@ -34,7 +41,9 @@ export function resolveSpectralOptions(o: boolean | PtSpectralOptions | undefine
   const s = o === true ? {} : o;
   const res = s.res ?? PT_SPEC_DEFAULT_RES;
   if (!Number.isInteger(res) || res < 10 || res > 128) throw new RangeError(`integrator.spectral.res must be an integer in 10..128, got ${res}`);
-  return { res, dispersion: s.dispersion ?? true };
+  const dispersion = s.dispersion ?? true;
+  if (s.dispersiveCoat && !dispersion) throw new RangeError('integrator.spectral.dispersiveCoat needs dispersion');
+  return { res, dispersion, dispersiveCoat: s.dispersiveCoat ?? false };
 }
 
 const f32 = (v: number): string => {
@@ -207,7 +216,8 @@ fn ptSpecMaterial(m0: RtMaterial, id: u32) -> RtMaterial {
 ${o.dispersion ? `    let d = ptMaterialDispersion(id);
     if (d > 0.0) {
         m.ior = ptSpecIor(m.ior, d);
-        ptSpecDisp = true;
+${o.dispersiveCoat ? `        m.coatIor = ptSpecIor(m.coatIor, d);
+` : ''}        ptSpecDisp = true;
     }
 ` : ''}    return m;
 }
