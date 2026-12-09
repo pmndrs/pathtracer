@@ -48,6 +48,8 @@ const POLICY_PRESETS = {
   'pt-wf-clamp': { sampleClamp: 'all', scheduler: 'wavefront' },
   'pt-wf-clamp-ind': { sampleClamp: 'indirect', scheduler: 'wavefront' },
   'pt-wf-tame': { nonFinite: 'zero', sampleClamp: 'indirect', scheduler: 'wavefront' },
+} as const;
+
 /** P2.8a presets (`envSampler`): the environment map sampled through an alias table (flat, or rows then columns), so `--renderers pt-megakernel,pt-mk-env-alias2d,pt-mk-env-aliashier --interleave` pairs them with the CDF default on a scene with a map. Same pdf, noise and speed differ. */
 const ENV_SAMPLER_PRESETS = {
   'pt-mk-env-alias2d': { envSampler: 'alias2d' },

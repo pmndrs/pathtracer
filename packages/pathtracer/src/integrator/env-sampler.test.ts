@@ -35,7 +35,7 @@ describe('environment sampler (P2.8a)', () => {
         meshes: [quad], instances: [{ meshIndex: 0, instanceIndex: 0, objectToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], material: 0 }], materials: [{ baseColor: [0.8, 0.8, 0.8] }],
         environment: { map: { width: 4, height: 2, channels: 3, data: new Float32Array(24).fill(1) } }, options: { envSampler },
       };
-      return { input, copy: buildSceneCopy(input), trace: {} as GpuScene['trace'], buffers: {} as GpuScene['buffers'], format: sceneFormatOf({}), packing: 'split', destroy() {} };
+      return { input, copy: buildSceneCopy(input), trace: {} as GpuScene['trace'], buffers: {} as GpuScene['buffers'], format: sceneFormatOf({}), packing: 'split', walkPacking: 'split', walk: null, storageBuffers: { walk: 0, copy: 0, total: 0 }, destroy() {} };
     };
     expect(ptSceneOptions(fake('cdf')).integrator?.envSampler).toBeUndefined();
     expect(ptSceneOptions(fake('aliasHier')).integrator?.envSampler).toBe('aliasHier');
