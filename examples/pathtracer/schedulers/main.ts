@@ -65,7 +65,7 @@ defineExample(async (ctx) => {
   const sceneFolder = pane.addFolder({ title: 'Scene' });
   // scenePicker calls back before it returns: keep the orbit camera through the callback's own reference.
   let picker: ScenePicker | null = null;
-  picker = await scenePicker(ctx, sceneFolder, 'Toy Car', async (next, loaded) => {
+  picker = await scenePicker(ctx, sceneFolder, 'Damaged Helmet', async (next, loaded) => {
     scene = next;
     camera = loaded.camera;
     await rebuild();

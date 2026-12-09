@@ -93,7 +93,7 @@ defineExample(async (ctx) => {
   let bound: GPUBuffer | null = null;
 
   const sceneFolder = pane.addFolder({ title: 'Scene' });
-  const picker = await scenePicker(ctx, sceneFolder, 'Sheen Chair', async (scene: GpuScene, loaded) => {
+  const picker = await scenePicker(ctx, sceneFolder, 'Cornell box', async (scene: GpuScene, loaded) => {
     kernel = await TraceKernel.create(device, caps, scene, { label: 'ao', wgsl: WGSL, entryPoints: ['ao'], io: ioEntries(['uniform', 'write']), module: { scene: { slot: { group: 1, firstBinding: 0 }, layout: scene.copy.layout, packing: scene.packing, materials: false, lights: false } } });
     bound = null;
     // A radius of a tenth of the scene's size is a good start.

@@ -57,6 +57,8 @@ The mode is a runtime argument, so one pipeline serves all three:
 | `RT_SHADE_LAMBERT` | at most 1 | Adds direct light with a Lambert BSDF of the diffuse albedo, `baseColor * baseWeight * (1 - metalness) * (1 - transmissionWeight)`. A pure metal is black here. |
 | `RT_SHADE_FULL` | at most 1 | As Lambert, but the BSDF is diffuse plus GGX specular (built in), or yours. |
 
+`rtShade` reads the material's constant factors only; it does not sample textures. A glTF model whose colour comes from a base-colour texture (the Toy Car body) has a white factor and shades white: use a model with factor colours, or sample the texture yourself.
+
 The direct term is `Le * f * cos / (pmf * pdf)` for one light chosen by the light table and one point on it. There is no BSDF sample inside `rtShade`, so there is no MIS: your continuation ray is the BSDF sample. The estimate is unbiased, with the noise of one light sample.
 
 ## Options
