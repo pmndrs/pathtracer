@@ -27,21 +27,44 @@ export async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Where the bench server exports a posted scene (bench/runner/export-endpoint.ts). */
+const EXPORT_SCENE_URL = '/__bench/export-scene';
+
+type Sidecar = { sceneHash: string; exporterVersion?: number; approximations: string[]; textures?: WebTexture[] };
+
+/** Why the exported files cannot be used (null when they are current). */
+export function staleReason(meta: Sidecar | null, hash: string, name: string): string | null {
+  if (!meta) return `no exported glTF for scene "${name}"`;
+  if (hash !== meta.sceneHash) return `exported glTF for "${name}" is stale (scene definition changed)`;
+  if (meta.exporterVersion !== EXPORTER_VERSION) return `exported glTF for "${name}" is stale (exporter version ${meta.exporterVersion ?? 'none'}, current ${EXPORTER_VERSION}: the glTF exporter changed after it was written)`;
+  return null;
+}
+
+async function readSidecar(scene: SceneDesc): Promise<{ meta: Sidecar | null; status: number }> {
+  const side = await fetch(`${WEB_EXPORT_DIR}/${scene.name}.json`, { cache: 'no-store' });
+  return { meta: side.ok ? ((await side.json()) as Sidecar) : null, status: side.status };
+}
+
+/**
+ * The scene's glTF. Served by the bench server, the page first asks it to make the export current (P0.22: the scene is POSTed to `/__bench/export-scene`; the Node
+ * exporter runs only when the files are missing or stale, so a stale export is never read and no missing file is requested). With another server the sidecar is read
+ * as it is and a missing or stale one throws an error naming the command to run.
+ */
 export async function fetchSceneGlb(scene: SceneDesc): Promise<SceneGlb> {
   const hint = 'Run: node bench/adapters/export-scenes.ts';
-  const side = await fetch(`${WEB_EXPORT_DIR}/${scene.name}.json`);
-  if (!side.ok) throw new Error(`no exported glTF for scene "${scene.name}" (HTTP ${side.status}). ${hint}`);
-  const meta = (await side.json()) as { sceneHash: string; exporterVersion?: number; approximations: string[]; textures?: WebTexture[] };
-  const hash = await sha256Hex(JSON.stringify(scene));
-  if (hash !== meta.sceneHash) throw new Error(`exported glTF for "${scene.name}" is stale (scene definition changed). ${hint}`);
-  if (meta.exporterVersion !== EXPORTER_VERSION) {
-    throw new Error(`exported glTF for "${scene.name}" is stale (exporter version ${meta.exporterVersion ?? 'none'}, current ${EXPORTER_VERSION}: the glTF exporter changed after it was written). ${hint}`);
-  }
-  const glb = await fetch(`${WEB_EXPORT_DIR}/${scene.name}.glb`);
+  const sceneJson = JSON.stringify(scene);
+  const hash = await sha256Hex(sceneJson);
+  const posted = await fetch(EXPORT_SCENE_URL, { method: 'POST', body: sceneJson }).catch(() => null);
+  if (posted && posted.status !== 404 && !posted.ok) throw new Error(`the bench server could not export scene "${scene.name}" (HTTP ${posted.status}: ${await posted.text()}). ${hint}`);
+  const { meta, status } = await readSidecar(scene);
+  const why = staleReason(meta, hash, scene.name);
+  if (why) throw new Error(`${why}${meta ? '' : ` (HTTP ${status})`}${posted?.ok ? ' even after the bench server exported it' : ''}. ${hint}`);
+  if (!meta) throw new Error(`no exported glTF for scene "${scene.name}" (HTTP ${status}). ${hint}`);
+  const glb = await fetch(`${WEB_EXPORT_DIR}/${scene.name}.glb`, { cache: 'no-store' });
   if (!glb.ok) throw new Error(`no exported glb for scene "${scene.name}" (HTTP ${glb.status}). ${hint}`);
   const images = new Map<string, { width: number; height: number; data: Uint8Array }>();
   for (const t of meta.textures ?? []) {
-    const r = await fetch(`${WEB_EXPORT_DIR}/${t.file}`);
+    const r = await fetch(`${WEB_EXPORT_DIR}/${t.file}`, { cache: 'no-store' });
     if (!r.ok) throw new Error(`no exported texture ${t.file} for scene "${scene.name}" (HTTP ${r.status}). ${hint}`);
     const data = new Uint8Array(await r.arrayBuffer());
     if (data.length !== t.width * t.height * 4) throw new Error(`exported texture ${t.file}: ${data.length} bytes, expected ${t.width}x${t.height}x4`);

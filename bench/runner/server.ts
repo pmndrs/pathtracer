@@ -13,6 +13,7 @@ import { relative, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, searchForWorkspaceRoot, type ViteDevServer } from 'vite';
 import { handleCaptureRequest } from './capture-endpoint.ts';
+import { EXPORT_SCENE_PATH, MAX_EXPORT_BYTES, exportPostedScene } from './export-endpoint.ts';
 import { BLOB_EXTENSIONS, BLOB_PATH, UPLOAD_PATH, type UploadRecord } from './contract.ts';
 import { bytesToFloats, countNonFinite, encodePfm, expectedFloats } from './pfm.ts';
 
@@ -219,6 +220,24 @@ export async function startBenchServer(runId: string): Promise<BenchServer> {
                 writeFileSync(resolve(dir, `${params.name}.json`), `${JSON.stringify(record, null, 2)}\n`);
                 uploads.push(record);
                 reply(response, 200, record);
+              } catch (error) {
+                reply(response, 500, { error: error instanceof Error ? error.message : String(error) });
+              }
+            })();
+          });
+        },
+      },
+      {
+        // Export on demand (P0.22): the page POSTs the SceneDesc it holds when its web glTF is missing or stale; the Node exporter writes it.
+        name: 'bench-export-scene',
+        configureServer(devServer) {
+          devServer.middlewares.use(EXPORT_SCENE_PATH, (request, response) => {
+            void (async () => {
+              if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
+              try {
+                const result = await exportPostedScene((await readBody(request, MAX_EXPORT_BYTES)).toString('utf8'));
+                if (typeof result === 'string') return reply(response, 400, { error: result });
+                reply(response, 200, result);
               } catch (error) {
                 reply(response, 500, { error: error instanceof Error ? error.message : String(error) });
               }
