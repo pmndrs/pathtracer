@@ -109,6 +109,8 @@ describe('scene copy WGSL', () => {
     const ext: string[] = [...EXT_TEXTURE_FIELDS];
     expect(fieldsOf(rtMaterialWgsl(), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => ![...film, ...ext].includes(k)).sort());
     expect(fieldsOf(rtMaterialWgsl({ ext: true }), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => !film.includes(k)).sort());
+    // With uv transforms a texture slot is three vec4u, so the extension table starts after textureCount * 3 records.
+    expect(rtMaterialWgsl({ ext: true, transforms: true })).toContain('rtSceneTable[3].z + rtSceneTable[3].w * 3u + slot');
   });
 
   it('light structs name the fields the docs promise', () => {

@@ -295,7 +295,7 @@ fn rtMaterial(id: u32) -> RtMaterial {
     let h1 = rtSceneTable[1];
     let slot = select(h1.x, id, id < h1.x);
 ${ext ? `    var m = rtMaterialAt(h1.y + slot * ${MATERIAL_RECORD_VEC4S}u);
-    let e = rtSceneTable[rtSceneTable[3].z + rtSceneTable[3].w * ${texStride}u + slot * ${EXT_TEXTURE_VEC4S}u];
+    let e = rtSceneTable[rtSceneTable[3].z + rtSceneTable[3].w${texStride === 1 ? '' : ` * ${texStride}u`} + slot * ${EXT_TEXTURE_VEC4S}u];
 ${EXT_TEXTURE_FIELDS.map((n, i) => `    m.${n} = ${i & 1 ? `e.${'xyzw'[i >> 1]} >> 16u` : `e.${'xyzw'[i >> 1]} & 0xffffu`};`).join('\n')}
     return m;` : `    return rtMaterialAt(h1.y + slot * ${MATERIAL_RECORD_VEC4S}u);`}
 }
