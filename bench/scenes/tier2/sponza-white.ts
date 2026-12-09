@@ -53,3 +53,21 @@ export const sponzaWhiteVknrc: SceneDesc = {
   lights: [],
   environment: { type: 'uniform', radiance: [10, 10, 10] },
 };
+
+/**
+ * Ambient-occlusion-like Sponza (P0.24): white diffuse (reflectance 0.8 so the paths stay short), no sun, no lamps, a uniform white
+ * sky of radiance 1, at most 2 scattering vertices and no Russian roulette. A pixel is the sky seen through the occlusion of the
+ * first bounce plus one bounce of interreflection, so a short sample budget already resolves it: the scene where "time to 1e-2"
+ * is not dominated by the sun/indirect noise of `sponza-white`. Identical geometry and camera, so every renderer sees the
+ * same thing; references are git-ignored like the others (`node bench/references/render.ts --scenes sponza-white-ao`).
+ */
+export const sponzaWhiteAo: SceneDesc = {
+  ...sponzaWhite,
+  name: 'sponza-white-ao',
+  purpose: 'sponza-white as an ambient-occlusion-like probe: white diffuse (0.8), uniform white sky only, 2 scattering vertices, no RR (P0.24).',
+  integrator: { maxDepth: 2 },
+  materials: { white: { type: 'diffuse', reflectance: [0.8, 0.8, 0.8] } },
+  meshes: [{ name: 'sponza', geometry: { type: 'file', path: SPONZA_GLTF.path, format: 'gltf', sha256: SPONZA_GLTF.sha256 }, material: 'white' }],
+  lights: [],
+  environment: { type: 'uniform', radiance: [1, 1, 1] },
+};

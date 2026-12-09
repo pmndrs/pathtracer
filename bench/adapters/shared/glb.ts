@@ -7,6 +7,7 @@
 import type { SceneDesc } from '../../scenes/schema.ts';
 
 import { benchAssets } from '../../site-paths.ts';
+import { EXPORTER_VERSION } from '../../exporters/export-version.ts';
 
 export const WEB_EXPORT_DIR = benchAssets + '/generated/web';
 
@@ -30,9 +31,12 @@ export async function fetchSceneGlb(scene: SceneDesc): Promise<SceneGlb> {
   const hint = 'Run: node bench/adapters/export-scenes.ts';
   const side = await fetch(`${WEB_EXPORT_DIR}/${scene.name}.json`);
   if (!side.ok) throw new Error(`no exported glTF for scene "${scene.name}" (HTTP ${side.status}). ${hint}`);
-  const meta = (await side.json()) as { sceneHash: string; approximations: string[]; textures?: WebTexture[] };
+  const meta = (await side.json()) as { sceneHash: string; exporterVersion?: number; approximations: string[]; textures?: WebTexture[] };
   const hash = await sha256Hex(JSON.stringify(scene));
   if (hash !== meta.sceneHash) throw new Error(`exported glTF for "${scene.name}" is stale (scene definition changed). ${hint}`);
+  if (meta.exporterVersion !== EXPORTER_VERSION) {
+    throw new Error(`exported glTF for "${scene.name}" is stale (exporter version ${meta.exporterVersion ?? 'none'}, current ${EXPORTER_VERSION}: the glTF exporter changed after it was written). ${hint}`);
+  }
   const glb = await fetch(`${WEB_EXPORT_DIR}/${scene.name}.glb`);
   if (!glb.ok) throw new Error(`no exported glb for scene "${scene.name}" (HTTP ${glb.status}). ${hint}`);
   const images = new Map<string, { width: number; height: number; data: Uint8Array }>();
