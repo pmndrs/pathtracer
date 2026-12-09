@@ -41,6 +41,7 @@ import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFTRANS
 import { ptAlbedoBaseInternal, type PtLayeredOptions, type PtLayeredParams } from './layered.ts';
 import { ptDielectricF0, ptLayeredAlbedo } from './layered-lut.ts';
 import { ptRedFuzzAlbedo, ptRedFuzzWgsl } from './reduced-fuzz.ts';
+import { PT_LAYER_CORR_NM, PT_LAYER_CORR_NR, ptAlbedoCorrectionKind, ptLayerCorrLut, ptLayerCorrection } from './layered-correction.ts';
 import { ptLayerLutWgsl } from './layered-wgsl.ts';
 import type { PtThinFilm } from './thinfilm.ts';
 
@@ -158,6 +159,13 @@ export interface PtMaterialOptions {
    * `ptBsdfReduced` still has to recognise those materials and reduce them). Omitted: `features` itself is the full table (megakernel).
    */
   reducedFrom?: PtMaterialFeatures;
+  /**
+   * R1.v (V555): the reduced base and `albedoCorrection`. `'none'` (default, the kernels as before) keeps the closed-form internal base at reduced vertices, which reads up to +6% above
+   * the full material's corrected base on a bright rough one (V214). `'match'` multiplies the reduced Lambert lobe by the same fitted correction the full albedo layering applies
+   * (`ptLayerCorrection`, `layered.albedoCorrection`, resolved like the full material: nothing when that is `'none'`, the stochastic walk or the OpenPBR base), from the reduced
+   * adapter's own copy of the 8 x 8 table (no binding, so the wavefront's secondary shade kernel needs nothing new).
+   */
+  reducedCorrection?: 'none' | 'match';
 }
 
 export const PT_NO_FEATURES: PtMaterialFeatures = { mix: false, thin: false, layered: false, medium: false };
@@ -465,9 +473,12 @@ export function ptBsdfReduced(m: RtMaterial, options: PtMaterialOptions, u: numb
       spec.eta = [1, 1, 1];
       spec.k = [0, 1, 2].map((i) => conductorKFromReflectance(Math.min((s[i] as number) / Math.max(sAvg, 1e-6), 1))) as unknown as PtVec3;
       // rho keep(wo) [1 / (eta^2 (1 - rho Ri))] int keep(wi) cos/pi dwi: the albedo layering's diffuse albedo with the internal base, the interface's own (rough) table inside the integral
+      // R1.v: the full albedo layering's fitted correction of the internal base (the same c(r, mu_o, base Ri)); the reduced Lambert lobe carries that base energy
+      const corrOn = options.reducedCorrection === 'match' && ptAlbedoCorrectionKind(options.layered) !== undefined && !smooth;
       d = [0, 1, 2].map((i) => {
         const rho = Math.min(base[i] as number, 0.9999);
-        return (rho * (1 - (sf[i] as number)) * (1 - Math.min((s[i] as number) * em, 1))) / (ior * ior * (1 - rho * ri));
+        const c = corrOn ? ptLayerCorrection('lut', base[i] as number, ri, muO, r) : 1;
+        return (c * rho * (1 - (sf[i] as number)) * (1 - Math.min((s[i] as number) * em, 1))) / (ior * ior * (1 - rho * ri));
       }) as unknown as PtVec3;
     }
   }
@@ -591,6 +602,42 @@ ${f.diffTrans ? `    if (ptDt.x > 0.0) {
 }
 
 /**
+ * R1.v: the reduced adapter's own copy of the albedo layering's base correction (`layered-correction.ts`, the f32 `'lut'` numbers): `ptRedCorr(base, ri, mu, r)` is
+ * `ptLayerCorrection` per channel (1 for a smooth interface). No binding, no dependency on the layered module.
+ */
+export function ptRedCorrWgsl(): string {
+  const nr = PT_LAYER_CORR_NR;
+  const nm = PT_LAYER_CORR_NM;
+  const list = Array.from(ptLayerCorrLut())
+    .map((v) => {
+      const s = String(Number(v.toFixed(4)));
+      return s.includes('.') ? s.replace(/^(-?)0\./, '$1.') : `${s}.0`;
+    })
+    .join(',');
+  return /* wgsl */ `
+var<private> PT_RED_CORR: array<f32, ${nr * nm * 3}> = array<f32, ${nr * nm * 3}>(${list});
+fn ptRedCorrAt(iy: u32, ix: u32) -> vec3f {
+    let i = (iy * ${nm}u + ix) * 3u;
+    return vec3f(PT_RED_CORR[i], PT_RED_CORR[i + 1u], PT_RED_CORR[i + 2u]);
+}
+fn ptRedCorr(base: vec3f, ri: f32, mu: f32, r: f32) -> vec3f {
+    if (ptIsSmooth(vec2f(r * r))) {
+        return vec3f(1.0);
+    }
+    let x = sqrt(clamp(mu, 0.0, 1.0)) * ${nm - 1}.0;
+    let y = sqrt(clamp(r, 0.0, 1.0)) * ${nr - 1}.0;
+    let x0 = u32(min(floor(x), ${nm - 2}.0));
+    let y0 = u32(min(floor(y), ${nr - 2}.0));
+    let fx = x - f32(x0);
+    let fy = y - f32(y0);
+    let k = (ptRedCorrAt(y0, x0) * (1.0 - fx) + ptRedCorrAt(y0, x0 + 1u) * fx) * (1.0 - fy) + (ptRedCorrAt(y0 + 1u, x0) * (1.0 - fx) + ptRedCorrAt(y0 + 1u, x0 + 1u) * fx) * fy;
+    let xb = clamp(base, vec3f(0.0), vec3f(1.0)) * ri;
+    return clamp(vec3f(k.x) + xb * (vec3f(k.y) + xb * k.z), vec3f(0.0), vec3f(1.0));
+}
+`;
+}
+
+/**
  * The WGSL twin of `ptBsdfReduced` (R1): `ptBsdfReduced(m, u, muO)`. Append after `ptBsdfAdapterWgsl(options)` (it uses `ptConductorKFromReflectance` and
  * `ptFrDielectric`). What it compiles follows `options.reducedFrom ?? options.features` (which reductions exist) and `options.features` (thin).
  */
@@ -601,7 +648,8 @@ export function ptBsdfReducedWgsl(options: PtMaterialOptions): string {
   // The albedo table lives in the layered module (albedo layering only); a kernel without it (secondary wavefront kernel, stochastic megakernel) carries its own copy.
   const ownLut = f.layered && !(k.layered && (options.layered?.layering ?? 'albedo') === 'albedo');
   const fuzz = f.fuzz === true;
-  return /* wgsl */ `${ownLut ? ptLayerLutWgsl() : ''}${fuzz ? ptRedFuzzWgsl() : ''}
+  const corr = f.layered && options.reducedCorrection === 'match' && ptAlbedoCorrectionKind(options.layered) !== undefined;
+  return /* wgsl */ `${ownLut ? ptLayerLutWgsl() : ''}${fuzz ? ptRedFuzzWgsl() : ''}${corr ? ptRedCorrWgsl() : ''}
 fn ptRedInternal(ior: f32) -> f32 {
     return clamp(-1.44 / (ior * ior) + 0.71 / ior + 0.668 + 0.0636 * ior, 0.0, 1.0);
 }
@@ -732,7 +780,7 @@ ${f.layered ? `    let coat = m.coatWeight > 0.5;
         spec.eta = vec3f(1.0);
         spec.k = ptConductorKFromReflectance(min(s / max(sAvg, 1.0e-6), vec3f(1.0)));
         let rho = min(base, vec3f(0.9999));
-        d = (rho * (vec3f(1.0) - sf) * (vec3f(1.0) - min(s * em, vec3f(1.0)))) / (li * li * (vec3f(1.0) - rho * ri));
+        d = (${corr ? 'ptRedCorr(base, ri, muO, lr) * ' : ''}rho * (vec3f(1.0) - sf) * (vec3f(1.0) - min(s * em, vec3f(1.0)))) / (li * li * (vec3f(1.0) - rho * ri));
     }
 ` : ''}    var ur = uc;
 ${fuzz ? `    if (fuzzOn) {
