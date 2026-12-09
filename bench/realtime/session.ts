@@ -41,6 +41,8 @@ export interface RealtimeSessionOptions {
   upscaler?: PipelineSettings['upscaler'];
   /** Reactive mask for the upscaler from the SVGF history length (default off). */
   reactive?: PipelineSettings['reactive'];
+  /** R7: renderer-driven history confidence (bench/realtime/confidence.ts); built here, switched per variant with `arm.setConfidence`. */
+  confidence?: PipelineSettings['confidence'];
   /** V7.4: temporal accumulation of the emission plane before it is added back (with `adapter.frameMedia`: the camera ray's single scattering). */
   emissionTemporal?: PipelineSettings['emissionTemporal'];
   /** The P4.7 preview pipeline: maxDepth 4 and OIDN small every frame unless the options above say otherwise. */
@@ -125,6 +127,7 @@ export class RealtimePipelineSession {
       ...(o.upscaler ? { upscaler: o.upscaler } : {}),
       ...(o.jitter ? { jitter: o.jitter } : {}),
       ...(o.reactive ? { reactive: o.reactive } : {}),
+      ...(o.confidence ? { confidence: o.confidence } : {}),
       // The denoiser reads viewZ beyond `far` as sky (output 0): raise the 200 m default for a scene that reaches past it (V7.5b, the WDAS cloud at ~1250 read -29%).
       ...sceneFar(adapter, o.scene.camera as PtLookAtCamera),
       // V7.5: a kernel with `frameMedia` gets the emission temporal pass by default (an explicit `emissionTemporal: false` wins).
