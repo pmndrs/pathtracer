@@ -115,6 +115,16 @@ Step 1 uses an alias table, so picking a light costs the same for one light or a
 | `'power'` | Proportional to power. |
 | `'kind'` | Each kind of light gets an equal share; within a kind, by power. |
 | `{ capped: c }` | Proportional to power, but the sun and the environment together get at most share `c`. |
+| `'grid'` (**Experimental**) | A world-space light grid: each cell keeps its best few emissive triangles (by power, distance and orientation) and NEE picks from the cell of the shading point, mixed with a global table. See below. |
+
+**Light grid (`'grid'`).** For scenes with many emitters spread over a large space (a hall with dozens of lamps), a global table wastes most picks on lamps that are far away or behind the shading point. With `lightSelection: 'grid'` the scene copy also builds a uniform grid over the scene; each cell holds up to `candidates` emissive triangles ranked by `power x cosine bound / distance^2` to the cell. At a shading point, next-event estimation draws from the global table with probability `pGlobal` and from the point's cell otherwise, so every light with power keeps a nonzero probability and the image stays unbiased. The probability of a light is a function of the shading point alone, which the integrator uses for the MIS weight when a BSDF-sampled ray lands on an emitter. The sun and the environment keep their global share.
+
+```ts
+const copy = buildSceneCopy({ ...input, options: { lightSelection: 'grid', lightGrid: { cells: 4096, candidates: 16, pGlobal: 0.5 } } });
+const options = ptSceneOptions(scene); // sets integrator.lightGrid for you
+```
+
+The grid is built once per scene on the CPU. It does not combine with ReSTIR or media (`integrator.lightGrid` throws); the kernel must be built for the same scene (`setScene` checks).
 
 `options.sunPowerScale` and `options.envPowerScale` multiply the power the sun and the environment are given in these weights (default 1).
 
