@@ -9,6 +9,7 @@
  */
 import { inflateSync } from 'node:zlib';
 import jpeg from 'jpeg-js';
+import { isKtx2, isWebp } from '@pmndrs/raytracer';
 
 export interface DecodedImage { width: number; height: number; /** RGBA8, `width * height * 4`. */ data: Uint8Array }
 
@@ -21,11 +22,25 @@ export function isJpeg(b: Uint8Array): boolean {
   return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 }
 
-/** Decode a PNG or JPEG by its magic bytes (`mimeType` is only used in the error message). */
+/** Synchronous decoders for the formats this file does not decode itself (KTX2 / WebP): `gltf-decoders.ts` registers them. */
+const extraDecoders: { ktx2?: (bytes: Uint8Array) => DecodedImage; webp?: (bytes: Uint8Array) => DecodedImage } = {};
+export function setExtraImageDecoders(decoders: typeof extraDecoders): void {
+  Object.assign(extraDecoders, decoders);
+}
+
+/** Decode a PNG, JPEG, KTX2 or WebP image by its magic bytes (`mimeType` is only used in the error message); the last two need `gltf-decoders.ts` imported. */
 export function decodeImage(bytes: Uint8Array, mimeType?: string): DecodedImage {
   if (isPng(bytes)) return decodePng(bytes);
   if (isJpeg(bytes)) return decodeJpeg(bytes);
-  throw new Error(`unsupported image format${mimeType ? ` (${mimeType})` : ''}: only PNG and JPEG are decoded`);
+  if (isKtx2(bytes)) {
+    if (!extraDecoders.ktx2) throw new Error('KTX2 image: import bench/scenes/gltf-decoders.ts to register the Basis transcoder');
+    return extraDecoders.ktx2(bytes);
+  }
+  if (isWebp(bytes)) {
+    if (!extraDecoders.webp) throw new Error('WebP image: no WebP decoder registered (bench/scenes/gltf-decoders.ts)');
+    return extraDecoders.webp(bytes);
+  }
+  throw new Error(`unsupported image format${mimeType ? ` (${mimeType})` : ''}: PNG, JPEG, KTX2 and WebP are decoded`);
 }
 
 export function decodeJpeg(bytes: Uint8Array): DecodedImage {
@@ -168,5 +183,17 @@ export function imageSize(b: Uint8Array): { width: number; height: number } {
       o += 2 + dv.getUint16(o + 2);
     }
   }
-  throw new Error('imageSize: not a PNG or JPEG');
+  // KTX2: pixelWidth / pixelHeight at bytes 20 / 24 of the header (little endian).
+  if (isKtx2(b)) return { width: dv.getUint32(20, true), height: dv.getUint32(24, true) };
+  if (isWebp(b)) return webpSize(b, dv);
+  throw new Error('imageSize: not a PNG, JPEG, KTX2 or WebP image');
+}
+
+/** Canvas size from a WebP's first chunk: lossy `VP8 `, lossless `VP8L` or extended `VP8X`. */
+function webpSize(b: Uint8Array, dv: DataView): { width: number; height: number } {
+  const fourcc = String.fromCharCode(b[12]!, b[13]!, b[14]!, b[15]!);
+  if (fourcc === 'VP8X') return { width: 1 + (b[24]! | (b[25]! << 8) | (b[26]! << 16)), height: 1 + (b[27]! | (b[28]! << 8) | (b[29]! << 16)) };
+  if (fourcc === 'VP8L') { const v = dv.getUint32(21, true); return { width: 1 + (v & 0x3fff), height: 1 + ((v >> 14) & 0x3fff) }; }
+  if (fourcc === 'VP8 ') return { width: dv.getUint16(26, true) & 0x3fff, height: dv.getUint16(28, true) & 0x3fff };
+  throw new Error(`imageSize: WebP chunk '${fourcc}'`);
 }
