@@ -535,6 +535,42 @@ export class PtMegakernel {
     this.samples = 0;
   }
 
+  /**
+   * Two kernels of different text on ONE film (N11.13 / issue #40: a clamped variant that a page switches to while the camera moves). Makes this kernel use `primary`'s
+   * accumulator and frame planes (and counters) instead of its own, so whatever one writes the other continues from, and the cache / chain reading `primary.accumulator`
+   * sees both. Both must be built with the same film-shaped options (`frame`, `counters`, `aovs`, `volumes.outputs`: the buffer sizes depend on them) and no ReSTIR.
+   * Afterwards do not call `setFilm` on either (it would replace one side's buffers: rebuild both), and destroy `primary` last or not at all
+   * (destroying either destroys the shared buffers: WebGPU `destroy` twice is harmless, a later use is not).
+   */
+  adoptFilm(primary: PtMegakernel): void {
+    const a = this.options.integrator;
+    const b = primary.options.integrator;
+    if (!primary.accum) throw new Error('PtMegakernel.adoptFilm: the primary kernel has no film yet (setFilm first)');
+    if (a?.restir || b?.restir) throw new Error('PtMegakernel.adoptFilm: not with ReSTIR (its reservoirs are per kernel)');
+    if (!!a?.frame !== !!b?.frame || !!a?.counters !== !!b?.counters || !!a?.aovs !== !!b?.aovs || !!a?.volumes?.outputs !== !!b?.volumes?.outputs) throw new Error('PtMegakernel.adoptFilm: both kernels must have the same frame / counters / aovs / volumes.outputs options (the buffer layouts depend on them)');
+    this.accum?.destroy();
+    this.frameBuffer?.destroy();
+    this.counterBuffer?.destroy();
+    this.width = primary.width;
+    this.height = primary.height;
+    this.accum = primary.accum;
+    this.frameBuffer = primary.frameBuffer;
+    this.counterBuffer = primary.counterBuffer;
+    this.ioGroup = null;
+    this.adoptFrameState(primary);
+  }
+
+  /** Copies what a frame depends on from another kernel (camera, previous camera, jitter, sample / frame index, seed, limits): the switch of a pair that shares a film (`adoptFilm`) so the next `encode` continues the same sequence. */
+  adoptFrameState(from: PtMegakernel): void {
+    this.camera = from.camera;
+    this.prevCamera = from.prevCamera;
+    this.lastEncodedCamera = from.lastEncodedCamera;
+    this.jitter = [from.jitter[0], from.jitter[1]];
+    this.samples = from.samples;
+    this.seed = from.seed;
+    this.limits = from.limits;
+  }
+
   setCamera(camera: PtLookAtCamera): void {
     this.camera = camera;
   }
