@@ -15,7 +15,7 @@ function declared(wgsl: string): string[] {
 
 describe('integrator WGSL', () => {
   it('resolves defaults: Owen-Sobol, NEE on, uniform env sampling, sun invisible to camera', () => {
-    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, throughputCutoff: 0, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, envSampler: 'cdf', sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaBlend: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, walkTripBudget: null, aovs: false, nonFinite: 'keep', sampleClamp: 'none', sampleClampMax: 10, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
+    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, throughputCutoff: 0, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, envSampler: 'cdf', texturedEmitters: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaBlend: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, walkTripBudget: null, aovs: false, nonFinite: 'keep', sampleClamp: 'none', sampleClampMax: 10, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
   });
 
   it('bakes the settings in as module constants', () => {
@@ -228,6 +228,17 @@ describe('integrator WGSL', () => {
       const readable = (textureLod: 0 | 'cone') => ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures, integrator: { textureLod }, minify: false, shortenNames: false });
       expect(readable(0)).toContain('PT_TEX_CONE: bool = false');
       expect(readable('cone')).toContain('PT_TEX_CONE: bool = true');
+    });
+
+    it('textured emitters (P1.4c6): the default kernel is the same text, the option adds the textured light entry points and the MIS factor at an emitter hit', () => {
+      const plain = ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures, minify: false, shortenNames: false });
+      expect(plain).not.toContain('rtTl');
+      expect(ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: false }, minify: false, shortenNames: false })).toBe(plain);
+      const on = ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true }, minify: false, shortenNames: false });
+      expect(on).toContain('rtSampleTriangleLiT(index, l, p, u)');
+      expect(on).toContain('rtTlHitFactor(lightIndex, hit.bary)');
+      // Without textures the option has no meaning (there is no emission texture): the text does not change.
+      expect(ptMegakernelWgsl(caps, { format: {}, layout: { normals: true, uvs: false, positions: false }, integrator: { texturedEmitters: true }, minify: false, shortenNames: false })).not.toContain('rtTl');
     });
 
     it('size: about 3 KB over the untextured kernel, under 45.5 KB, 47.5 KB with an environment map', () => {

@@ -25,7 +25,8 @@ const lamp: RtMaterialInput = { baseColor: [0, 0, 0], specularWeight: 0, emissio
 The light table stores each emitter in world space with its area and power. A large mesh lamp is many lights, one per triangle.
 
 > [!NOTE]
-> A material with an `emissionTexture` is not in the light table, because next-event estimation needs a constant radiance per triangle. Rays that hit it by BSDF sampling still see it, so it is correct but noisier as a light source.
+> By default a material with an `emissionTexture` is not in the light table, because next-event estimation needs a radiance per sampled point. Rays that hit it by BSDF sampling still see it, so it is correct but noisier as a light source.
+> `buildSceneCopy({ options: { texturedEmitters: 'uniform' | 'luminance' } })` puts such triangles in the table: the radiance is `emissionColor` times the texture at the sampled point (level 0), and the point is chosen uniformly over the triangle (`uniform`) or in proportion to the texture's luminance over it (`luminance`, a small table per triangle, `texturedEmitterGrid` cells per side, default 8). Both are unbiased and a BSDF hit on the lamp uses the same density for its MIS weight. Build the kernel with `integrator.texturedEmitters: true` for a scene copy that has them (`setScene` throws otherwise). Not supported with ReSTIR.
 
 ## The sun
 

@@ -64,6 +64,8 @@ export interface SceneCopyBuffers {
   readonly byteLength: number;
   /** Present when the scene copy has textures (bindings `firstBinding + 2` onward, see `rtSceneCopyLayoutEntries`). */
   readonly textures?: SceneTextureBuffers;
+  /** The scene copy has textured emitters (`SceneCopyOptions.texturedEmitters`): a kernel must be built with `integrator.texturedEmitters` to render it. */
+  readonly texturedEmitters?: boolean;
   destroy(): void;
 }
 
@@ -134,6 +136,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
       layout: copy.layout,
       byteLength,
       ...(textures ? { textures } : {}),
+      ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
       destroy() {
         packed.destroy();
         destroySceneTextures(textures);
@@ -159,6 +162,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     layout: copy.layout,
     byteLength,
     ...(textures ? { textures } : {}),
+    ...(copy.texturedEmitterCount > 0 ? { texturedEmitters: true } : {}),
     destroy() {
       table.destroy();
       data.destroy();

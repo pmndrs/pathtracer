@@ -1,0 +1,36 @@
+{
+  "scene": "tex-emitter",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "version": "mitsuba 3.9.1",
+  "spp": 4096,
+  "seconds": 21.94,
+  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-RjJNsm/scene.xml bench/references/tex-emitter/mitsuba3-llvm_ad_rgb-4096spp.pfm llvm_ad_rgb 4096",
+  "settings": {
+    "maxDepth": 1,
+    "rrStartDepth": null,
+    "film": {
+      "width": 128,
+      "height": 128,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "variant": "llvm_ad_rgb",
+    "rr": false,
+    "max_depth": 2,
+    "sampler": "multijitter",
+    "filter": "box 0.5",
+    "renderSeconds": 21.490081071853638,
+    "spectral": false
+  },
+  "approximations": [
+    "coverage: mitsuba: material 'lamp': specular_weight/specular_color scale F0 only through an IOR of 1.0000 (OpenPBR scales F at both ends)",
+    "mitsuba: material 'lamp': emissive texture 'lamp': area emitter radiance is a raw float PFM of the decoded texels x 12 12 12"
+  ],
+  "host": {
+    "hostname": "Denniss-MacBook-Pro.local",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-01T17:46:37.701Z"
+}

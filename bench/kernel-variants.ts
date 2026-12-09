@@ -85,6 +85,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   // P2.16 firefly / non-finite policy (opt-in): the variants above stay byte-identical.
   for (const [name, integrator] of Object.entries(POLICY_VARIANTS)) variants[`policy-${name}`] = () => mk(caps, { format: {}, layout, integrator } as never);
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
+  // Textured emitters in NEE (P1.4c6, V490-V494): the textured kernel + the light's texture read and the MIS factor at an emitter hit. `tex` above stays byte-identical.
+  variants['tex-emitters'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true } });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
   // S12: MASK without textures (a constant opacity decides) and BLEND (stochastic pass-through, with and without textures).
@@ -148,6 +150,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     env: { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } },
     pcg: { format: {}, layout, integrator: { sampler: 'pcg', nee: false } },
     tex: { format: {}, layout: texLayout, textures },
+    'tex-emitters': { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true } },
     // Alpha MASK (P3.7, R2): cutout pass-through in intersect, masked shadow loop; the policy variants drop one or both.
     'tex-mask': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } },
     // S12: MASK without textures, BLEND with and without

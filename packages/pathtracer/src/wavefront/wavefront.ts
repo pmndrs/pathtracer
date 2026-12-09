@@ -470,6 +470,7 @@ export class PtWavefront {
     const kernel = resolveIntegratorOptions({ ...this.options.integrator });
     if (kernel.envMap && kernel.envSampler !== scene.envSampler) throw new Error(`PtWavefront.setScene: the kernel was built for envSampler '${kernel.envSampler}' but the scene copy is '${scene.envSampler}' (build both with the same envSampler)`);
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
+    if (scene.texturedEmitters && !resolveIntegratorOptions({ ...this.options.integrator, ...(this.options.textures ? { textures: true } : {}) }).texturedEmitters) throw new Error('PtWavefront.setScene: the scene copy has textured emitters but the kernel was built without integrator.texturedEmitters (it would read their light radiance as a constant)');
     this.walkGroup = this.device.createBindGroup({ label: 'ptwf walk', layout: this.layouts.walk, entries: rtSceneBindGroupEntries(trace) });
     this.sceneGroup = this.device.createBindGroup({ label: 'ptwf scene', layout: this.layouts.scene, entries: rtSceneCopyBindGroupEntries(scene) });
   }
