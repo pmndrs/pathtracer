@@ -76,6 +76,10 @@ export const RESERVED_QUERY = new Set([QUERY_TOKEN, QUERY_GPU]);
 /** The upload endpoint (POST, raw float32 body). */
 export const UPLOAD_PATH = '/__bench/upload';
 
+/** The blob endpoint (POST, raw bytes): a saved network next to the run (N11.9, V477). Only the extensions in `BLOB_EXTENSIONS`. */
+export const BLOB_PATH = '/__bench/blob';
+export const BLOB_EXTENSIONS = ['ptnn'] as const;
+
 export const DEFAULT_PAGE_TIMEOUT_MS = 60_000;
 
 /** One `--json` run summary. */

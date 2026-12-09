@@ -13,7 +13,8 @@
  */
 import { pagesBase } from '../site-paths.ts';
 import { LIGHTING_FIELDS, lightingState, setupDaylight, updateDaylight } from '../nrc/daylight-controls.ts';
-import { forgetNetwork, loadNetwork, networkKey, saveNetwork, sceneHash, usableNetwork } from '../nrc/network-store.ts';
+import { decodeNetworkFile, forgetNetwork, loadNetwork, networkKey, saveNetwork, sceneHash, usableNetwork, type SavedNetwork } from '../nrc/network-store.ts';
+import { usableOptimizer } from '../nrc/optimizer-state.ts';
 import { cameraKey } from '../realtime/chain-math.ts';
 import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import type { PtLookAtCamera } from '@pmndrs/pathtracer';
@@ -165,7 +166,7 @@ async function build(): Promise<void> {
     setStatus(`Loading ${sceneId} at ${w} × ${h}, compiling the kernels…`);
     const sameScene = live?.scene.name === sceneId;
     // A rebuild of the same scene (resolution, layout) keeps what the network learned.
-    const carried = sameScene && live?.networkKey ? { key: live.networkKey, lighting: lightingState(), ...(await live.session.cache.exportNetwork().catch(() => undefined)) } : undefined;
+    const carried = sameScene && live?.networkKey ? { key: live.networkKey, lighting: lightingState(), ...(await live.session.cache.exportNetwork({ optimizer: checked('rememberOptimizer') }).catch(() => undefined)) } : undefined;
     live?.params.destroy();
     live?.session.destroy();
     live = null;
@@ -205,7 +206,7 @@ async function build(): Promise<void> {
     const params = device.createBuffer({ label: 'nrc pipeline display params', size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     const key = session.cache.canExportNetwork
-      ? networkKey({ sceneHash: await sceneHash(scene), network: JSON.stringify([network, backend === 'hash' ? 'hash' : preset ?? materialArgs(args.get('factorization'), args.get('materialInputs'), args.get('directionInput'))]), maxDepth: NrcPipelineSession.limits(session.options).maxDepth })
+      ? networkKey({ sceneHash: await sceneHash(scene), network: JSON.stringify([network, backend === 'hash' ? 'hash' : preset ?? materialArgs(args.get('factorization'), args.get('materialInputs'), args.get('directionInput'))]), maxDepth: NrcPipelineSession.limits(session.options).maxDepth, fingerprint: session.adapter.debug.copy.fingerprint, target: session.cache.networkIdentity() })
       : '';
     live = { networkKey: key, session, scene, context, pipeline, params, sampler, groups: new Map() };
     applyDenoiser();
@@ -219,12 +220,17 @@ async function build(): Promise<void> {
     if (key) {
       const lighting = lightingState();
       // A carried network was read from this scene a moment ago; a stored one must match the key, the lighting and the weight count.
-      const kept = carried?.weights && carried.trained && carried.key === key && carried.weights.length === session.cache.weightCount ? { weights: carried.weights, trained: carried.trained } : undefined;
-      const stored = !kept && checked('rememberNetwork') ? await loadNetwork(key) : undefined;
-      const start = kept ?? (usableNetwork(stored, key, lighting, session.cache.weightCount) ? stored : undefined);
+      const kept = carried?.weights && carried.trained && carried.key === key && carried.weights.length === session.cache.weightCount ? { weights: carried.weights, trained: carried.trained, optimizer: carried.optimizer } : undefined;
+      // `netFile=<url>`: a network saved next to a run (V477); it has to be this scene's, lighting and network (the same key test as a stored one).
+      const filed = !kept && args.get('netFile') ? await fetchNetworkFile(args.get('netFile') as string) : undefined;
+      const stored = !kept && !filed && checked('rememberNetwork') ? await loadNetwork(key) : undefined;
+      const start: SavedNetwork | { weights: Float32Array; trained: { frames: number; steps: number }; optimizer?: SavedNetwork['optimizer'] } | undefined = kept ?? (usableNetwork(filed ?? stored, key, lighting, session.cache.weightCount) ? (filed ?? stored) : undefined);
+      if (filed && start !== filed) console.warn(`nrc: netFile ${args.get('netFile')} does not fit this scene / network / lighting (key ${filed.key} vs ${key}); starting cold`);
       if (start) {
-        session.cache.loadWeights(start.weights, start.trained);
-        console.info(`nrc: ${kept ? 'kept the' : 'loaded the saved'} network (${start.trained.steps} training steps)`);
+        // The Adam state comes along only when the entry has it and `Keep the optimiser` is on; otherwise a new optimiser starts, as before.
+        const optimizer = checked('rememberOptimizer') && usableOptimizer(start.optimizer, session.cache.weightCount) ? start.optimizer : undefined;
+        session.cache.loadWeights(start.weights, start.trained, optimizer);
+        console.info(`nrc: ${kept ? 'kept the' : filed ? 'loaded the file' : 'loaded the saved'} network (${start.trained.steps} training steps${optimizer ? ', with the optimiser' : ''})`);
       }
     }
     networkFreshFrom = session.cache.trained.steps;
@@ -299,6 +305,17 @@ function gateFrames(): number {
   return autoGateFrames(value('denoiserSel'), perFrame);
 }
 
+/** A saved network file (`netFile=<url>`), or undefined when it is missing or not one (Vite answers an unknown path with index.html). */
+async function fetchNetworkFile(url: string): Promise<SavedNetwork | undefined> {
+  try {
+    const response = await fetch(url);
+    return response.ok ? decodeNetworkFile(new Uint8Array(await response.arrayBuffer())) : undefined;
+  } catch (error) {
+    console.warn(`nrc: netFile ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
 /** Saves the network if it is worth it: remembered, past the warm-up gate, and trained long enough under the current lighting. */
 function saveTrainedNetwork(l: Live): void {
   const { cache } = l.session;
@@ -307,8 +324,8 @@ function saveTrainedNetwork(l: Live): void {
   lastSaveAt = performance.now();
   const lighting = lightingState();
   void cache
-    .exportNetwork()
-    .then(({ weights, trained }) => (live === l && lighting === lightingState() ? saveNetwork({ key: l.networkKey, lighting, weights, trained, savedAt: Date.now() }) : false))
+    .exportNetwork({ optimizer: checked('rememberOptimizer') })
+    .then(({ weights, trained, optimizer }) => (live === l && lighting === lightingState() ? saveNetwork({ key: l.networkKey, lighting, weights, trained, savedAt: Date.now(), ...(optimizer ? { optimizer } : {}) }) : false))
     .catch(() => false)
     .finally(() => { saving = false; });
 }
@@ -573,6 +590,8 @@ if (!hero && args.get('scene') && [...$<HTMLSelectElement>('scene').options].som
 // The showcase remembers the network and picks its resolution; the bench page does neither unless asked (?saved=1, ?autoRes=1), so a
 // study never starts warm by accident.
 $<HTMLInputElement>('rememberNetwork').checked = args.has('saved') ? args.get('saved') === '1' : !!hero;
+// Saving and loading the Adam state with the network (2x the size, V475) is off unless asked (?optimizer=1).
+$<HTMLInputElement>('rememberOptimizer').checked = args.get('optimizer') === '1';
 $<HTMLInputElement>('autoRes').checked = args.has('autoRes') ? args.get('autoRes') === '1' : !!hero && !args.get('res') && args.get('preset') !== 'classroom-native';
 if (hero && !args.get('res') && args.get('preset') !== 'classroom-native') {
   try {
