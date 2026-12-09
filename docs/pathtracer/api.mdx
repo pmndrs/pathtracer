@@ -152,6 +152,7 @@ For tests, tools and your own kernels. The TypeScript functions are twins of the
 | `ptThinFilmAiry`, `ptFilmFresnel` | function | Thin-film reflectance. |
 | `ptBsdfWgsl`, `ptLayeredWgsl`, `ptFuzzWgsl`, `ptThinFilmWgsl` | function | WGSL of the lobes. |
 | `ptBsdfAdapterWgsl` | function | WGSL that turns a material record into BSDF parameters. |
+| `ptShadeBsdfHook` | function | WGSL of `rtShadeBsdf` (the `bsdf: 'external'` hook of `@pmndrs/raytracer`'s `rtShade`) that calls the path tracer's BSDF. Append it with `ptBsdfWgsl()` and the legacy `ptBsdfAdapterWgsl()`. |
 | `ptShadingModulesWgsl` | function | Every scene-independent WGSL part both schedulers use, in order. |
 | `ptIntegratorWgsl` | function | The megakernel's integrator WGSL. |
 | `ptSamplerWgsl` | function | WGSL of a sampler. |

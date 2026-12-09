@@ -16,7 +16,9 @@ import { RT_CORE_WGSL, rtBatchArgsWgsl, rtBatchWgsl, rtSurfaceWgsl } from './wgs
 import { RT_INTERVAL_WGSL } from './interval.ts';
 import { DEFAULT_SCENE_PACKING, SCENE_HEADER_VEC4S, sceneCopyStorageBuffers, type SceneCopyPacking } from '../scene/constants.ts';
 import { rtPackSceneAccess, rtSceneWgsl, rtTextureTableEnable } from '../scene/scene-wgsl.ts';
+import { rtLightSampleWgsl } from '../scene/light-sample.ts';
 import type { TextureLayout } from '../scene/texture.ts';
+import type { LightSampleWgslOptions } from '../scene/light-sample.ts';
 import { rtShadeWgsl } from '../shade/shade-wgsl.ts';
 import type { RtShadeOptions } from '../shade/shade.ts';
 import { rtComposeSourceMaps, rtWgslIdentityMap, type RtWgslBuild } from './wgsl-source-map.ts';
@@ -75,10 +77,10 @@ export interface RtModuleOptions extends SceneFormat {
    * Include the scene copy (D4): `rtSurface` (unless `surface: false`), `rtMaterial` and the light functions, over the scene
    * copy's two bindings at `slot` (`rtSceneEntries`). `layout` is `SceneCopy.layout`. Default: no scene, no `rtSurface`.
    */
-  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
+  scene?: { slot: BindingSlot; layout: SurfaceLayout; surface?: boolean; materials?: boolean; lights?: boolean; sampling?: boolean | LightSampleWgslOptions; /** Material textures (P1.4c): `SceneCopy.textureLayout`. Adds `rtTexSample`, `rtApplyMaterialTextures`, `rtApplyNormalMap` and the `RT_SURF_TEXFRAME` surface data; needs materials, uvs and positions in the layout. */ textures?: TextureLayout | null; /** `split` (two bindings) or `packed` (one: `rtScene`, P3.11; default `DEFAULT_SCENE_PACKING`, D32); upload with the same `uploadSceneCopy({ packing })`. */ packing?: SceneCopyPacking } | false;
   /**
    * Add L2 `rtShade` (P1.3, `shade/`): one-bounce shading with a hook for the indirect term. Needs `scene` with surface, materials and lights;
-   * it adds the light point sampling (`rtSampleLightLi`, as `scene.sampling`), so do not append `rtLightSampleWgsl()` yourself. `true` = defaults.
+   * it adds the light point sampling (`rtSampleLightLi`, as `scene.sampling`), so do not append `rtLightSampleWgsl()` yourself (to compile the environment map lookup, pass `scene.sampling: { envMap: true }` too; with `shade` alone the sampling is the constant-radiance default). `true` = defaults.
    */
   shade?: RtShadeOptions | boolean;
   /**
@@ -316,7 +318,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
     if (shade && (options.scene.surface === false || options.scene.materials === false || options.scene.lights === false)) {
       throw new Error('rtModuleWgsl: shade needs scene surface, materials and lights');
     }
-    source += rtSceneWgsl({ group: slot.group, firstBinding: slot.firstBinding, materials: options.scene.materials, lights: options.scene.lights, sampling: options.scene.sampling || shade, textures: options.scene.textures, packing: options.scene.packing });
+    source += rtSceneWgsl({ group: slot.group, firstBinding: slot.firstBinding, materials: options.scene.materials, lights: options.scene.lights, sampling: false, textures: options.scene.textures, packing: options.scene.packing });
   } else if (options.shade) {
     throw new Error('rtModuleWgsl: shade needs the scene copy (scene option)');
   }
@@ -327,6 +329,9 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
     source += rtSurfaceWgsl({ ...base, headerVec4s: SCENE_HEADER_VEC4S });
   }
   if (options.shade) source += rtShadeWgsl(options.shade === true ? {} : options.shade);
+  // The light sampling goes LAST (WGSL declarations are order free): a kernel that used to append `rtLightSampleWgsl()` to the module keeps its text byte for byte.
+  const sampling = options.scene && (options.scene.lights ?? true) ? options.scene.sampling || !!options.shade : false;
+  if (sampling) source += `\n${rtLightSampleWgsl(typeof sampling === 'object' ? sampling : {})}`;
   // The surface and shade text is written against the split bindings: point it at the packed buffer (the scene part already is).
   if (options.scene && (options.scene.packing ?? DEFAULT_SCENE_PACKING) === 'packed') source = rtPackSceneAccess(source);
   return source;

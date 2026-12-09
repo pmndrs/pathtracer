@@ -232,6 +232,9 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   mean/relBias, block means against the references' own spread, and the 1/spp slope.
 - `SunInput.direction` is the direction light travels (down for an overhead sun); `RtSunLight.direction` points toward
   the sun. The wrong sign gives a plane lit only by the sky, not an error.
+- Moving text between `rtModuleWgsl` and the integrator's appended parts changes the kernels even though the declarations are the same: pruning keeps declaration ORDER and a blank line survives
+  where a pruned block stood. The module's light sampling (`scene.sampling`, P2.11) is therefore appended after the surface / shade text, with the one `\n` the old append had, and the
+  wavefront's intersect / shadow kernels get a scene module without it (`sampling: false`). Check any such move with `node bench/size-snapshot.ts <dir>` (and `split`) before and after, `diff -rq`.
 - `rtModuleWgsl` with `shade` is ~50 KB unminified: pass `minify: true` (`rtMinifyWgsl`, keeps line numbers).
   `shade: true` already appends `rtLightSampleWgsl`; appending it again declares it twice.
 - pt's material adapter thresholds metalness at 0.5 and makes non-metals pure Lambert (no dielectric lobe): compare

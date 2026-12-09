@@ -365,10 +365,28 @@ describe('WGSL', () => {
 
   it('is reachable through the module generator when the scene module asks for it (scene `sampling`)', () => {
     const caps = buildCaps({ features: new Set(), limits: {} }, new Set());
-    // modules.ts does not pass `sampling` through yet (another agent owns trace/): the text must at least compose after it.
-    const code = rtModuleWgsl(caps, { scene: { slot: { group: 2, firstBinding: 0 }, layout: { normals: true, uvs: false, positions: true } } }) + wgsl;
+    const scene = { slot: { group: 2, firstBinding: 0 }, layout: { normals: true, uvs: false, positions: true } };
+    const code = rtModuleWgsl(caps, { scene: { ...scene, sampling: true } });
     expect(code).toContain('fn rtSampleLightLi');
     expect(code).toContain('fn rtLight(');
     expect(code.length).toBeLessThan(50_000);
+    expect(rtModuleWgsl(caps, { scene })).not.toContain('fn rtSampleLightLi');
+    // `true` is the default options; the module places the text, once, whatever the route (`sampling` options or `shade`)
+    const count = (c: string): number => c.split('fn rtSampleLightLi').length - 1;
+    expect(code).toBe(rtModuleWgsl(caps, { scene: { ...scene, sampling: {} } }));
+    expect(count(rtModuleWgsl(caps, { scene: { ...scene, sampling: true }, shade: true }))).toBe(1);
+    expect(count(rtModuleWgsl(caps, { scene: { ...scene, sampling: { envMap: true } }, shade: true }))).toBe(1);
+  });
+
+  it('passes the light sampling options through the module (environment map, importance on or off)', () => {
+    const caps = buildCaps({ features: new Set(), limits: {} }, new Set());
+    const scene = { slot: { group: 2, firstBinding: 0 }, layout: { normals: true, uvs: false, positions: true } };
+    const plain = rtModuleWgsl(caps, { scene: { ...scene, sampling: true } });
+    const map = rtModuleWgsl(caps, { scene: { ...scene, sampling: { envMap: true } } });
+    expect(map.length).toBeGreaterThan(plain.length);
+    expect(map).toContain('RT_ENV_IMPORTANCE: bool = true');
+    expect(rtModuleWgsl(caps, { scene: { ...scene, sampling: { envMap: true, envImportance: false } } })).toContain('RT_ENV_IMPORTANCE: bool = false');
+    // `lights: false` has nothing to sample
+    expect(rtModuleWgsl(caps, { scene: { ...scene, lights: false, sampling: true } })).not.toContain('fn rtSampleLightLi');
   });
 });

@@ -30,7 +30,7 @@
  */
 import { INSTANCE_LIGHT, LIGHT_FLAG, LIGHT_KIND, LIGHT_MAP_MODE, LIGHT_RECORD_VEC4S, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_HEADER_VEC4S, SCENE_NONE, DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
 import { MATERIAL_FLAG, MATERIAL_RECORD_VEC4S } from './material.ts';
-import { rtLightSampleWgsl } from './light-sample.ts';
+import { rtLightSampleWgsl, type LightSampleWgslOptions } from './light-sample.ts';
 import { SURFACE_TABLE } from '../trace/constants.ts';
 import type { TextureLayout } from './texture.ts';
 
@@ -42,7 +42,7 @@ export interface SceneWgslOptions {
   /** Emit the light functions. Default true. */
   lights?: boolean;
   /** Also emit the light point sampling (`light-sample.ts`: `rtSampleLightLi` and friends). Needs `lights`. Default false (kernel size). */
-  sampling?: boolean;
+  sampling?: boolean | LightSampleWgslOptions;
   /** Emit the texture arrays and lookups (needs `materials`). Bindings follow the buffers (two, or one packed): textures, then samplers (`rtSceneCopyLayoutEntries`). */
   textures?: TextureLayout | null;
   /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding. */
@@ -527,7 +527,7 @@ export function rtSceneWgsl(o: SceneWgslOptions): string {
   let source = rtSceneBindingsWgsl(o);
   if (o.materials ?? true) source += rtMaterialWgsl();
   if (o.lights ?? true) source += rtLightsWgsl();
-  if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl();
+  if ((o.lights ?? true) && o.sampling) source += rtLightSampleWgsl(typeof o.sampling === 'object' ? o.sampling : {});
   if (o.textures) {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
     source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });
