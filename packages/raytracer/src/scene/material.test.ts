@@ -4,6 +4,7 @@ import { TEXTURE_SLOT_NONE } from './constants.ts';
 import {
   ALPHA_MODE,
   MATERIAL_DISPERSION_MAX,
+  MATERIAL_FLAG,
   MATERIAL_RECORD_BYTES,
   MATERIAL_RECORD_VEC4S,
   MATERIAL_RECORD_WORDS,
@@ -321,5 +322,28 @@ describe('dispersion (P5)', () => {
     packMaterial(createMaterial({ alphaCutoff: 0.25 }), words);
     expect(words[28]! >>> 16).toBe(0);
     expect(unpackMaterial(words).dispersion).toBe(0);
+  });
+});
+
+describe('subsurface = diffuse transmission (P2.29)', () => {
+  it('shares words 29-31 with the thin film, behind the subsurface flag, and round-trips', () => {
+    const words = new Uint32Array(MATERIAL_RECORD_WORDS);
+    packMaterial(createMaterial({ subsurfaceWeight: 0.37, subsurfaceColor: [1, 0.5, 0.25] }), words);
+    expect(words[10]! & MATERIAL_FLAG.subsurface).toBe(MATERIAL_FLAG.subsurface);
+    const back = unpackMaterial(words);
+    expect(back.subsurfaceWeight).toBe(Math.fround(0.37));
+    expect(back.subsurfaceColor[0]).toBe(1);
+    expect(Math.abs(back.subsurfaceColor[1] - 0.5)).toBeLessThan(UNORM_HALF_STEP + 1e-9);
+    expect(Math.abs(back.subsurfaceColor[2] - 0.25)).toBeLessThan(UNORM_HALF_STEP + 1e-9);
+    expect(back.thinFilmWeight).toBe(0); // the film decode ignores the words
+  });
+  it('a material without it keeps flag and words as before, and a film plus a subsurface weight throws', () => {
+    const words = new Uint32Array(MATERIAL_RECORD_WORDS);
+    packMaterial(createMaterial({ thinFilmWeight: 0.5 }), words);
+    expect(words[10]! & MATERIAL_FLAG.subsurface).toBe(0);
+    const back = unpackMaterial(words);
+    expect(back.thinFilmWeight).toBe(0.5);
+    expect(back.subsurfaceWeight).toBe(0);
+    expect(() => packMaterial(createMaterial({ thinFilmWeight: 0.5, subsurfaceWeight: 0.2 }), words)).toThrow(/share record words/);
   });
 });

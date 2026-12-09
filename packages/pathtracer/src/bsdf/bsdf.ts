@@ -41,6 +41,13 @@ export const PT_BSDF_THIN = 4;
  * (`specular_weight * specular_color`), `k` = (layer thickness, internal reflectance of the interface, unused).
  */
 export const PT_BSDF_LAYERED = 5;
+/**
+ * Diffuse transmission (P2.29; pbrt `DiffuseTransmissionBxDF`, glTF `KHR_materials_diffuse_transmission`, OpenPBR thin-walled `subsurface`): a Lambertian reflection of
+ * `reflectance` on the side of `wo` plus a Lambertian transmission of `eta` (field reuse, like `PT_BSDF_LAYERED`: here `eta` is the TRANSMITTANCE colour, not an IOR) on the
+ * other side. No IOR, no Fresnel, no 1/etap^2 (the sheet is thin: etap 1); symmetric in `wo.z`, so reflectance + transmittance <= 1 conserves energy from both sides.
+ * Not in the default kernel: `PtBsdfOptions.diffTrans`.
+ */
+export const PT_BSDF_DIFFTRANS = 6;
 
 /** `PtBsdfSample.flags` bits. 0 means the sample failed (no direction, treat as absorbed). */
 export const PT_FLAG_DELTA = 1;
@@ -71,6 +78,8 @@ export interface PtBsdfOptions {
    * scene without thin-walled materials keeps the kernel text and size.
    */
   thin?: boolean;
+  /** WGSL only: compile the diffuse-transmission lobe (`PT_BSDF_DIFFTRANS`, P2.29) into the kernel. Default false: a scene without it keeps the kernel text and size. */
+  diffTrans?: boolean;
   /**
    * WGSL only: compile `ptFrameFromTangent` (anisotropic conductors, P2.26) into the kernel. Default false: a scene without
    * anisotropic metals keeps the kernel text and size.
@@ -129,6 +138,13 @@ function reflect(wo: PtVec3, n: PtVec3): PtVec3 {
   return [-wo[0] + d * n[0], -wo[1] + d * n[1], -wo[2] + d * n[2]];
 }
 const ZERO3: PtVec3 = [0, 0, 0];
+
+/** pbrt `DiffuseTransmissionBxDF`: the lobe-choice probabilities are the MAX components of R and T (not their luminance); returns the share of the reflection lobe. */
+export function ptDiffTransShareR(p: PtBsdfParams): number {
+  const pr = Math.max(p.reflectance[0], p.reflectance[1], p.reflectance[2]);
+  const pt = Math.max(p.eta[0], p.eta[1], p.eta[2]);
+  return pr + pt > 0 ? pr / (pr + pt) : 0;
+}
 
 /** pbrt `Refract`. Returns null on total internal reflection. `etap` is the relative IOR along the ray. */
 export function ptRefract(wi: PtVec3, n0: PtVec3, eta0: number): { wt: PtVec3; etap: number } | null {
@@ -281,6 +297,28 @@ function scale3(a: PtVec3, s: number): PtVec3 {
   return [a[0] * s, a[1] * s, a[2] * s];
 }
 
+/** Concentric disk mapping (pbrt SampleUniformDiskConcentric), cosine-weighted hemisphere around +Z (z >= 0). */
+function cosineHemisphere(u0: number, u1: number): PtVec3 {
+  const ox = 2 * u0 - 1;
+  const oy = 2 * u1 - 1;
+  let dx = 0;
+  let dy = 0;
+  if (ox !== 0 || oy !== 0) {
+    let r: number;
+    let th: number;
+    if (Math.abs(ox) > Math.abs(oy)) {
+      r = ox;
+      th = (PI / 4) * (oy / ox);
+    } else {
+      r = oy;
+      th = PI / 2 - (PI / 4) * (ox / oy);
+    }
+    dx = r * Math.cos(th);
+    dy = r * Math.sin(th);
+  }
+  return [dx, dy, Math.sqrt(Math.max(0, 1 - dx * dx - dy * dy))];
+}
+
 /** True when the BSDF is a delta lobe (conductor/dielectric below the smooth threshold, or eta = 1): eval and pdf are 0. */
 export function ptBsdfIsDelta(p: PtBsdfParams): boolean {
   if (p.kind === PT_BSDF_CONDUCTOR) return ptIsSmooth(p.alpha);
@@ -401,6 +439,11 @@ export function ptBsdfEval(p: PtBsdfParams, wo: PtVec3, wi: PtVec3, options: PtB
       const dwmDwi = Math.abs(dwi) / (denomBase * denomBase);
       return { f: [ft, ft, ft], pdf: ptGgxVisiblePdf(a, wo, wm) * dwmDwi * (T / (R + T)) };
     }
+    case PT_BSDF_DIFFTRANS: {
+      const shareR = ptDiffTransShareR(p);
+      if (sameHemisphere(wo, wi)) return { f: scale3(p.reflectance, 1 / PI), pdf: (Math.abs(wi[2]) / PI) * shareR };
+      return { f: scale3(p.eta, 1 / PI), pdf: (Math.abs(wi[2]) / PI) * (1 - shareR) };
+    }
     default:
       return none;
   }
@@ -422,27 +465,9 @@ export function ptBsdfSample(p: PtBsdfParams, wo: PtVec3, u: PtVec3, options: Pt
   let s: PtBsdfSample = fail;
   switch (p.kind) {
     case PT_BSDF_DIFFUSE: {
-      // Concentric disk mapping (pbrt SampleUniformDiskConcentric), cosine-weighted hemisphere.
-      const ox = 2 * u[1] - 1;
-      const oy = 2 * u[2] - 1;
-      let dx = 0;
-      let dy = 0;
-      if (ox !== 0 || oy !== 0) {
-        let r: number;
-        let th: number;
-        if (Math.abs(ox) > Math.abs(oy)) {
-          r = ox;
-          th = (PI / 4) * (oy / ox);
-        } else {
-          r = oy;
-          th = PI / 2 - (PI / 4) * (ox / oy);
-        }
-        dx = r * Math.cos(th);
-        dy = r * Math.sin(th);
-      }
-      let z = Math.sqrt(Math.max(0, 1 - dx * dx - dy * dy));
-      if (wo[2] < 0) z = -z;
-      s = { wi: [dx, dy, z], f: scale3(p.reflectance, 1 / PI), pdf: Math.abs(z) / PI, flags: PT_FLAG_REFLECTION, etap: 1 };
+      const wc = cosineHemisphere(u[1], u[2]);
+      const z = wo[2] < 0 ? -wc[2] : wc[2];
+      s = { wi: [wc[0], wc[1], z], f: scale3(p.reflectance, 1 / PI), pdf: Math.abs(z) / PI, flags: PT_FLAG_REFLECTION, etap: 1 };
       break;
     }
     case PT_BSDF_CONDUCTOR: {
@@ -523,6 +548,17 @@ export function ptBsdfSample(p: PtBsdfParams, wo: PtVec3, u: PtVec3, options: Pt
         const t = T / c;
         s = { wi: neg(wo), f: [t * p.reflectance[0], t * p.reflectance[1], t * p.reflectance[2]], pdf: T, flags: PT_FLAG_TRANSMISSION | PT_FLAG_DELTA, etap: 1 };
       }
+      break;
+    }
+    case PT_BSDF_DIFFTRANS: {
+      // pbrt DiffuseTransmissionBxDF::Sample_f: reflect with probability max(R) / (max(R) + max(T)), cosine-weighted on the side of wo (reflection) or the other one.
+      const shareR = ptDiffTransShareR(p);
+      const reflected = u[0] < shareR;
+      const wc = cosineHemisphere(u[1], u[2]);
+      const up = reflected ? wo[2] >= 0 : wo[2] < 0; // true: the hemisphere of +Z
+      const wi: PtVec3 = [wc[0], wc[1], up ? wc[2] : -wc[2]];
+      const prob = reflected ? shareR : 1 - shareR;
+      s = { wi, f: scale3(reflected ? p.reflectance : p.eta, 1 / PI), pdf: (Math.abs(wi[2]) / PI) * prob, flags: reflected ? PT_FLAG_REFLECTION : PT_FLAG_TRANSMISSION, etap: 1 };
       break;
     }
     default:

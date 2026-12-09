@@ -324,8 +324,8 @@ export function rotationTurns(radians: number): number {
 
 /**
  * The scene-copy material of an OpenPBR parameter set (`buildSceneCopy` input). `texture(key)` maps the parameter set's texture keys to
- * indices into `SceneCopyInput.textures`. The fields the scene copy has map one to one; subsurface, diffuse roughness and the metal's F82
- * tint have no record slot yet. Dispersion is KHR_materials_dispersion's 20 / Abbe number, scaled (only the spectral mode reads it).
+ * indices into `SceneCopyInput.textures`. The fields the scene copy has map one to one; diffuse roughness and the metal's F82
+ * tint have no record slot yet; `subsurface_weight` / `subsurface_color` travel as diffuse transmission (P2.29: the BSDF reads them only with `features.diffTrans`). Dispersion is KHR_materials_dispersion's 20 / Abbe number, scaled (only the spectral mode reads it).
  */
 export function openPbrToRtMaterial(params: OpenPbrParams, texture: (key: string) => number = (key) => {
   throw new RangeError(`texture '${key}' is not defined`);
@@ -342,6 +342,7 @@ export function openPbrToRtMaterial(params: OpenPbrParams, texture: (key: string
     coatWeight: m.coatWeight, coatColor: [...m.coatColor], coatRoughness: m.coatRoughness, coatIor: m.coatIor,
     sheenWeight: m.fuzzWeight, sheenColor: [...m.fuzzColor], sheenRoughness: m.fuzzRoughness,
     thinFilmWeight: m.thinFilmWeight, thinFilmThickness: m.thinFilmThickness, thinFilmIor: m.thinFilmIor,
+    subsurfaceWeight: m.subsurfaceWeight, subsurfaceColor: [...m.subsurfaceColor],
     emissionColor: [m.emissionColor[0] * m.emissionLuminance, m.emissionColor[1] * m.emissionLuminance, m.emissionColor[2] * m.emissionLuminance],
     opacity: m.geometryOpacity, alphaCutoff: m.alphaCutoff, alphaMode: ALPHA_MODE[m.alphaMode],
     thinWalled: m.geometryThinWalled, doubleSided: m.doubleSided, emissionTwoSided: m.emissionTwoSided,

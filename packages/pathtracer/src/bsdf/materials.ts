@@ -1,7 +1,7 @@
 /** Constructors from the bench material subset (`bench/scenes/schema.ts` MaterialDesc) to `PtBsdfParams`. */
 
 import { roughnessToAlpha } from '@pmndrs/raytracer';
-import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFUSE, type PtBsdfParams, type PtVec3 } from './bsdf.ts';
+import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFUSE, type PtBsdfParams, type PtVec3 } from './bsdf.ts';
 
 const ZERO: PtVec3 = [0, 0, 0];
 
@@ -22,4 +22,9 @@ export function ptDielectric(ior: number, roughness: number): PtBsdfParams {
 
 export function ptBlack(): PtBsdfParams {
   return { kind: PT_BSDF_BLACK, reflectance: ZERO, eta: ZERO, k: ZERO, alpha: [0, 0], ior: 1 };
+}
+
+/** Diffuse transmission (P2.29): Lambert reflection `reflectance` plus Lambert transmission `transmittance` (stored in the `eta` field). */
+export function ptDiffTrans(reflectance: PtVec3, transmittance: PtVec3): PtBsdfParams {
+  return { kind: PT_BSDF_DIFFTRANS, reflectance, eta: transmittance, k: ZERO, alpha: [0, 0], ior: 1 };
 }

@@ -421,6 +421,10 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
 - Fuzz and thin film are gated like the other lobes (`features.fuzz`, `features.thinFilm`): the kernel text without them must stay byte-identical, so
   conditional template text may not leave parentheses behind (`(a)` vs `a` is a different byte count) and WGSL refuses `a && b || c` without
   parentheses, so the fuzz variant writes `(a && b) || c` only when on. Check with `node bench/size-snapshot.ts <dir>` before and after and `cmp` every file.
+- Diffuse transmission (P2.29, `features.diffTrans`, OpenPBR `subsurface_weight` > 0 on an opaque dielectric): weight (f32) and colour (unorm16) share the thin film's record words 29-31 behind flag `MATERIAL_FLAG.subsurface`; a kernel reads them with
+  `ptMaterialDiffTrans(hit.material)` into the private `ptDt` BEFORE `ptBsdfFromMaterial`, and the WGSL adapter builds `PT_BSDF_DIFFTRANS` (reflectance `base (1 - w)`, `eta` = transmittance `colour w`) from it. Any new site that calls the OpenPBR adapter (a
+  G-buffer pass, a new scheduler kernel) must set `ptDt` first or a sheet silently renders as plain Lambert; a material with both a film and a subsurface weight throws in `packMaterial`. It drops the dielectric specular lobe (pbrt `diffusetransmission` has none, V495),
+  so judge it on `specularWeight` 0 scenes (`difftrans-*`, `bench/scenes/ab/diffuse-transmission.ts`); Mitsuba 3 has no `difftrans` plugin (V496), pbrt is the only reference.
 - A kernel with `features.fuzz` binds the LTC table at `@group(2) @binding(2)` (`PtMegakernel` creates it); a page that builds its own pipeline layout
   must add that binding. Thin film needs `layering: 'albedo'` (`ptLayeredWgsl` throws on stochastic; the adapter falls back and notes it) and reads the
   record words 29-31 through `ptMaterialFilm`, not through `RtMaterial` (adding fields to the WGSL struct changes every kernel).

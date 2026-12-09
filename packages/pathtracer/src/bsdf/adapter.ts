@@ -27,14 +27,17 @@
  *     `PT_BSDF_LAYERED`, an interface of (`ior`, `specularRoughness`, Fresnel scale `specularColor * specularWeight`) over a Lambert
  *     base. A coat replaces the interface with (`coatIor`, `coatRoughness`, scale 1) and drops the base's own specular lobe, which is
  *     what the pbrt exporter writes (`coateddiffuse` with the coat as interface; DIVERGES V69). `coatWeight` is thresholded at 0.5.
- *  4. otherwise Lambert / black as above.
+ *  4. P2.29 (`features.diffTrans`): an opaque dielectric with `subsurfaceWeight w > 0` (OpenPBR thin-walled subsurface = glTF diffuse transmission) is
+ *     `PT_BSDF_DIFFTRANS`, reflectance `base (1 - w)` and transmittance `subsurfaceColor w` (what the pbrt exporter writes). It replaces the layered lobe: the dielectric
+ *     specular lobe / coat over it is NOT evaluated (pbrt's `diffusetransmission` has none; V495). Fuzz and thin film do not combine with it.
+ *  5. otherwise Lambert / black as above.
  *
  *  P2.23 (`features.coatedMetal`): a metal with `coatWeight > 0.5` and `coatIor != 1` becomes `PT_BSDF_LAYERED` with a conductor bottom layer
  *  (pbrt `coatedconductor`): interface (`coatIor`, `coatRoughness`), conductor eta and k divided by `coatIor`, alpha `specularRoughness^2`.
  *  Packing: `ior`/`alpha` = interface, `reflectance` = conductor eta', `eta` = conductor k', `k` = (thickness, conductor alpha, 1 = conductor).
  */
-import type { RtMaterial } from '@pmndrs/raytracer';
-import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFUSE, PT_BSDF_LAYERED, PT_BSDF_THIN, ptFrComplex, ptFrDielectric, ptIsSmooth, type PtBsdfParams, type PtVec3 } from './bsdf.ts';
+import { MATERIAL_FLAG, type RtMaterial } from '@pmndrs/raytracer';
+import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFUSE, PT_BSDF_LAYERED, PT_BSDF_THIN, ptFrComplex, ptFrDielectric, ptIsSmooth, type PtBsdfParams, type PtVec3 } from './bsdf.ts';
 import { ptAlbedoBaseInternal, type PtLayeredOptions, type PtLayeredParams } from './layered.ts';
 import { ptDielectricF0, ptLayeredAlbedo } from './layered-lut.ts';
 import { ptRedFuzzAlbedo, ptRedFuzzWgsl } from './reduced-fuzz.ts';
@@ -137,6 +140,8 @@ export interface PtMaterialFeatures {
   fuzz?: boolean;
   /** P2.27: some metal (without a coat) or opaque dielectric (without a coat) has a thin film (`thinFilmWeight > 0`, thickness > 0): the film Fresnel is compiled (`ptThinFilmWgsl`) and the kernel needs albedo layering. Optional like `coatedMetal`. */
   thinFilm?: boolean;
+  /** P2.29: some opaque dielectric has `subsurfaceWeight > 0`: diffuse transmission (`PT_BSDF_DIFFTRANS`; `ptDiffTransWgsl` reads the weight and colour from record words 29-31 into the private `ptDt`). Optional like `coatedMetal`. */
+  diffTrans?: boolean;
 }
 
 export interface PtMaterialOptions {
@@ -177,7 +182,8 @@ export function ptMaterialFeatures(materials: readonly RtMaterial[]): PtMaterial
     if (m.transmissionWeight > 0.5) {
       if (m.thinWalled) f.thin = true;
       else if (m.transmissionDepth > 0) f.medium = true;
-    } else if ((m.coatWeight > 0.5 || m.specularWeight > 0) && (m.coatWeight > 0.5 ? m.coatIor : m.ior) !== 1) f.layered = true;
+    } else if (m.subsurfaceWeight > 0) f.diffTrans = true; // the key exists only when true
+    else if ((m.coatWeight > 0.5 || m.specularWeight > 0) && (m.coatWeight > 0.5 ? m.coatIor : m.ior) !== 1) f.layered = true;
   }
   return f;
 }
@@ -276,6 +282,13 @@ export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: 
     return p;
   }
   const base: PtVec3 = [m.baseColor[0] * m.baseWeight, m.baseColor[1] * m.baseWeight, m.baseColor[2] * m.baseWeight];
+  if (f.diffTrans && m.subsurfaceWeight > 0) {
+    const w = m.subsurfaceWeight;
+    p.kind = PT_BSDF_DIFFTRANS;
+    p.reflectance = [base[0] * (1 - w), base[1] * (1 - w), base[2] * (1 - w)];
+    p.eta = [m.subsurfaceColor[0] * w, m.subsurfaceColor[1] * w, m.subsurfaceColor[2] * w];
+    return p;
+  }
   if (f.layered) {
     const coat = m.coatWeight > 0.5;
     const ior = coat ? m.coatIor : m.ior;
@@ -303,7 +316,7 @@ export function ptBsdfFromOpenPbr(m: RtMaterial, options: PtMaterialOptions, u: 
  * layering, no fuzz, no thin film, no anisotropy, no coated metal. `mix` stays (the reduced adapter's lobe choice is a stochastic mix, like the metal / dielectric one).
  */
 export function ptReducedKernelFeatures(f: PtMaterialFeatures): PtMaterialFeatures {
-  return { mix: f.mix, thin: f.thin, layered: false, medium: f.medium };
+  return { mix: f.mix, thin: f.thin, layered: false, medium: f.medium, ...(f.diffTrans ? { diffTrans: true } : {}) };
 }
 
 /** Egan-Hilgeman style cosine-average internal reflectance used by the reduced base: the same fit as `ptInternalReflectanceFit`. */
@@ -427,6 +440,7 @@ export function ptBsdfReduced(m: RtMaterial, options: PtMaterialOptions, u: numb
     return p;
   }
   const base: PtVec3 = [m.baseColor[0] * m.baseWeight, m.baseColor[1] * m.baseWeight, m.baseColor[2] * m.baseWeight];
+  if (k.diffTrans && m.subsurfaceWeight > 0) return ptBsdfFromOpenPbr(m, options, u); // one plain lobe already: nothing to reduce
   let q = 0; // probability of the GGX lobe
   let d: PtVec3 = base; // albedo of the diffuse part
   let spec: PtBsdfParams | null = null;
@@ -549,7 +563,13 @@ ${f.thin ? `        if (m.thinWalled) {
         return p;
     }
     let r = m.baseColor * m.baseWeight;
-${f.layered ? `    let coat = m.coatWeight > 0.5;
+${f.diffTrans ? `    if (ptDt.x > 0.0) {
+        p.kind = PT_BSDF_DIFFTRANS;
+        p.reflectance = r * (1.0 - ptDt.x);
+        p.eta = ptDt.yzw * ptDt.x;
+        return p;
+    }
+` : ''}${f.layered ? `    let coat = m.coatWeight > 0.5;
     let li = select(m.ior, m.coatIor, coat);
     if ((coat || m.specularWeight > 0.0) && li != 1.0) {
         let lr = select(m.specularRoughness, m.coatRoughness, coat);
@@ -685,7 +705,13 @@ ${k.thin ? `        if (m.thinWalled) {
         return p;
     }
     let base = m.baseColor * m.baseWeight;
-    var q = 0.0;
+${k.diffTrans ? `    if (ptDt.x > 0.0) {
+        p.kind = PT_BSDF_DIFFTRANS;
+        p.reflectance = base * (1.0 - ptDt.x);
+        p.eta = ptDt.yzw * ptDt.x;
+        return p;
+    }
+` : ''}    var q = 0.0;
     var d = base;
     var spec = ptRedBlack();
 ${f.layered ? `    let coat = m.coatWeight > 0.5;
@@ -758,6 +784,28 @@ fn ptSample(p: PtBsdfParams, wo: vec3f, u: vec3f) -> PtBsdfSample {
         return ptLayeredSample(ptLayeredOf(p), wo, u, ptLayerSeed);
     }
     return ptBsdfSample(p, wo, u);
+}
+`;
+}
+
+/**
+ * P2.29: reads the diffuse-transmission weight and colour of a material record (words 29-31, valid when the record's `subsurface` flag is set) into the private
+ * `ptDt` = (weight, colour); the integrators write it once per vertex before the adapter runs. Not in `RtMaterial` (a new struct member would change every kernel), as the thin film.
+ * Compiled only with `PtMaterialFeatures.diffTrans`.
+ */
+export function ptDiffTransWgsl(): string {
+  return /* wgsl */ `
+var<private> ptDt: vec4f;
+
+fn ptMaterialDiffTrans(id: u32) -> vec4f {
+  let h1 = rtSceneTable[1];
+  let slot = select(h1.x, id, id < h1.x);
+  let rec = h1.y + slot * 8u;
+  if ((rtSceneTable[rec + 2u].z & ${MATERIAL_FLAG.subsurface}u) == 0u) {
+    return vec4f(0.0);
+  }
+  let w = rtSceneTable[rec + 7u];
+  return vec4f(bitcast<f32>(w.y), rtLo(w.z), rtHi(w.z), rtLo(w.w));
 }
 `;
 }

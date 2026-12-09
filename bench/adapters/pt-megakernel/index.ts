@@ -215,7 +215,6 @@ export function openPbrUnsupported(desc: MaterialDesc, options: { spectral?: boo
   const m = resolveOpenPbr(desc);
   const missing: string[] = [];
   if (m.transmissionDispersionScale > 0 && !options.spectral) missing.push('dispersion (needs pt_spectral=1: P2.28 / P5)');
-  if (m.subsurfaceWeight > 0) missing.push('diffuse transmission (P2.29)');
   // P2.26: anisotropic metals have the tangent frame and the split GGX alphas; a dielectric lobe (and a coat over the metal) is still isotropic
   if (m.specularRoughnessAnisotropy > 0 && (m.baseMetalness === 0 || m.coatWeight > 0)) missing.push('anisotropy on a dielectric or under a coat (P2.26 does metals only)');
   return missing.length > 0 ? `uses ${missing.join(', ')}, not implemented` : null;
@@ -491,6 +490,8 @@ export class PtMegakernelAdapter implements RendererAdapter {
       const modeLayered = this.settings.mode ? ptModePreset(this.settings.mode).layered : null;
       const layered: PtLayeredOptions = { layering: this.settings.layering ?? modeLayered?.layering ?? 'stochastic', maxDepth: this.settings.layerDepth ?? 64, nSamples: 1, ...((this.settings.albedoBase ?? modeLayered?.albedoBase) ? { albedoBase: (this.settings.albedoBase ?? modeLayered?.albedoBase) as 'openpbr' | 'internal' } : {}), ...(this.settings.albedoCorrection ? { albedoCorrection: this.settings.albedoCorrection } : {}), ...(this.settings.exitMis ? { exitMis: this.settings.exitMis } : {}) };
       const features = ptMaterialFeatures([...input.materials.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))]);
+      // Diffuse transmission (P2.29) is pbrt's diffusetransmission alone: the dielectric specular lobe / coat of such a material is dropped (DIVERGES V495).
+      if (features.diffTrans && input.materials.some((m) => (m.subsurfaceWeight ?? 0) > 0 && ((m.specularWeight ?? 1) > 0 || (m.coatWeight ?? 0) > 0.5))) this.approximations.push('diffuse transmission: the dielectric specular lobe and coat are dropped (V495)');
       // The thin film (P2.27) lives in the albedo layering's Fresnel; the stochastic walk has no film (DIVERGES V82).
       if (features.thinFilm && layered.layering === 'stochastic') {
         layered.layering = 'albedo';
