@@ -3,8 +3,9 @@
  * Nothing here runs in the frame loop: a scene change is a rebuild + upload, never a readback.
  */
 import { Downsampler } from '@pmndrs/downsampler/webgpu';
-import { DEFAULT_SCENE_PACKING, type SceneCopyPacking } from './constants.ts';
+import { DEFAULT_SCENE_PACKING, PACKED_TABLE_BASE_VEC4S, type SceneCopyPacking } from './constants.ts';
 import { packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
+import type { SceneCopyUpdate } from './scene-update.ts';
 import { textureTableSize, type SceneTextures, type TextureLayout, type TextureWrap } from './texture.ts';
 
 // GPUBufferUsage bits, spelled out so this module loads in Node (tests) where the WebGPU globals do not exist.
@@ -181,6 +182,20 @@ export function writeSceneCopy(device: GPUDevice, buffers: SceneCopyBuffers, cop
   device.queue.writeBuffer(table, 0, copy.table.buffer as ArrayBuffer, copy.table.byteOffset, copy.table.byteLength);
   if (copy.data.byteLength) device.queue.writeBuffer(data, 0, copy.data.buffer as ArrayBuffer, copy.data.byteOffset, copy.data.byteLength);
   return true;
+}
+
+/**
+ * Uploads an instance-only update (`updateSceneCopyInstances`, scene-update.ts) into the buffers of an earlier upload: one `writeBuffer` per
+ * changed run of table words (the instance transforms, and the light records and header words when emitters or the radius moved). The data
+ * buffer is not touched; `packed` finds the table inside its buffer (`PACKED_TABLE_BASE_VEC4S`), whose header does not change. `copy` must be
+ * the object that was updated, and `buffers` an upload of the copy before the update (or after a previous `writeSceneCopyUpdate`).
+ */
+export function writeSceneCopyUpdate(device: GPUDevice, buffers: SceneCopyBuffers, copy: SceneCopy, update: SceneCopyUpdate): void {
+  const target = buffers.packing === 'packed' ? (buffers.packed as GPUBuffer) : (buffers.table as GPUBuffer);
+  const base = buffers.packing === 'packed' ? PACKED_TABLE_BASE_VEC4S * 16 : 0;
+  for (const [start, end] of update.tableRanges) {
+    device.queue.writeBuffer(target, base + start * 4, copy.table.buffer as ArrayBuffer, copy.table.byteOffset + start * 4, (end - start) * 4);
+  }
 }
 
 /**
