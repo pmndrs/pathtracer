@@ -132,6 +132,15 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    */
   alphaPolicy?: PtAlphaPolicy;
   /**
+   * Which footprint decides a cutout (P5.4b; only with `alphaMask`, `textureLod: 'cone'` and a policy that tests cutouts on indirect rays). `'cone'`: every hit decides with its ray-cone
+   * footprint (a blurred alpha, mostly more opaque at a coarse mip). `'primary'`: only the camera ray (and the cone it carries across skipped cutouts) does; a hit at depth >= 1 decides at
+   * level 0 like every shadow ray (`ptVisibleMasked`), so the strategies of next-event estimation (light sampling's shadow ray, the BSDF ray's own cutout test) and ReSTIR's light
+   * sampling see the SAME cutouts. With `'cone'` the two strategies disagree under a footprint and NEE + MIS is a blend of both: ReSTIR DI, which uses light sampling alone, then reads
+   * +3.5% against it on `tex-mask` (the sky share: +6.9%, sun alone 0%). Base colour and other textures keep the cone footprint either way. Default: `'primary'` with `restir`,
+   * `'cone'` otherwise (every non-ReSTIR kernel text is unchanged). The wavefront refuses `'primary'` with alpha MASK (its intersect kernel decides cutouts).
+   */
+  cutoutLod?: 'cone' | 'primary';
+  /**
    * Shadow-ray handling of alpha MASK cutouts (R2b; only with `alphaMask`). `'policy'` (default): as `alphaPolicy` says (exact closest-hit loop, or solid any-hit),
    * the kernel text is unchanged. The others replace the shadow side of the policy (the indirect side still follows `alphaPolicy`) and are about recovering
    * the light the solid walk loses at (almost) its cost; see DIVERGES V144-V148 and TASKS R2b for the A/B.
@@ -316,6 +325,8 @@ export interface ResolvedIntegratorOptions {
   alphaBlend: boolean;
   /** Always 'exact' without `alphaMask`. */
   alphaPolicy: PtAlphaPolicy;
+  /** `'primary'` only when it changes the kernel (alpha MASK, `textureLod: 'cone'`, cutouts tested on indirect rays); 'cone' otherwise. */
+  cutoutLod: 'cone' | 'primary';
   /** Shadow handling of cutouts (R2b). Always 'exact' without `alphaMask`. */
   alphaShadow: PtAlphaShadowMode;
   alphaRoulette: number;
@@ -414,6 +425,9 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   if ((nonFinite === 'zero' || sampleClamp !== 'none') && o.volumes) throw new Error('integrator.nonFinite / sampleClamp cannot be combined with integrator.volumes yet (the medium radiance sites are not covered)');
   if (sampleClamp !== 'none' && o.spectral) throw new Error('integrator.sampleClamp cannot be combined with integrator.spectral (the lanes are wavelengths, not RGB: a luminance clamp has no meaning there)');
   if (sampleClamp === 'all' && o.frame) throw new Error("integrator.sampleClamp 'all' cannot be combined with integrator.frame (the demodulated planes would no longer sum to the beauty); use 'indirect'");
+  const cutoutWanted = o.cutoutLod ?? (o.restir ? 'primary' : 'cone');
+  const cutoutLod: 'cone' | 'primary' = cutoutWanted === 'primary' && alphaMask && o.textureLod === 'cone' && (alphaPolicy === 'exact' || alphaPolicy === 'opaqueShadow') ? 'primary' : 'cone';
+  if (cutoutLod === 'primary' && o.materialx) throw new Error("integrator.cutoutLod 'primary' does not combine with materialx (a graph may change the opacity; the level-0 cutout test reads the plain material): set cutoutLod: 'cone'");
   const alphaMixedMask = o.alphaMixedMask ?? 0x04;
   const alphaTransmit = o.alphaTransmit ?? 0.5;
   if (o.throughputCutoff !== undefined && !(o.throughputCutoff >= 0 && o.throughputCutoff < 1)) throw new RangeError(`integrator.throughputCutoff must be in [0, 1), got ${o.throughputCutoff}`);
@@ -422,7 +436,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   const spectral = resolveSpectralOptions(o.spectral);
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -756,6 +770,8 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const blend = o.alphaBlend;
   const maskShadow = ptMaskShadow(o);
   const maskIndirect = ptMaskIndirect(o);
+  // P5.4b: a hit at depth >= 1 decides its cutout at level 0 (the shadow rays' test), the colour keeps the cone footprint
+  const cutLvl0 = o.cutoutLod === 'primary';
   const shadowWeighted = ptShadowWeighted(o);
   const shadowWeightedScene = shadowWeighted && ptShadowNeedsScene(o);
   const shadingNormal = tex ? 'shadingN' : 'surf.shadingNormal';
@@ -1195,7 +1211,11 @@ ${frame ? `        if (depth == 1u && fBounce == 0.0) {
         let mat = ${spec ? 'ptSpecMaterial(rtMaterial(hit.material), hit.material)' : 'rtMaterial(hit.material)'};`}
 ${medium ? `        beta = beta * exp(-sigma * hit.t);
 ` : ''}${mask ? `${blend ? `        let alphaOrd = select(0u, skipRun, skipDepth == depth);
-` : ''}        if (${maskIndirect ? '' : 'depth == 0u && '}${blend ? `(mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff) || (mat.alphaMode == RT_ALPHA_BLEND && ptBlendRand(px, sampleIndex, dims.w, depth * 65u + alphaOrd) >= mat.opacity)` : 'mat.alphaMode == RT_ALPHA_MASK && mat.opacity < mat.alphaCutoff'}) {
+` : ''}${cutLvl0 ? `        var cutOpacity = mat.opacity;
+        if (depth > 0u && mat.alphaMode == RT_ALPHA_MASK) {
+            cutOpacity = rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, 0.0).opacity;
+        }
+` : ''}        if (${maskIndirect ? '' : 'depth == 0u && '}${blend ? `(mat.alphaMode == RT_ALPHA_MASK && ${cutLvl0 ? 'cutOpacity' : 'mat.opacity'} < mat.alphaCutoff) || (mat.alphaMode == RT_ALPHA_BLEND && ptBlendRand(px, sampleIndex, dims.w, depth * 65u + alphaOrd) >= mat.opacity)` : `mat.alphaMode == RT_ALPHA_MASK && ${cutLvl0 ? 'cutOpacity' : 'mat.opacity'} < mat.alphaCutoff`}) {
             skips += 1u;
             if (skips > PT_MASK_SKIPS) {
 ${counters ? `                termReason = 6u;

@@ -15,6 +15,7 @@
  *            a wrong previous camera must not.
  *
  * `scheduler=wavefront` (P4.2a) runs every kernel of the check as the plain wavefront (`createWavefrontKernel`); `sharedHit` / `shareddiff` / `unify` rows that need it throw there.
+ * P5.4b `bisect` / `hitdiff`: `variants=nee,ris,ris1,bsdf,ris_ts_unb,...` over hashed seeds, `lod=cone`, `cutlod=cone|primary`, `reflod=0`, `noenv=1|nosun=1`, `maxdepth=N`, `blocks=1`.
  * Args: scenes=cornell,quad-light,lights-mix-lamps,many-lights-64  scheduler=megakernel|wavefront  check=equiv,converge,noise,motion,timing,r6,unify,prevcam  frames=1024  reffames=4096  seeds=8  step=0.5  reps=5  w=1280 h=720  m=8  k=2  radius=16
  */
 import { type Caps, type SceneCopy, type SceneCopyBuffers } from '@pmndrs/raytracer';
@@ -29,6 +30,7 @@ import type { Image } from '../src/adapter.ts';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
 
 let adapterSummary: AdapterSummary | null = null;
+let args0: Record<string, string> = {};
 /** `scheduler=wavefront` page arg: the kernels under test are `PtWavefront` (plain scheduler). */
 let wavefront = false;
 let deviceErrors: string[] = [];
@@ -52,6 +54,9 @@ interface Ctx {
 async function load(name: string, film?: { w: number; h: number }): Promise<Ctx> {
   let scene = getScene(name);
   if (film) scene = { ...scene, film: { ...scene.film, width: film.w, height: film.h } };
+  // P5.4b bisect: `noenv=1` drops the environment light, `nosun=1` drops the directional lights (what is left is the other kind)
+  if (args0.noenv === '1') { const { environment: _e, ...rest } = scene; scene = rest as SceneDesc; }
+  if (args0.nosun === '1') scene = { ...scene, lights: (scene.lights ?? []).filter((l) => l.type !== 'directional') };
   // layering 'albedo': ReSTIR's target must be deterministic (the adapter's reference default is the stochastic walk); every kernel of the check, NEE included, uses it.
   const adapter = new PtMegakernelAdapter({ passesPerSubmit: 8, layering: 'albedo' });
   await adapter.load(scene);
@@ -61,11 +66,14 @@ async function load(name: string, film?: { w: number; h: number }): Promise<Ctx>
 }
 
 /** A kernel with the adapter's own options for this scene (textures, OpenPBR, alpha mask, environment) and `integrator` merged over them. */
-async function makeKernel(ctx: Ctx, integrator: PtIntegratorOptions): Promise<PtMegakernel> {
+async function makeKernel(ctx: Ctx, integrator: PtIntegratorOptions, lod: string | undefined = args0.lod): Promise<PtMegakernel> {
   // `scheduler=wavefront` (P4.2a): every kernel of the check is the plain wavefront (same surface for the calls below: setFilm / reset / setSeed / encode / readImage / restir)
-  // `lod=cone` (P5.4): every kernel of the check, the references included, uses ray cones for texture lookups (default: level 0, no footprint)
-  const merged: PtIntegratorOptions = args0.lod === 'cone' ? { ...integrator, textureLod: 'cone' } : integrator;
+  // `lod=cone` (P5.4 / P5.4b): every kernel of the check, the references included, uses ray cones for texture lookups (default: level 0, no footprint)
+  // `cutlod=cone|primary` (P5.4b): the footprint that decides cutouts on indirect rays, for EVERY kernel of the check so that NEE and ReSTIR see the same cutouts (default `primary`; `cone` = the old NEE behaviour)
+  const merged: PtIntegratorOptions = lod === 'cone' ? { ...integrator, textureLod: 'cone', cutoutLod: args0.cutlod === 'cone' ? 'cone' : 'primary' } : integrator;
   const k = wavefront ? ((await ctx.adapter.createWavefrontKernel({ integrator: merged })) as unknown as PtMegakernel) : await ctx.adapter.createKernel({ integrator: merged });
+  // `maxdepth=N` (P5.4b): path length of every kernel of the check, the references included (1 = direct light only)
+  if (args0.maxdepth !== undefined) k.setLimits({ maxDepth: Number(args0.maxdepth), rrStartDepth: 0 });
   ctx.kernels.push(k);
   return k;
 }
@@ -280,6 +288,134 @@ async function checkBiasScan(name: string, frameCount: number, refFrames: number
     log(`${p}__${mode.name}_interior_relbias_mean`, stats(vInterior).mean);
     log(`${p}__${mode.name}_interior_relbias_se`, stats(vInterior).se);
   }
+  dispose(ctx);
+}
+
+/** lowbias32 (`rtHash32`): consecutive small seeds give correlated per-pixel streams (CLAUDE.md Traps, X-seed); `hashseeds=1` spreads them over 32 bits. */
+const hashSeed = (v: number): number => {
+  let x = v >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+};
+
+/** Named single-purpose ReSTIR DI configurations for `check=bisect` (P5.4b): `variants=` picks from these. */
+const BISECT_VARIANTS: Record<string, PtIntegratorOptions> = {
+  nee: NEE,
+  ris: rs({ candidates: 8, temporal: false, spatial: 0, bias: 'unbiased', initialVisibility: false }),
+  ris1: rs({ candidates: 1, temporal: false, spatial: 0, bias: 'unbiased', initialVisibility: false }),
+  ris_vis: rs({ candidates: 8, temporal: false, spatial: 0, bias: 'unbiased', initialVisibility: true }),
+  ris_shared: rs({ candidates: 8, temporal: false, spatial: 0, bias: 'unbiased', initialVisibility: false, sharedHit: true }),
+  /** BSDF sampling only (no next-event estimation): the other strategy of NEE's MIS pair, `ris1` being the light-sampling one. */
+  bsdf: { nee: false },
+  ris_ts_unb: rs({ candidates: 8, temporal: true, spatial: 2, bias: 'unbiased', initialVisibility: false }),
+  ris_t_unb: rs({ candidates: 8, temporal: true, spatial: 0, bias: 'unbiased', initialVisibility: false }),
+  ris_s_unb: rs({ candidates: 8, temporal: false, spatial: 2, bias: 'unbiased', initialVisibility: false }),
+  ris_biased: rs({ candidates: 8, temporal: false, spatial: 0, bias: 'biased', initialVisibility: false }),
+};
+
+/**
+ * `bisect` (P5.4b): relBias of each named variant over `seeds` HASHED seeds (mean +- standard error) against one long NEE reference; the plain NEE at the same seeds is the zero line.
+ * Page args: `variants=nee,ris,ris1,...`, `lod=cone`, `hashseeds` (default on here), `refseed`.
+ */
+async function checkBisect(name: string, frameCount: number, refFrames: number, seeds: number): Promise<void> {
+  const ctx = await load(name);
+  const nee = await makeKernel(ctx, NEE);
+  // `reflod=0|cone`: the reference's own texture LOD (default: the page's `lod`), to tell which side of a comparison moved
+  const ref = await accumulate(ctx, args0.reflod !== undefined ? await makeKernel(ctx, NEE, args0.reflod) : nee, refFrames, hashSeed(100));
+  const p = `bisect__${name}`;
+  log(`${p}__ref_mean_g`, meanChannel(ref, 1));
+  const stats = (v: number[]): { mean: number; se: number } => {
+    const mean = v.reduce((a, b) => a + b, 0) / v.length;
+    const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, v.length - 1));
+    return { mean, se: sd / Math.sqrt(v.length) };
+  };
+  for (const v of (args0.variants ?? 'nee,ris').split(',')) {
+    const integrator = BISECT_VARIANTS[v];
+    if (!integrator) throw new Error(`unknown variant ${v}`);
+    const kernel = v === 'nee' ? nee : await makeKernel(ctx, integrator);
+    const bias: number[] = [];
+    let mse = 0;
+    const NB = 16;
+    const blk = new Float64Array(NB * NB);
+    const blkRef = new Float64Array(NB * NB);
+    for (let s = 0; s < seeds; s++) {
+      const img = await accumulate(ctx, kernel, frameCount, hashSeed(5000 + s));
+      const c = cmp(img, ref);
+      bias.push(c.relBias);
+      mse += c.relMse / seeds;
+      if (args0.blocks === '1') {
+        for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+          const b = Math.min(NB - 1, Math.floor((y * NB) / img.height)) * NB + Math.min(NB - 1, Math.floor((x * NB) / img.width));
+          const i = (y * img.width + x) * 4;
+          for (let ch = 0; ch < 3; ch++) { blk[b] = (blk[b] as number) + (img.data[i + ch] as number); blkRef[b] = (blkRef[b] as number) + (ref.data[i + ch] as number); }
+        }
+      }
+    }
+    if (args0.blocks === '1') {
+      // "relative difference (%)" of the seed-averaged block against the reference, 16 x 16 blocks, one row per line
+      const rows: string[] = [];
+      let tot = 0;
+      for (let by = 0; by < NB; by++) {
+        const r: string[] = [];
+        for (let bx = 0; bx < NB; bx++) { const b = by * NB + bx; r.push((((blk[b] as number) / (blkRef[b] as number) - 1) * 100).toFixed(1)); tot += (blk[b] as number) - (blkRef[b] as number) * seeds; }
+        rows.push(r.join(' '));
+      }
+      notes[`${p}__${v}_blocks_percent`] = rows.join(' / ');
+    }
+    const st = stats(bias);
+    log(`${p}__${v}_relbias_mean`, st.mean);
+    log(`${p}__${v}_relbias_se`, st.se);
+    log(`${p}__${v}_relmse`, mse);
+  }
+  dispose(ctx);
+}
+
+/**
+ * `hitdiff` (P5.4b): one frame of plain NEE and of RIS (M = 1, no reuse) at the SAME seed: both draw the same camera jitter, so a pixel whose two values differ in kind (one lit, one at 1/3 or 3x its
+ * partner's luminance) saw a different surface. Reports how many such pixels there are, and how the image means split between them. Page args as `bisect` (`lod`, `maxdepth`).
+ */
+async function checkHitDiff(name: string): Promise<void> {
+  const ctx = await load(name);
+  const nee = await makeKernel(ctx, NEE);
+  const out = await makeKernel(ctx, args0.variant ? BISECT_VARIANTS[args0.variant]! : BISECT_VARIANTS.ris1!);
+  const p = `hitdiff__${name}`;
+  const n = numberArg(args0, 'frames', 1);
+  const a = await accumulate(ctx, nee, n, hashSeed(7));
+  const b = await accumulate(ctx, out, n, hashSeed(7));
+  const lum = (im: Image, i: number): number => 0.2126 * (im.data[i * 4] as number) + 0.7152 * (im.data[i * 4 + 1] as number) + 0.0722 * (im.data[i * 4 + 2] as number);
+  const px = a.width * a.height;
+  let big = 0;
+  let sumA = 0;
+  let sumB = 0;
+  let sumBigA = 0;
+  let sumBigB = 0;
+  const NB = 16;
+  const cnt = new Uint32Array(NB * NB);
+  for (let i = 0; i < px; i++) {
+    const la = lum(a, i);
+    const lb = lum(b, i);
+    sumA += la;
+    sumB += lb;
+    const r = (lb + 1e-4) / (la + 1e-4);
+    if (r > 3 || r < 1 / 3) {
+      big++;
+      sumBigA += la;
+      sumBigB += lb;
+      const y = Math.floor(i / a.width);
+      const x = i % a.width;
+      cnt[Math.min(NB - 1, Math.floor((y * NB) / a.height)) * NB + Math.min(NB - 1, Math.floor((x * NB) / a.width))]!++;
+    }
+  }
+  log(`${p}__pixels`, px);
+  log(`${p}__mismatch_pixels`, big);
+  log(`${p}__mean_nee`, sumA / px);
+  log(`${p}__mean_out`, sumB / px);
+  log(`${p}__mismatch_sum_nee`, sumBigA / px);
+  log(`${p}__mismatch_sum_out`, sumBigB / px);
+  const rows: string[] = [];
+  for (let by = 0; by < NB; by++) rows.push(Array.from(cnt.slice(by * NB, by * NB + NB)).join(' '));
+  notes[`${p}__mismatch_blocks`] = rows.join(' / ');
   dispose(ctx);
 }
 
@@ -700,15 +836,6 @@ function giModes(k: number, radius: number): Mode[] {
   ];
 }
 
-/** lowbias32 (`rtHash32`): consecutive small seeds give correlated per-pixel streams (CLAUDE.md Traps, X-seed); `hashseeds=1` spreads them over 32 bits. */
-const hashSeed = (v: number): number => {
-  let x = v >>> 0;
-  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
-  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
-  return (x ^ (x >>> 16)) >>> 0;
-};
-
-let args0: Record<string, string> = {};
 async function checkGi(name: string, frameCount: number, refFrames: number, seeds: number, k: number, radius: number, only: string[] | null): Promise<void> {
   const ctx = await load(name);
   const nee2 = await makeKernel(ctx, NEE);
@@ -890,6 +1017,8 @@ try {
   for (const name of scenes) {
     if (checks.includes('equiv')) await checkEquiv(name, frameCount);
     if (checks.includes('converge')) await checkConverge(name, frameCount, refFrames, m, k, radius);
+    if (checks.includes('hitdiff')) await checkHitDiff(name);
+    if (checks.includes('bisect')) await checkBisect(name, frameCount, refFrames, seeds);
     if (checks.includes('biasscan')) await checkBiasScan(name, frameCount, refFrames, seeds, m, k, radius, args.w ? { w: numberArg(args, 'w', 0), h: numberArg(args, 'h', numberArg(args, 'w', 0)) } : undefined, args.modes ? args.modes.split(',') : undefined);
     if (checks.includes('gi')) await checkGi(name, frameCount, refFrames, seeds, k, radius, args.modes ? args.modes.split(',') : null);
     if (checks.includes('giframes')) await checkGiFrames(name, Math.min(refFrames, 512), step, seeds, m, k, radius);
