@@ -18,6 +18,7 @@
  * `ThinDielectricBxDF`.
  */
 
+import { ptMsF0, ptTurquinFactor, type PtMsCompensation } from './ms-comp.ts';
 import { ptConductorF0, ptFilmActive, ptFilmFresnel, type PtThinFilm } from './thinfilm.ts';
 
 export type PtVec3 = readonly [number, number, number];
@@ -80,6 +81,11 @@ export interface PtBsdfOptions {
    * scene without iridescent materials keeps the kernel text and size.
    */
   thinFilm?: boolean;
+  /**
+   * Multiple-scattering energy compensation of the rough conductor lobe (P2.5, `ms-comp.ts`): `'turquin'` scales `f` by 1 + F0 (1 / E(mu_o, alpha) - 1) in eval and sample (pdf unchanged).
+   * Default `'none'` (the kernel text is unchanged). A quality option, not a reference: pbrt and Mitsuba do not compensate.
+   */
+  msCompensation?: PtMsCompensation;
   /** The thin film (P2.27) on a conductor's Fresnel for this evaluation (the kernel sets it per vertex from the material). Absent or weight/thickness 0: no film. */
   film?: PtThinFilm;
 }
@@ -267,6 +273,10 @@ function frConductor(p: PtBsdfParams, cos: number, film?: PtThinFilm): PtVec3 {
   return ptFilmActive(film) ? ptFilmFresnel(film, cos, f, ptConductorF0(p.eta, p.k)) : f;
 }
 
+function mul3(a: PtVec3, b: PtVec3): PtVec3 {
+  return [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
+}
+
 function scale3(a: PtVec3, s: number): PtVec3 {
   return [a[0] * s, a[1] * s, a[2] * s];
 }
@@ -360,7 +370,8 @@ export function ptBsdfEval(p: PtBsdfParams, wo: PtVec3, wi: PtVec3, options: PtB
       wm = normalize(wm);
       if (wm[2] < 0) wm = neg(wm);
       const dwo = Math.abs(dot(wo, wm));
-      const F = frConductor(p, dwo, options.film);
+      let F = frConductor(p, dwo, options.film);
+      if (options.msCompensation === 'turquin') F = mul3(F, ptTurquinFactor(ptMsF0(p.eta, p.k), cosO, a));
       const s = (ptGgxD(a, wm) * ptGgxG(a, wo, wi)) / (4 * cosI * cosO);
       return { f: scale3(F, s), pdf: ptGgxVisiblePdf(a, wo, wm) / (4 * dwo) };
     }
@@ -451,7 +462,9 @@ export function ptBsdfSample(p: PtBsdfParams, wo: PtVec3, u: PtVec3, options: Pt
       const cosO = Math.abs(wo[2]);
       const cosI = Math.abs(wi[2]);
       if (cosI === 0 || cosO === 0) return fail;
-      const f = scale3(frConductor(p, dwo, options.film), (ptGgxD(a, wm) * ptGgxG(a, wo, wi)) / (4 * cosI * cosO));
+      let F = frConductor(p, dwo, options.film);
+      if (options.msCompensation === 'turquin') F = mul3(F, ptTurquinFactor(ptMsF0(p.eta, p.k), cosO, a));
+      const f = scale3(F, (ptGgxD(a, wm) * ptGgxG(a, wo, wi)) / (4 * cosI * cosO));
       s = { wi, f, pdf, flags: PT_FLAG_REFLECTION, etap: 1 };
       break;
     }
