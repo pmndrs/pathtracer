@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PT_PARAMS_BYTES, ptIntegratorWgsl, resolveIntegratorOptions } from './integrator-wgsl.ts';
 import { PT_NO_FEATURES, type PtMaterialFeatures, type PtMaterialOptions } from '../bsdf/adapter.ts';
 import { ptMegakernelWgsl } from './megakernel.ts';
+import { ptwfShadeWgsl } from '../wavefront/wavefront-wgsl.ts';
 
 const caps = buildCaps({ features: new Set(['subgroups', 'shader-f16', 'timestamp-query']), limits: {} }, new Set());
 const bare = buildCaps({ features: new Set(), limits: {} }, new Set());
@@ -14,7 +15,7 @@ function declared(wgsl: string): string[] {
 
 describe('integrator WGSL', () => {
   it('resolves defaults: Owen-Sobol, NEE on, uniform env sampling, sun invisible to camera', () => {
-    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, walkTripBudget: null, aovs: false, nonFinite: 'keep', sampleClamp: 'none', sampleClampMax: 10, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
+    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, throughputCutoff: 0, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaPolicy: 'exact', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, walkTripBudget: null, aovs: false, nonFinite: 'keep', sampleClamp: 'none', sampleClampMax: 10, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
   });
 
   it('bakes the settings in as module constants', () => {
@@ -332,5 +333,20 @@ describe('per-hit position error bound (P5.v19, V302)', () => {
     expect(text).toContain('ptOffsetOriginErr(p, n, vec3f(0.0))');
     expect(text).toContain('ptSampleLd(surf.position, surf.positionError, hit.normal');
     expect(text).not.toContain('PT_ORIGIN_FLOOR');
+  });
+
+  it('throughputCutoff (R3, V455): off leaves both kernels untouched; on adds one test before the roulette in the megakernel and the wavefront shade kernel; volumes refuse it', () => {
+    const mk = (integrator?: object) => ptMegakernelWgsl(caps, { format: {}, layout, minify: false, shortenNames: false, ...(integrator ? { integrator } : {}) } as never);
+    const wf = (integrator?: object) => ptwfShadeWgsl(integrator ?? {});
+    expect(mk({ throughputCutoff: 0 })).toBe(mk());
+    expect(wf({ throughputCutoff: 0 })).toBe(wf());
+    for (const [name, code, base] of [['megakernel', mk({ throughputCutoff: 0.05 }), mk()], ['wavefront', wf({ throughputCutoff: 0.05 }), wf()]] as const) {
+      expect(code.match(/ptMax3\(beta \* etaScale\) < 0\.05/g), name).toHaveLength(1);
+      expect(base).not.toContain('ptMax3(beta * etaScale) <');
+      const at = code.indexOf('ptMax3(beta * etaScale) < 0.05');
+      expect(code.indexOf('PT_SLOT_RR', at) - at, name).toBeLessThan(600);
+    }
+    expect(() => resolveIntegratorOptions({ throughputCutoff: 1 })).toThrow(/throughputCutoff/);
+    expect(() => resolveIntegratorOptions({ throughputCutoff: 0.1, volumes: { media: [], materials: [] } as never })).toThrow(/volumes/);
   });
 });

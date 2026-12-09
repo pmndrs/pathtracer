@@ -56,6 +56,12 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    * accumulate it over time without a spatial filter and run SVGF on the multiple scattering only. Default false: the kernel text is unchanged.
    */
   frameMedia?: boolean;
+  /**
+   * R3 (real-time termination policy, V455): end a path when the largest component of its throughput (times the refraction scale, the same quantity Russian roulette tests) falls below this value,
+   * after the scattering sample and before the roulette test. A BIASED depth cap on top of `maxDepth` (the energy of the cut paths is lost: the image reads dark where many dim bounces matter);
+   * default 0 = off, and the kernel text is then byte-identical. Not with `volumes` (the medium vertex has its own roulette). Both schedulers.
+   */
+  throughputCutoff?: number;
   /** `false`: the accumulator is overwritten with this dispatch's sample instead of summed (a frame, not a progressive pass). Default true, or false with `frame`. */
   accumulate?: boolean;
   /** Next-event estimation + MIS. Default true. False = BSDF sampling only (debug; delta suns contribute nothing). */
@@ -268,6 +274,8 @@ export interface ResolvedIntegratorOptions {
   frameEmission: 'none' | 'primary' | 'mirror';
   /** `PtIntegratorOptions.frameMedia` (false unless frame + volumes + a frameEmission plane). */
   frameMedia: boolean;
+  /** `PtIntegratorOptions.throughputCutoff` (0 = off). */
+  throughputCutoff: number;
   accumulate: boolean;
   nee: boolean;
   envSampling: 'uniform' | 'importance' | 'none';
@@ -377,11 +385,13 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   if (sampleClamp === 'all' && o.frame) throw new Error("integrator.sampleClamp 'all' cannot be combined with integrator.frame (the demodulated planes would no longer sum to the beauty); use 'indirect'");
   const alphaMixedMask = o.alphaMixedMask ?? 0x04;
   const alphaTransmit = o.alphaTransmit ?? 0.5;
+  if (o.throughputCutoff !== undefined && !(o.throughputCutoff >= 0 && o.throughputCutoff < 1)) throw new RangeError(`integrator.throughputCutoff must be in [0, 1), got ${o.throughputCutoff}`);
+  if (o.throughputCutoff && o.volumes) throw new Error('integrator.throughputCutoff cannot be combined with volumes (R3: the medium vertex has its own roulette)');
   if (alphaShadow === 'transmit' && !(alphaTransmit >= 0 && alphaTransmit <= 1)) throw new RangeError(`integrator.alphaTransmit must be in [0, 1], got ${alphaTransmit}`);
   const spectral = resolveSpectralOptions(o.spectral);
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaPolicy, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -522,6 +532,15 @@ fn ptVisibleMasked(ray0: RtRay, mask: u32) -> bool {
 `;
 
 const f32Lit = (v: number): string => (Number.isInteger(v) ? `${v}.0` : String(Math.fround(v)));
+
+/**
+ * R3 `throughputCutoff` (V455): the biased throughput threshold termination, placed before the roulette test of a scattering vertex. Empty text when off, so every other kernel stays byte-identical.
+ * `body` (already indented) ends the path: `break` in the megakernel loop, the output + `return` in the wavefront shade kernel.
+ */
+export function ptCutoffWgsl(cutoff: number, indent: string, body: string): string {
+  if (!(cutoff > 0)) return '';
+  return `${indent}if (ptMax3(beta * etaScale) < ${f32Lit(cutoff)}) {\n${body}\n${indent}}\n`;
+}
 const hex32 = (v: number): string => `0x${(v >>> 0).toString(16)}u`;
 
 /**
@@ -1198,7 +1217,7 @@ ${stack ? `        curStack = select(medOut, medIn, dot(wiWorld, hit.normal) < 0
         curMed = ptVolTop(curStack);
 ` : `        curMed = select(medOut, medIn, dot(wiWorld, hit.normal) < 0.0);
 `}` : ''}
-        if (rrStart > 0u && depth >= rrStart) {
+${ptCutoffWgsl(o.throughputCutoff, '        ', `${counters ? '            termReason = 3u;\n' : ''}            break;`)}        if (rrStart > 0u && depth >= rrStart) {
             let rrBeta = beta * etaScale;
             let m = ptMax3(rrBeta);
             if (m < 1.0) {

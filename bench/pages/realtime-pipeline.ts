@@ -27,6 +27,8 @@
  *       pathFrames=64  pathRefs=3  pathRefSpp=512  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
  *       jitter=sampler,upscaler,centre (N11.2: who owns the camera jitter, one chain per value, tags get `_j<owner>`; `upscaler` = the upscaler core's per-frame offset through
  *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
+ *       emisT=off,on,on:0.1:1 (P4.5c: the emission plane's temporal pass per config: `off` = the plain plane, the upscaler alone accumulates it; `on[:alpha[:clip]]` = reprojected history, V7.4; default: the session default, one config)
+ *       spp=1,2,4 (R3: samples per pixel and frame, a list = one pass per value, `_spp<N>` in the keys)  policy=cap,rr1,thr0.05,rr2+thr0.02 (R3 termination: `cap` = depth cap only, the real-time default; `rrN` = Russian roulette from depth N; `thrV` = `integrator.throughputCutoff` V, biased; a list = one kernel per policy, `_<policy>` in the keys; use maxDepth=4)
  *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
 import type { PtFrame, PtIntegratorOptions, PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
@@ -210,6 +212,29 @@ try {
   const controlFrames = numberArg(args, 'controlFrames', 32);
   const reactiveCap = numberArg(args, 'reactiveCap', 8);
   const emitThreshold = numberArg(args, 'emitThreshold', 0);
+  // P4.5c: emission-plane temporal configs; R3: samples per frame and termination policies.
+  const emisConfigs = (args.emisT ?? '').split(',').filter(Boolean).map((c) => {
+    const [kind, a, k] = c.split(':');
+    if (kind !== 'off' && kind !== 'on') throw new Error(`emisT ${c}: use off | on[:alpha[:clip]]`);
+    return { name: kind === 'off' ? 'emisOff' : `emisOn${a ? `_a${a}` : ''}${k ? `_c${k}` : ''}`, enabled: kind === 'on', alpha: a ? Number(a) : 0.1, clip: k ? Number(k) : 0 };
+  });
+  const emisList: ({ name: string; enabled: boolean; alpha: number; clip: number } | null)[] = emisConfigs.length ? emisConfigs : [null];
+  const sppList = (args.spp ?? '').split(',').filter(Boolean).map(Number);
+  const sppIter: (number | null)[] = sppList.length ? sppList : [null];
+  const policyNames = (args.policy ?? '').split(',').filter(Boolean);
+  const parsePolicy = (name: string): { rrStartDepth: number; throughputCutoff: number } => {
+    let rrStartDepth = 0;
+    let throughputCutoff = 0;
+    for (const part of name.split('+')) {
+      if (part === 'cap') continue;
+      const m = /^(rr|thr)(\d*\.?\d+)$/.exec(part);
+      if (!m) throw new Error(`policy ${name}: use cap | rr<depth> | thr<value>, joined with +`);
+      if (m[1] === 'rr') rrStartDepth = Number(m[2]);
+      else throughputCutoff = Number(m[2]);
+    }
+    return { rrStartDepth, throughputCutoff };
+  };
+  const policyIter: (string | null)[] = policyNames.length ? policyNames : [null];
   const adapterExtra = Object.fromEntries((args.ad ?? '').split(',').filter(Boolean).map((kv) => { const [k, v] = kv.split(':'); return [k, v === 'true' ? true : v === 'false' ? false : Number.isFinite(Number(v)) ? Number(v) : v]; }));
   const needReactive = [...staticVariants, ...pathVariants, args.timingVariant ?? ''].includes('svgf-reactive');
   // restir=on: DI; gi: DI + GI (both `bias`); giu: DI + GI, both unbiased (DI without initial visibility); gi_spatial / gi_temporal / gi_radius tune the GI passes (P5).
@@ -273,9 +298,10 @@ try {
       }
     }
 
-    for (const [restirMode, jitter] of restirModes.flatMap((m) => jitters.map((j): [string, 'sampler' | 'upscaler' | 'centre'] => [m, j]))) {
-      const tag = `${sceneName}_${restirMode === 'off' ? 'nee' : restirMode === 'on' ? 'restir' : restirMode}${args.jitter === undefined ? '' : `_j${jitter}`}`;
-      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, adapter: { ...adapterExtra, ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}) });
+    for (const [restirMode, jitter] of restirModes.flatMap((m) => jitters.map((j): [string, 'sampler' | 'upscaler' | 'centre'] => [m, j]))) for (const policy of policyIter) {
+      const pol = policy ? parsePolicy(policy) : { rrStartDepth: 0, throughputCutoff: 0 };
+      const tag = `${sceneName}_${restirMode === 'off' ? 'nee' : restirMode === 'on' ? 'restir' : restirMode}${args.jitter === undefined ? '' : `_j${jitter}`}${policy ? `_${policy.replace('+', '_')}` : ''}`;
+      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, rrStartDepth: pol.rrStartDepth, ...(emisConfigs.length ? { emissionTemporal: {} } : {}), adapter: { ...adapterExtra, ...(pol.throughputCutoff > 0 ? { throughputCutoff: pol.throughputCutoff } : {}), ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}) });
       const device = session.device;
       deviceErrors = watchDevice(device);
       adapterSummary = session.adapter.gpuContext!.summary;
@@ -283,6 +309,10 @@ try {
       notes[`${tag}_jitter`] = jitter;
       notes[`${tag}_scheduler`] = args.scheduler === 'wavefront' ? 'wavefront (plain, P4.1b / P4.2a)' : 'megakernel';
       notes[`${tag}_adapter`] = JSON.stringify(session.adapter.info.config);
+      if (policy) notes[`${tag}_policy`] = `${policy}: maxDepth ${maxDepth}, RR from depth ${pol.rrStartDepth || 'off'}, throughput cutoff ${pol.throughputCutoff || 'off'}`;
+      const setEmis = (e: (typeof emisList)[number]): void => {
+        if (e) session.arm.emissionTemporal = { enabled: e.enabled, alpha: e.alpha, clip: e.clip };
+      };
       const setVariant = (name: string) => {
         const v = VARIANTS[name];
         if (!v) throw new Error(`unknown variant ${name} (${Object.keys(VARIANTS).join(', ')})`);
@@ -297,7 +327,14 @@ try {
           const m = compareImages(img as unknown as Image, r as unknown as Image);
           metrics[`${prefix}_${stage}_relmse`] = m.relMse;
           metrics[`${prefix}_${stage}_relbias`] = m.relBias;
-          if (doFlip && stage !== 'raw') metrics[`${prefix}_${stage}_flip`] = flipLdr(img as unknown as Image, r as unknown as Image).mean;
+          metrics[`${prefix}_${stage}_firefly_pct`] = m.fireflyPct;
+          if (doFlip && stage !== 'raw') {
+            const fl = flipLdr(img as unknown as Image, r as unknown as Image);
+            metrics[`${prefix}_${stage}_flip`] = fl.mean;
+            let mx = 0;
+            for (let i = 0; i < fl.map.length; i++) if (fl.map[i]! > mx) mx = fl.map[i]!;
+            metrics[`${prefix}_${stage}_flip_max`] = mx;
+          }
           if (masks) {
             const map = relMseMap(img as unknown as Image, r as unknown as Image);
             metrics[`${prefix}_${stage}_relmse_emit`] = maskedMean(map, masks[stage], true);
@@ -320,8 +357,11 @@ try {
 
       // ---- static
       if (scenarios.includes('static')) {
-        for (const variant of staticVariants) {
-          setVariant(variant);
+        for (const variantBase of staticVariants) for (const emis of emisList) for (const sp of sppIter) {
+          const variant = `${variantBase}${emis ? `_${emis.name}` : ''}${sp !== null ? `_spp${sp}` : ''}`;
+          setVariant(variantBase);
+          setEmis(emis);
+          if (sp !== null) session.spp = sp;
           session.cutNext();
           for (let f = 1; f <= frames; f++) {
             await session.frame(baseCam, { tonemap: f === frames });
@@ -411,8 +451,11 @@ try {
 
       // ---- path
       if (scenarios.includes('path')) {
-        for (const variant of pathVariants) {
-          setVariant(variant);
+        for (const variantBase of pathVariants) for (const emis of emisList) for (const sp of sppIter) {
+          const variant = `${variantBase}${emis ? `_${emis.name}` : ''}${sp !== null ? `_spp${sp}` : ''}`;
+          setVariant(variantBase);
+          setEmis(emis);
+          if (sp !== null) session.spp = sp;
           const meters = { final1: new BoilMeter(1, 2), final4: new BoilMeter(4, 2), den1: new BoilMeter(1, 1), albedo1: new BoilMeter(1, 1) };
           session.cutNext();
           const errs: string[] = [];
@@ -446,7 +489,20 @@ try {
               const key = `${tag}_path_${variant}_pose${f}`;
               metrics[`${key}_final_relmse`] = m.relMse;
               metrics[`${key}_final_relbias`] = m.relBias;
+              metrics[`${key}_final_firefly_pct`] = m.fireflyPct;
               if (fl !== null) metrics[`${key}_final_flip`] = fl;
+              if (emitThreshold > 0) {
+                // emitter region of this pose's own reference (P4.5c): relMSE / energy of the lamps, as the static `_emit` metrics
+                const mask = emitterMask(ref, emitThreshold);
+                metrics[`${key}_final_relmse_emit`] = maskedMean(relMseMap(fin as unknown as Image, ref as unknown as Image), mask, true);
+                let st = 0;
+                let sr = 0;
+                for (let i = 0; i < mask.length; i++) if (mask[i] === 1) for (let c = 0; c < 3; c++) {
+                  st += fin.data[i * fin.channels + c] as number;
+                  sr += ref.data[i * ref.channels + c] as number;
+                }
+                metrics[`${key}_final_relbias_emit`] = sr > 0 ? st / sr - 1 : NaN;
+              }
               errs.push(`f${f}: relMSE ${m.relMse.toExponential(2)}, bias ${(100 * m.relBias).toFixed(1)}%${fl !== null ? `, FLIP ${fl.toFixed(4)}` : ''}`);
               if (doUpload) await uploadImage(`${tag}-path-${variant}-f${f}-final`, fin);
             }
@@ -559,6 +615,7 @@ try {
       // ---- timing
       if (scenarios.includes('timing')) {
         setVariant(args.timingVariant ?? 'svgf');
+        session.spp = sppList[0] ?? 1;
         session.cutNext();
         await session.frame(baseCam);
         const t = await session.timeStages({ minMs: numberArg(args, 'timingMin', 250) });
@@ -575,6 +632,7 @@ try {
 
       session.destroy();
       firstConfig = false;
+      void pol;
     }
   }
   void firstConfig;
