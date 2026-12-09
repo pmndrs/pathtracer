@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PTWF_INIT, PTWF_LIVE, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP, ptwfArgsStart, ptwfArgsStep, ptwfBlockSortPositions, ptwfBufferBytes, ptwfDispatchesPerSample, ptwfGroups, ptwfHasNext, ptwfHitSortKey, ptwfLodClass, ptwfMaxBytesPerPath, ptwfOrderedAppend, ptwfPrimaryArgsStep, PTWF_COUNT_PRIMARY, PTWF_COUNTERS_PRIMARY, ptwfPlanTiles, ptwfTileRowStep, ptwfPackDepth, ptwfQueueOffsets, ptwfRefillDecision, ptwfRecordsPerSample, ptwfRaySortKey, ptwfSampleOf, ptwfSlot, ptwfStateBytes, ptwfSubgroupAppend, ptwfUnpackDepth } from './layout.ts';
+import { PTWF_INIT, PTWF_LIVE, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP, ptwfArgsStart, ptwfArgsStep, ptwfBlockSortPositions, ptwfBufferBytes, ptwfDispatchesPerSample, ptwfGroups, ptwfHasNext, ptwfHitSortKey, ptwfLodClass, ptwfMaxBytesPerPath, ptwfOrderedAppend, ptwfPrimaryArgsStep, PTWF_COUNT_PRIMARY, PTWF_COUNTERS_PRIMARY, ptwfPlanTiles, ptwfTileRowStep, ptwfPackDepth, ptwfQueueOffsets, ptwfRefillDecision, ptwfRecordsPerSample, ptwfRaySortKey, ptwfSampleOf, ptwfSlot, ptwfStateBytes, ptwfSubgroupAppend, ptwfUnpackDepth, ptwfFoldAovLayers, ptwfFoldCounterLayers, ptwfGatherSlabs, ptwfSlabAccumOffset } from './layout.ts';
 
 describe('wavefront layout (P3.1)', () => {
   it('path state is 64 B plain and 80 B with a medium or textures, under the 96 B budget', () => {
@@ -389,5 +389,57 @@ describe('tile / slab planner (P3.5)', () => {
     expect(ptwfMaxBytesPerPath({ medium: false, textures: false })).toBe(64);
     expect(ptwfMaxBytesPerPath({ medium: false, textures: true })).toBe(80);
     expect(ptwfMaxBytesPerPath({ medium: false, textures: false, volumes: true })).toBe(80);
+  });
+});
+
+describe('output readers for layers and slabs (V650)', () => {
+  it('layers: AOV tails are summed per pixel into the canonical layout', () => {
+    const pixels = 3;
+    const layers = 2;
+    const slots = pixels * layers;
+    const sums = new Float32Array(slots * 12); // slots radiance vec4 + 2 per slot
+    for (let i = 0; i < sums.length; i++) sums[i] = i;
+    const out = ptwfFoldAovLayers(sums, pixels, layers);
+    expect(out.length).toBe(pixels * 12);
+    for (let p = 0; p < pixels; p++) for (let k = 0; k < 8; k++) {
+      const a = slots * 4 + (0 * pixels + p) * 8 + k;
+      const b = slots * 4 + (1 * pixels + p) * 8 + k;
+      expect(out[pixels * 4 + p * 8 + k]).toBe(sums[a]! + sums[b]!);
+    }
+    expect(out.subarray(0, pixels * 4).every((v) => v === 0)).toBe(true); // the radiance region is not folded (readImage does it)
+  });
+
+  it('layers: counters add up word for word, packed words wrap like the kernel', () => {
+    const raw = new Uint32Array([1, 2, 0xffff_ffff, 5, 3, 4, 2, 6]); // 2 pixels x 2 words, 2 layers
+    expect([...ptwfFoldCounterLayers(raw, 2, 2, 2)]).toEqual([4, 6, 1, 11]);
+    expect([...ptwfFoldCounterLayers(raw, 4, 1, 2)]).toEqual([...raw]);
+  });
+
+  it('slabs: the slab-major accumulator gathers back into image order (radiance and AOV tails), offsets are aligned', () => {
+    const width = 16;
+    const height = 7;
+    const tiles = [{ y0: 0, rows: 3 }, { y0: 3, rows: 3 }, { y0: 6, rows: 1 }];
+    const per = 3;
+    const sums = new Float32Array(width * height * per * 4);
+    // fill: slab t, vec4 j of the slab -> a recognisable value
+    for (const t of tiles) {
+      const base = (t.y0 * width * per) * 4;
+      const n = t.rows * width;
+      for (let i = 0; i < n * per * 4; i++) sums[base + i] = (t.y0 + 1) * 1000 + i;
+    }
+    const out = ptwfGatherSlabs(sums, tiles, width, height, 2);
+    const pixels = width * height;
+    for (const t of tiles) {
+      const n = t.rows * width;
+      const base = (t.y0 * width * per) * 4;
+      for (let i = 0; i < n * 4; i++) expect(out[t.y0 * width * 4 + i]).toBe(sums[base + i]);
+      for (let i = 0; i < n * 8; i++) expect(out[pixels * 4 + t.y0 * width * 8 + i]).toBe(sums[base + n * 4 + i]);
+    }
+    // radiance only (no aovs): the plain layout is already image order
+    expect([...ptwfGatherSlabs(sums.subarray(0, pixels * 4), tiles, width, height, 0)]).toEqual([...sums.subarray(0, pixels * 4)]);
+    // offsets: a slab of aovs starts at y0 x width x 48 B, a multiple of 256 whenever y0 x width x 16 is
+    const step = ptwfTileRowStep(width, 256);
+    expect(ptwfSlabAccumOffset(width, step, 3) % 256).toBe(0);
+    expect(ptwfSlabAccumOffset(width, 3, 1)).toBe(3 * width * 16);
   });
 });

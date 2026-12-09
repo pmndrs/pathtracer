@@ -38,7 +38,7 @@ import type { PtVolumeOptions } from '../volume/volume.ts';
 import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
 import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
-import { PTWF_ARGS_BYTES, PTWF_ARGS_BYTES_PRIMARY, PTWF_ARGS_PRIMARY, PTWF_COUNTERS_PRIMARY, PTWF_PRIMARY_ITER, PTWF_RECORDS_PER_ENCODE_PRIMARY, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan } from './layout.ts';
+import { PTWF_ARGS_BYTES, PTWF_ARGS_BYTES_PRIMARY, PTWF_ARGS_PRIMARY, PTWF_COUNTERS_PRIMARY, PTWF_PRIMARY_ITER, PTWF_RECORDS_PER_ENCODE_PRIMARY, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan, ptwfSlabAccumOffset, ptwfGatherSlabs, ptwfFoldAovLayers, ptwfFoldCounterLayers } from './layout.ts';
 import { ptwfAutoLayersForFilm } from './auto-policy.ts';
 import { PtwfStageTimer, type PtwfStageTimes } from './stage-timing.ts';
 import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
@@ -70,8 +70,8 @@ export interface PtWavefrontOptions extends PtMegakernelOptions {
   refillThreshold?: number;
   /**
    * Path slots per pixel (needs `refill`). `'auto'` (P3.5, opt-in) picks it from `film` and the device: the largest power of two (<= 32) that keeps `pixels * layers` at or below ~1 M slots
-   * (`ptwfAutoLayers`: more never helped) and every per-path buffer inside `maxStorageBufferBindingSize` / `maxBufferSize` (`ptwfAutoLayersForFilm`); 1 without `refill`, and with aovs / counters / hooks
-   * (not supported with layers > 1). The layer count is a WGSL constant, so it is decided here, at `create`, which is why `'auto'` needs `film`. `layers` of the kernel says what was picked.
+   * (`ptwfAutoLayers`: more never helped) and every per-path buffer inside `maxStorageBufferBindingSize` / `maxBufferSize` (`ptwfAutoLayersForFilm`); 1 without `refill`. aovs, counters and hooks work with layers
+   * (V650: aovs / counters are slot-indexed and folded over the layers when read; a hook sees the film pixel, so several slots of one pixel call it concurrently: use atomics for per-pixel hook state). The layer count is a WGSL constant, so it is decided here, at `create`, which is why `'auto'` needs `film`. `layers` of the kernel says what was picked.
    */
   layers?: number | 'auto';
   /** The film `layers: 'auto'` sizes for (the one `setFilm` will get). */
@@ -97,8 +97,10 @@ export interface PtWavefrontOptions extends PtMegakernelOptions {
    * Tile / slab mode (P3.5, opt-in): the film is rendered as full-width row slabs, each a complete sample pass (camera -> depth loop) into the shared accumulator, and the path state /
    * hit / queue / shadow buffers are sized for ONE slab, so a film whose state exceeds `maxStorageBufferBindingSize` (4K: 8.3 M paths x 64 B) still fits. `true` = as many rows per
    * slab as the device limit allows (one slab when the film fits); `{ rows }` asks for a slab height (rounded to a multiple the accumulator binding offset allows, `PtwfTilePlan`),
-   * `{ maxPaths }` caps a slab (a memory budget). Per-pixel sampler numbers, jitter and the image are those of an untiled render. Plain scheduler only: refill / layers, aovs, counters,
-   * hooks, frame planes, ReSTIR, V-buffer primaries and volume outputs refuse (their buffers are indexed by the film pixel, not by the slab path). `tilePlan` reports what `setFilm` chose.
+   * `{ maxPaths }` caps a slab (a memory budget). Per-pixel sampler numbers, jitter and the image are those of an untiled render. Plain scheduler only: refill / layers, frame planes, ReSTIR,
+   * V-buffer primaries and volume outputs refuse (their buffers are indexed by the film pixel, not by the slab path). V650: aovs, counters and hooks work in slab mode: the counters buffer is the whole film and
+   * each slab binds its rows of it; with aovs the accumulator is laid out slab by slab (`[radiance | aov tail]` per slab, `ptwfSlabAccumOffsets`), so a slab's sub-range carries its own AOV tail; a hook gets the film
+   * pixel. The whole accumulator / counters buffer must fit `maxBufferSize` (a binding only needs the slab). `tilePlan` reports what `setFilm` chose.
    */
   tiles?: boolean | { rows?: number; maxPaths?: number };
 }
@@ -112,14 +114,13 @@ function resolveLayers(device: GPUDevice, o: PtWavefrontOptions): number {
   if (!o.film) throw new Error("PtWavefront: layers 'auto' needs the `film` option ({ width, height }): the layer count is compiled into the kernels");
   const integrator = o.integrator;
   const features = integrator?.materials?.features;
-  const unsupported = !!(integrator?.aovs || integrator?.counters || integrator?.hooks);
   return ptwfAutoLayersForFilm({
     width: o.film.width,
     height: o.film.height,
-    refill: !!o.refill && !unsupported,
+    refill: !!o.refill,
     state: { medium: !!features?.medium, textures: !!o.textures, ...(integrator?.volumes ? { volumes: true } : {}) },
     shadowVec4: PTWF_SHADOW_VEC4 + (integrator?.hooks && ptHookWantsRadiance(integrator.hooks) || integrator?.volumes ? 1 : 0),
-    accumVec4PerPath: integrator?.aovs ? 1 + PT_AOV_VEC4 : integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1,
+    accumVec4PerPath: Math.max(integrator?.aovs ? 1 + PT_AOV_VEC4 : integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1, integrator?.counters ? (PT_COUNTER_WORDS * 4) / 16 : 1),
     maxStorageBufferBindingSize: device.limits.maxStorageBufferBindingSize,
     maxBufferSize: device.limits.maxBufferSize,
   }).layers;
@@ -190,12 +191,8 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format
   }
   if (wf.tile) {
     const o = resolveIntegratorOptions(options.integrator ?? {});
-    const bad = o.aovs ? 'aovs' : o.counters ? 'counters' : o.hooks ? 'hooks' : o.frame ? 'frame' : o.restir ? 'restir' : o.primary === 'vbuffer' ? "primary 'vbuffer'" : o.volumes?.outputs ? 'volumes.outputs' : '';
+    const bad = o.frame ? 'frame' : o.restir ? 'restir' : o.primary === 'vbuffer' ? "primary 'vbuffer'" : o.volumes?.outputs ? 'volumes.outputs' : '';
     if (bad) throw new Error(`PtWavefront: tiles does not support integrator.${bad} yet (it lives in per-film-pixel buffers or the accumulator tail, which a slab's sub-range does not index)`);
-  }
-  if (wf.layers > 1) {
-    const o = resolveIntegratorOptions(options.integrator ?? {});
-    if (o.aovs || o.counters || o.hooks) throw new Error('PtWavefront: layers > 1 does not support aovs / counters / hooks yet (they index per-pixel buffers by the path slot)');
   }
   // R1: the shade kernel only ever sees depth < N when a secondary kernel takes over, so it is built as the default ('full') kernel, byte for byte.
   const lod = resolveIntegratorOptions(options.integrator ?? {});
@@ -532,7 +529,7 @@ export class PtWavefront {
     const max = this.device.limits.maxStorageBufferBindingSize;
     // P3.5: with tiles the per-path buffers hold one slab; the accumulator stays the whole film (a slab binds a sub-range of it)
     const tileOption = this.options.tiles;
-    this.tilePlan = this.wf.tile ? ptwfPlanTiles({ width, height, bytesPerPath: ptwfMaxBytesPerPath(o), maxBinding: max, offsetAlign: this.device.limits.minStorageBufferOffsetAlignment, ...(typeof tileOption === 'object' ? tileOption : {}) }) : null;
+    this.tilePlan = this.wf.tile ? ptwfPlanTiles({ width, height, bytesPerPath: Math.max(ptwfMaxBytesPerPath(o), this.accumVec4() * 16, this.options.integrator?.counters ? PT_COUNTER_WORDS * 4 : 0), maxBinding: max, offsetAlign: this.device.limits.minStorageBufferOffsetAlignment, ...(typeof tileOption === 'object' ? tileOption : {}) }) : null;
     const paths = this.tilePlan ? this.tilePlan.maxPaths : width * height * this.wf.layers;
     const bytes = ptwfBufferBytes(paths, o);
     if (bytes.state > max || paths * PTWF_HIT_VEC4 * 16 > max) throw new RangeError(`PtWavefront.setFilm: ${width}x${height} needs ${(bytes.state / 2 ** 20).toFixed(0)} MiB of path state, the device binds at most ${(max / 2 ** 20).toFixed(0)} MiB per storage buffer`);
@@ -544,7 +541,7 @@ export class PtWavefront {
     const frameBytes = this.options.integrator?.frame ? ptFrameTailBytes(paths) : 0;
     if (frameBytes > max) throw new RangeError(`PtWavefront.setFilm: the beauty + per-frame planes need ${frameBytes} bytes, past maxStorageBufferBindingSize (${max}); render a smaller film`);
     this.buffers = {
-      accum: make('accum', frameBytes || (this.tilePlan ? width * height : paths) * 16 * (this.options.integrator?.aovs ? 1 + PT_AOV_VEC4 : this.options.integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1), STORAGE | COPY_SRC | COPY_DST),
+      accum: make('accum', frameBytes || (this.tilePlan ? width * height : paths) * 16 * this.accumVec4(), STORAGE | COPY_SRC | COPY_DST),
       state: make('state', bytes.state, STORAGE | COPY_DST),
       hit: make('hit', bytes.hit),
       count: make('counters', bytes.counters, STORAGE | COPY_SRC | COPY_DST),
@@ -552,12 +549,20 @@ export class PtWavefront {
       // `ptOnRadiance` adds a 4th section: (vertex, flags, sample, pixel) for the shadow kernel's report.
       shadow: make('shadow rays', paths * (this.layouts.hooksRadiance || this.options.integrator?.volumes ? PTWF_SHADOW_VEC4 + 1 : PTWF_SHADOW_VEC4) * 16),
     };
-    this.counterBuffer = this.options.integrator?.counters ? make('debug counters', paths * PT_COUNTER_WORDS * 4, STORAGE | COPY_SRC | COPY_DST) : null;
+    // V650: in slab mode the counters are the whole film (a slab binds its rows of it), else one slot per path (a layer's slot is folded into its pixel when read)
+    const counterPaths = this.tilePlan ? width * height : paths;
+    if (this.options.integrator?.counters && counterPaths * PT_COUNTER_WORDS * 4 > this.device.limits.maxBufferSize) throw new RangeError(`PtWavefront.setFilm: the counters of ${width}x${height}${this.tilePlan ? '' : ` x ${this.wf.layers} layers`} need ${((counterPaths * PT_COUNTER_WORDS * 4) / 2 ** 20).toFixed(0)} MiB, past maxBufferSize`);
+    this.counterBuffer = this.options.integrator?.counters ? make('debug counters', counterPaths * PT_COUNTER_WORDS * 4, STORAGE | COPY_SRC | COPY_DST) : null;
     this.restir?.setFilm(width, height);
     this.ioGroups = null;
     this.tileGroups = null;
     this.samples = 0;
     this.iterBase = 0;
+  }
+
+  /** vec4s of the accumulator per path: 1, `1 + PT_AOV_VEC4` with aovs, more with volume outputs. In slab mode this is per FILM pixel and the slabs lie one after the other, each `[radiance | tail]`. */
+  private accumVec4(): number {
+    return this.options.integrator?.aovs ? 1 + PT_AOV_VEC4 : this.options.integrator?.volumes?.outputs ? 2 + PT_VOLUME_OUTPUT_VEC4 : 1;
   }
 
   /** Layout of the hooks' bind group (`@group(3)` of the shade kernel), or null without hooks. */
@@ -1064,14 +1069,14 @@ export class PtWavefront {
   private makeIoGroups(b: NonNullable<PtWavefront['buffers']>, slab?: { y0: number; rows: number }): Record<PtwfKernel, GPUBindGroup> {
     const resources: Record<number, GPUBindingResource | undefined> = {
       0: { buffer: this.paramsBuffer, offset: 0, size: PT_PARAMS_BYTES },
-      1: slab ? { buffer: b.accum, offset: slab.y0 * this.width * 16, size: slab.rows * this.width * 16 } : { buffer: b.accum },
+      1: slab ? { buffer: b.accum, offset: ptwfSlabAccumOffset(this.width, slab.y0, this.accumVec4()), size: slab.rows * this.width * 16 * this.accumVec4() } : { buffer: b.accum },
       2: this.fuzzTable ? { buffer: this.fuzzTable } : undefined,
       3: { buffer: b.state },
       4: { buffer: b.hit },
       5: { buffer: b.count },
       6: { buffer: b.queue },
       7: { buffer: b.shadow },
-      8: this.counterBuffer ? { buffer: this.counterBuffer } : undefined,
+      8: this.counterBuffer ? (slab ? { buffer: this.counterBuffer, offset: slab.y0 * this.width * PT_COUNTER_WORDS * 4, size: slab.rows * this.width * PT_COUNTER_WORDS * 4 } : { buffer: this.counterBuffer }) : undefined,
       [PT_VBUFFER_BINDING]: this.vbufferView ?? undefined,
       [PT_LAYER_CORR_BINDING]: this.corrTexture ? this.corrView() ?? undefined : undefined,
       [PT_RESTIR_SHADE_BINDING]: this.restir?.reservoirs ? { buffer: this.restir.reservoirs } : undefined,
@@ -1092,15 +1097,18 @@ export class PtWavefront {
 
   async readImage(): Promise<PtImage> {
     if (!this.buffers) throw new Error('PtWavefront: nothing rendered');
-    const size = this.width * this.height * this.wf.layers * 16;
+    // V650: with aovs in slab mode the radiance of a slab is followed by its AOV tail, so the whole accumulator is read and the slabs are gathered into the image-major layout
+    const slabbed = !!this.tilePlan && this.accumVec4() > 1;
+    const size = this.width * this.height * (slabbed ? this.accumVec4() : this.wf.layers) * 16;
     const staging = this.device.createBuffer({ label: 'ptwf readback', size, usage: MAP_READ | COPY_DST });
     const encoder = this.device.createCommandEncoder({ label: 'ptwf readback' });
     encoder.copyBufferToBuffer(this.buffers.accum, 0, staging, 0, size);
     this.device.queue.submit([encoder.finish()]);
     await staging.mapAsync(1 /* GPUMapMode.READ */);
-    const sums = new Float32Array(staging.getMappedRange().slice(0));
+    let sums: Float32Array = new Float32Array(staging.getMappedRange().slice(0));
     staging.unmap();
     staging.destroy();
+    if (slabbed) sums = ptwfGatherSlabs(sums, this.tilePlan!.tiles, this.width, this.height, this.accumVec4() - 1).subarray(0, this.width * this.height * 4);
     const pixels = this.width * this.height;
     const data = new Float32Array(pixels * 4);
     this.sampleCount = { min: Infinity, max: 0 };
@@ -1183,7 +1191,10 @@ export class PtWavefront {
   async readAovs(): Promise<PtAovs> {
     if (!this.buffers) throw new Error('PtWavefront: nothing rendered');
     if (!this.options.integrator?.aovs) throw new Error('PtWavefront.readAovs: the kernels were built without integrator.aovs');
-    const sums = new Float32Array(await this.readBuffer(this.buffers.accum, this.width * this.height * 16 * (1 + PT_AOV_VEC4)));
+    const pixels = this.width * this.height;
+    // V650: layers -> the slots' tails are summed per pixel; slab mode -> the per-slab tails are gathered into image order
+    const raw = new Float32Array(await this.readBuffer(this.buffers.accum, pixels * 16 * (1 + PT_AOV_VEC4) * (this.tilePlan ? 1 : this.wf.layers)));
+    const sums = this.tilePlan ? ptwfGatherSlabs(raw, this.tilePlan.tiles, this.width, this.height, PT_AOV_VEC4) : this.wf.layers > 1 ? ptwfFoldAovLayers(raw, pixels, this.wf.layers, PT_AOV_VEC4) : raw;
     return ptDecodeAovs(sums, this.width, this.height, this.samples);
   }
 
@@ -1208,7 +1219,9 @@ export class PtWavefront {
   /** The debug counters (`integrator.counters`) summed over the samples so far. Outside any timed region. */
   async readCounters(): Promise<PtCounters> {
     if (!this.counterBuffer) throw new Error('PtWavefront.readCounters: the kernels were built without integrator.counters');
-    const raw = new Uint32Array(await this.readBuffer(this.counterBuffer, this.width * this.height * PT_COUNTER_WORDS * 4));
+    const pixels = this.width * this.height;
+    const slots = this.tilePlan ? 1 : this.wf.layers; // slab mode: one slot per film pixel; layers: summed per pixel (V650)
+    const raw = ptwfFoldCounterLayers(new Uint32Array(await this.readBuffer(this.counterBuffer, pixels * slots * PT_COUNTER_WORDS * 4)), pixels, slots, PT_COUNTER_WORDS);
     return { width: this.width, height: this.height, samples: this.samples, raw, summary: ptSummarizeCounters(raw, this.width, this.height, this.samples) };
   }
 

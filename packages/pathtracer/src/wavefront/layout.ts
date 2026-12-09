@@ -341,3 +341,50 @@ export function ptwfPlanTiles(l: PtwfTileLimits): PtwfTilePlan {
   for (let y0 = 0; y0 < height; y0 += rows) tiles.push({ y0, rows: Math.min(rows, height - y0) });
   return { rows, tiles, maxPaths: rows * width };
 }
+
+/**
+ * V650: readers of the optional outputs for `layers > 1` and slab (tile) mode. They are pure so the index algebra is unit-tested (`layout.test.ts`) without a GPU.
+ *
+ * Layers: a slot is `layer * pixels + pixel`; the accumulator holds `slots` radiance vec4s, then the AOV tail `2 * slots` vec4s (`ptAovPrimary(path, n, ...)`), and the counters `slots * words`.
+ * Every output is a plain sum over samples, so the pixel's value is the sum over its layers (integers: the counters are word for word those of one layer).
+ */
+export function ptwfFoldAovLayers(sums: Float32Array, pixels: number, layers: number, aovVec4 = 2): Float32Array {
+  const slots = pixels * layers;
+  const out = new Float32Array(pixels * 4 * (1 + aovVec4));
+  const tail = slots * 4;
+  for (let p = 0; p < pixels; p++) {
+    for (let l = 0; l < layers; l++) {
+      const from = tail + (l * pixels + p) * aovVec4 * 4;
+      const to = pixels * 4 + p * aovVec4 * 4;
+      for (let k = 0; k < aovVec4 * 4; k++) out[to + k]! += sums[from + k] as number;
+    }
+  }
+  return out;
+}
+
+/** `PT_COUNTER_WORDS` u32 per slot -> per pixel (`raw` holds `pixels * layers` slots). u32 addition wraps like the kernels' `+=`, so packed words (the policy halves) stay exact. */
+export function ptwfFoldCounterLayers(raw: Uint32Array, pixels: number, layers: number, words: number): Uint32Array {
+  if (layers === 1) return raw.slice(0, pixels * words);
+  const out = new Uint32Array(pixels * words);
+  for (let l = 0; l < layers; l++) for (let i = 0; i < pixels * words; i++) out[i] = (out[i]! + (raw[l * pixels * words + i] as number)) >>> 0;
+  return out;
+}
+
+/** Bytes of the accumulator before the slab starting at row `y0`, when each film pixel owns `vec4PerPixel` vec4s (1 = radiance only, `1 + PT_AOV_VEC4` with aovs: slab-major, `[radiance | aov tail]` per slab). */
+export function ptwfSlabAccumOffset(width: number, y0: number, vec4PerPixel: number): number {
+  return y0 * width * vec4PerPixel * 16;
+}
+
+/** Slab-major accumulator -> the canonical image-major layout `ptDecodeAovs` / `readImage` read: `[width * height radiance vec4s][2 * width * height AOV vec4s]` (just the radiance with `aovVec4` 0). */
+export function ptwfGatherSlabs(sums: Float32Array, tiles: readonly { y0: number; rows: number }[], width: number, height: number, aovVec4: number): Float32Array {
+  const pixels = width * height;
+  const out = new Float32Array(pixels * 4 * (1 + aovVec4));
+  const per = 1 + aovVec4;
+  for (const t of tiles) {
+    const base = (t.y0 * width * per) * 4; // floats
+    const n = t.rows * width;
+    out.set(sums.subarray(base, base + n * 4), t.y0 * width * 4);
+    if (aovVec4 > 0) out.set(sums.subarray(base + n * 4, base + n * 4 + n * aovVec4 * 4), pixels * 4 + t.y0 * width * aovVec4 * 4);
+  }
+  return out;
+}

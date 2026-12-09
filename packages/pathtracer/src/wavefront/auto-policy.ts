@@ -33,6 +33,51 @@ export interface PtwfAutoInput {
    * plain wavefront instead (its kernels stay under 50 KB even with every material feature: D26, Windows DXC compile time grows with shader size). Unknown = no such rule.
    */
   kernelBytes?: number;
+  /**
+   * V650 (opt-in, closes the V451 gap): the device's buffer limits (`device.limits`). With them the policy never answers with a setting the device rejects: `layers` is capped to what every per-path buffer fits
+   * (`ptwfAutoLayersForFilm`'s rule), a film whose path state does not fit even one path per pixel gets the plain wavefront in slab mode (`tiles: true`; a frame cannot be tiled: megakernel), and a wavefront
+   * whose widest kernel binds more storage buffers than `maxStorageBuffersPerShaderStage` (`storage`) gets the packed scene copy, or the megakernel when even that is too many. Without `limits` nothing here runs and the answer is the old one.
+   */
+  limits?: PtwfAutoLimits;
+  /** What a path carries (`ptwfStateBytes`): medium / textures / volumes. Default: nothing extra. Only read with `limits`. */
+  state?: PtwfStateOptions;
+  /** vec4s per shadow ray (3, or 4 with a radiance hook / volumes) and per path in the accumulator (1; 3 with aovs; counters 4: pass the larger). Only read with `limits`. */
+  shadowVec4?: number;
+  accumVec4PerPath?: number;
+  /** What the wavefront's kernels bind besides the film buffers (for the storage-buffer count rule). Only read with `limits`. */
+  storage?: PtwfStorageInput;
+}
+
+/** `device.limits` fields the policy reads. */
+export interface PtwfAutoLimits {
+  maxStorageBufferBindingSize: number;
+  maxBufferSize?: number;
+  /** Storage buffers one compute stage may bind (WebGPU default 8; Chrome on Apple offers 10). Omitted = no count rule. */
+  maxStorageBuffersPerShaderStage?: number;
+}
+
+/** What decides the number of storage buffers of the widest wavefront kernel (shade / intersect / shadow). */
+export interface PtwfStorageInput {
+  /** The scene copy's packing the caller would use (`'packed'` = one buffer, `'split'` = table + data = two). Default `'packed'` (D32). */
+  scenePacking?: 'split' | 'packed';
+  /** Alpha MASK / BLEND: the intersect (and, for exact shadows, shadow) kernel binds the scene copy too. */
+  alphaMask?: boolean;
+  /** `integrator.counters` (the shade kernel; intersect / shadow with `alphaMask` or `countWalk`). */
+  counters?: boolean;
+  countWalk?: boolean;
+  /** Storage buffers the caller's hooks add (`PtHooksOptions.bindings`). */
+  hookBuffers?: number;
+}
+
+/**
+ * Storage buffers the widest wavefront kernel binds (the number to compare with `maxStorageBuffersPerShaderStage`): shade = accumulator, state, hit, counters, queue, shadow rays + the scene copy + counters + hooks;
+ * intersect = the bvh walk's 3 + state, hit, counters, queue (+ the scene copy with alpha cutouts, + counters with cutouts or `countWalk`). Matches the Apple notes: shade 8 of 10 split / 7 packed, intersect with MASK 9 / 8.
+ */
+export function ptwfStorageBuffers(i: PtwfStorageInput = {}): number {
+  const scene = (i.scenePacking ?? 'packed') === 'packed' ? 1 : 2;
+  const shade = 6 + scene + (i.counters ? 1 : 0) + (i.hookBuffers ?? 0);
+  const intersect = 3 + 4 + (i.alphaMask ? scene : 0) + (i.counters && (i.alphaMask || i.countWalk) ? 1 : 0);
+  return Math.max(shade, intersect);
 }
 
 export interface PtwfAutoChoice {
@@ -43,6 +88,10 @@ export interface PtwfAutoChoice {
   sort: 'none' | 'material' | 'octant' | 'both';
   /** One line: which rule fired (shown by the bench adapter in its config). */
   reason: string;
+  /** V650 (only with `limits`): the film's path state exceeds a storage binding, so render in slabs (`PtWavefront` option `tiles: true`). */
+  tiles?: true;
+  /** V650 (only with `limits`): the scene copy packing the storage-buffer count needs (`'packed'`); absent = the caller's own. */
+  scenePacking?: 'packed';
 }
 
 /** Slots (paths in flight) the policy aims for on a small film. */
@@ -125,9 +174,40 @@ export const PTWF_AUTO_KERNEL_LIMIT = 50_000;
 export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
   const choice = ptwfAutoRules(input);
   if (choice.scheduler === 'megakernel' && input.kernelBytes !== undefined && input.kernelBytes > PTWF_AUTO_KERNEL_LIMIT) {
-    return { scheduler: 'wavefront', refill: false, layers: 1, appends: input.subgroups ? 'subgroup' : 'atomic', sort: 'none', reason: `megakernel is ${input.kernelBytes} bytes of WGSL (> ${PTWF_AUTO_KERNEL_LIMIT}, the DXC class, D26): plain wavefront (${choice.reason})` };
+    return ptwfAutoLimits(input, { scheduler: 'wavefront', refill: false, layers: 1, appends: input.subgroups ? 'subgroup' : 'atomic', sort: 'none', reason: `megakernel is ${input.kernelBytes} bytes of WGSL (> ${PTWF_AUTO_KERNEL_LIMIT}, the DXC class, D26): plain wavefront (${choice.reason})` });
   }
-  return choice;
+  return ptwfAutoLimits(input, choice);
+}
+
+/** V650: the device-limit rules (see `PtwfAutoInput.limits`), applied to a rule's answer. A megakernel answer is untouched (it has no per-path buffers). */
+function ptwfAutoLimits(input: PtwfAutoInput, choice: PtwfAutoChoice): PtwfAutoChoice {
+  const limits = input.limits;
+  if (!limits || choice.scheduler !== 'wavefront') return choice;
+  const toMega = (why: string): PtwfAutoChoice => ({ scheduler: 'megakernel', refill: false, layers: 1, appends: 'atomic', sort: 'none', reason: `${why} (was: ${choice.reason})` });
+  let out = choice;
+  // storage buffers per stage: the packed scene copy saves one; a kernel that still does not fit stays a megakernel
+  const cap = limits.maxStorageBuffersPerShaderStage;
+  if (cap !== undefined && input.storage) {
+    const need = ptwfStorageBuffers(input.storage);
+    if (need > cap) {
+      const packed = ptwfStorageBuffers({ ...input.storage, scenePacking: 'packed' });
+      if ((input.storage.scenePacking ?? 'packed') === 'split' && packed <= cap) out = { ...out, scenePacking: 'packed', reason: `${out.reason}; split scene copy needs ${need} storage buffers (> ${cap}): packed` };
+      else return toMega(`wavefront kernels bind ${packed}-${need} storage buffers (device limit ${cap})`);
+    }
+  }
+  // per-path buffers: every one is `pixels * layers * bytes`; the biggest must fit one binding (and `maxBufferSize`)
+  const fit = ptwfAutoLayersForFilm({ width: input.width, height: input.height, refill: out.refill !== false, state: input.state ?? { medium: false, textures: false }, ...(input.shadowVec4 !== undefined ? { shadowVec4: input.shadowVec4 } : {}), ...(input.accumVec4PerPath !== undefined ? { accumVec4PerPath: input.accumVec4PerPath } : {}), maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize, ...(limits.maxBufferSize !== undefined ? { maxBufferSize: limits.maxBufferSize } : {}) });
+  if (fit.fitLayers < 1) {
+    // not even one path per pixel fits a binding: slabs (plain scheduler only; a frame's planes / reservoirs are indexed by the film pixel and cannot be slabbed)
+    if (input.frame) return toMega(`${input.width * input.height} paths x ${fit.bytesPerPath} B exceed a storage binding (${limits.maxStorageBufferBindingSize}) and a frame cannot be slabbed`);
+    return { ...out, refill: false, layers: 1, tiles: true, reason: `${out.reason}; ${input.width * input.height} paths x ${fit.bytesPerPath} B exceed a storage binding (${limits.maxStorageBufferBindingSize}): slab mode` };
+  }
+  if (out.refill !== false && out.layers > fit.fitLayers) {
+    let layers = 1;
+    while (layers * 2 <= fit.fitLayers) layers *= 2;
+    out = { ...out, layers, reason: `${out.reason}; layers capped to ${layers} by the device (${fit.fitLayers} fit)` };
+  }
+  return out;
 }
 
 function ptwfAutoRules(input: PtwfAutoInput): PtwfAutoChoice {

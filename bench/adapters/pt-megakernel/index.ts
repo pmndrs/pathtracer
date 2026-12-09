@@ -550,10 +550,10 @@ export class PtMegakernelAdapter implements RendererAdapter {
     if (alphaMask && this.settings.alphaShadow && this.settings.alphaShadow !== 'policy') this.approximations.push(`alpha shadow ${this.settings.alphaShadow}${this.settings.alphaShadow === 'classified' ? ' (exact for level-0 lookups)' : this.settings.alphaShadow === 'roulette' ? ' (unbiased, noisier)' : ' (biased, not a reference)'}`);
     if (alphaMask && this.settings.alphaPolicy && this.settings.alphaPolicy !== 'exact') this.approximations.push(`alpha policy ${this.settings.alphaPolicy}: cutouts ignored for some ray classes (biased, not a reference)`);
     if (this.settings.auto) {
-      const choice = ptwfAutoPolicy({ width: scene.film.width, height: scene.film.height, maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, subgroups: caps.subgroups });
+      const choice = ptwfAutoPolicy({ width: scene.film.width, height: scene.film.height, maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, subgroups: caps.subgroups, limits: device.limits });
       const { auto: _auto, ...rest } = this.settings;
       void _auto;
-      this.settings = { ...rest, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort };
+      this.settings = { ...rest, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort, ...(choice.tiles ? { tiles: true } : {}) }; // V650: `tiles` when the film's path state exceeds a storage binding
       this.autoReason = choice.reason;
     }
     const { validate: _validate, denoise: _denoise, denoiseTzaUrl: _tza, refill: _refill, refillThreshold: _thr, layers: _layers, stageTiming: _stageTiming, tiles: _tiles, appends: _appends, sort: _sort, mode: _mode, blueNoise: _bnName, ...integratorSettings } = this.settings;
@@ -600,9 +600,9 @@ export class PtMegakernelAdapter implements RendererAdapter {
     // D32: `auto` also routes a megakernel over the ~50 KB DXC class to the wavefront (the kernel text is only known here, after the materials / textures are decided).
     if (this.autoReason !== '' && this.settings.scheduler !== 'wavefront' && !volumes && !integratorSettings.spectral) {
       const kernelBytes = ptMegakernelWgsl(caps, ptApplyMode(kernelOptions as unknown as PtMegakernelOptions)).length;
-      const choice = ptwfAutoPolicy({ width: scene.film.width, height: scene.film.height, maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, subgroups: caps.subgroups, kernelBytes });
+      const choice = ptwfAutoPolicy({ width: scene.film.width, height: scene.film.height, maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, subgroups: caps.subgroups, kernelBytes, limits: device.limits });
       if (choice.scheduler === 'wavefront') {
-        this.settings = { ...this.settings, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort };
+        this.settings = { ...this.settings, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort, ...(choice.tiles ? { tiles: true } : {}) }; // V650: `tiles` when the film's path state exceeds a storage binding
         this.autoReason = choice.reason;
       }
     }
