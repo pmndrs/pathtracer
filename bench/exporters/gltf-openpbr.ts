@@ -6,6 +6,7 @@
  * run backwards; what glTF cannot say is listed in `notes` (one line each). Textures are not written (the wave-1 scenes have none; a texture slot
  * is noted and dropped). Pure function, no I/O.
  */
+import { OPENPBR_TEXTURE_KEYS } from '@pmndrs/raytracer';
 import { openPbrAnisotropyToGltf } from '../scenes/openpbr.ts';
 import { resolveOpenPbr } from '../scenes/openpbr.ts';
 import type { OpenPbrParams, Rgb } from '../scenes/schema.ts';
@@ -101,7 +102,7 @@ export function openPbrToGltfMaterial(p: OpenPbrParams): { material: GltfMateria
     if (strength !== 1) ext['KHR_materials_emissive_strength'] = { emissiveStrength: strength };
   }
 
-  for (const f of ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'emissiveTexture'] as const) if (m[f] !== undefined) notes.push(`texture slot '${f}' not written`);
+  for (const f of OPENPBR_TEXTURE_KEYS) if (m[f] !== undefined) notes.push(`texture slot '${f}' not written`);
 
   const out: GltfMaterialOut = {
     pbrMetallicRoughness: { baseColorFactor: [...base, m.alphaMode === 'blend' || m.alphaMode === 'mask' ? m.geometryOpacity : 1], metallicFactor: m.baseMetalness, roughnessFactor: roughness },

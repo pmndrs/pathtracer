@@ -37,7 +37,7 @@ Two defaults differ between the spellings: the coat IOR (1.5 in `RtMaterialInput
 | Thin film | `thinFilmWeight` (0), `thinFilmThickness` (0.5 µm), `thinFilmIor` (1.4) |
 | Emission | `emissionColor` (black; radiance in W/sr/m²), `emissionTwoSided` (false) |
 | Alpha | `alphaMode` (`ALPHA_MODE.opaque`), `opacity` (1), `alphaCutoff` (0.5) |
-| Textures | `baseColorTexture`, `roughnessMetalTexture`, `normalTexture`, `emissionTexture`: indices into `SceneCopyInput.textures` |
+| Textures | `baseColorTexture`, `roughnessMetalTexture`, `normalTexture`, `emissionTexture`: indices into `SceneCopyInput.textures`. Extension maps (glTF `KHR_materials_*`, P1.4c5): `transmissionTexture`, `coatTexture`, `coatRoughnessTexture`, `specularWeightTexture`, `specularColorTexture`, `sheenColorTexture`, `sheenRoughnessTexture`; they sit in a side table (the record is full), read from R / R / G / A / RGB / RGB / A, and multiply the matching factor. Transmission and coat act as masks at 0.5 in the path tracer. Occlusion, the coat normal map and the volume thickness map are not read. |
 
 Roughness is perceptual (GGX alpha = roughness²). Textures multiply their factors as glTF does: base colour × texture, roughness × G, metalness × B, emission × texture.
 

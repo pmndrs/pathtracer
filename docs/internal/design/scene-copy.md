@@ -30,7 +30,7 @@ rtModuleWgsl(caps, { ...format, scene: { slot, layout: copy.layout, surface?, ma
 | 4–6, 7 | emissionColor f32×3 (radiance); emissionLuminance f32 |
 | 8, 9 | transmissionDepth f32 (0 = no Beer absorption); coatIor f32 |
 | 10 | flags: alphaMode (bits 0–1), thinWalled, conductorEtaK, emissionTwoSided, doubleSided |
-| 11, 12 | texture slots u16×4: baseColor, roughnessMetal, normal, emission (0xFFFF = none) |
+| 11, 12 | texture slots u16×4: baseColor, roughnessMetal, normal, emission (0xFFFF = none). The glTF extension maps are not here (no free word): one vec4u of u16 lanes per material in an extension table after the texture records (`EXT_TEXTURE_FIELDS`, `SCENE_FLAG.extTextures`, V575) |
 | 13–15 | conductor eta and k, f16×6 |
 | 16–28 | 25 unorm16: baseWeight, metalness, specularRoughness, specularWeight, specularColor×3, anisotropy, anisotropyRotation, transmissionWeight, transmissionColor×3, coatWeight, coatRoughness, coatColor×3, sheenWeight, sheenRoughness, sheenColor×3, opacity, alphaCutoff |
 | 29–31 | reserved, 0 (subsurface, thin film, fuzz, dispersion) |

@@ -150,7 +150,37 @@ export const SCENE_FLAG = {
   positions: 1,
   /** The light table holds point or spot lights (the kernel must be compiled with `punctual`; they come after the environment). */
   punctual: 2,
+  /** P1.4c5: the extension texture table follows the texture records (`EXT_TEXTURE_VEC4S` per material, default material last). */
+  extTextures: 4,
 } as const;
+
+/**
+ * P1.4c5, extension texture slots. The 128-byte material record has no free word, so the maps of the glTF extensions live in a side table: one vec4u per
+ * material (the default material last), placed right after the texture records (`textureBase + textureCount`), present only when some material
+ * names one (`SCENE_FLAG.extTextures`; every other scene copy keeps its exact bytes). Eight u16 lanes, low half first, word `i >> 1`:
+ * the `RtMaterial` field names below, each `TEXTURE_SLOT_NONE` (0xffff) when absent. Lane 7 is spare.
+ */
+export const EXT_TEXTURE_VEC4S = 1;
+export const EXT_TEXTURE_FIELDS = [
+  'transmissionTexture', // R, linear: transmissionWeight x
+  'coatTexture', // R, linear: coatWeight x
+  'coatRoughnessTexture', // G, linear: coatRoughness x
+  'specularWeightTexture', // A, linear: specularWeight x
+  'specularColorTexture', // RGB, sRGB: specularColor x
+  'sheenColorTexture', // RGB, sRGB: sheenColor x
+  'sheenRoughnessTexture', // A, linear: sheenRoughness x
+] as const;
+export type ExtTextureField = (typeof EXT_TEXTURE_FIELDS)[number];
+/** Colour space each extension texture field needs (colour fields sRGB, data fields linear). */
+export const EXT_TEXTURE_SPACE: Record<ExtTextureField, 'srgb' | 'linear'> = {
+  transmissionTexture: 'linear',
+  coatTexture: 'linear',
+  coatRoughnessTexture: 'linear',
+  specularWeightTexture: 'linear',
+  specularColorTexture: 'srgb',
+  sheenColorTexture: 'srgb',
+  sheenRoughnessTexture: 'linear',
+};
 
 /** Extra words the scene copy writes into the 8-vec4u surface instance record (vec4u units, see trace/constants.ts SURFACE_TABLE). */
 export const INSTANCE_LIGHT = {

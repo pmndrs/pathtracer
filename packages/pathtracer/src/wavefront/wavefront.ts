@@ -489,6 +489,7 @@ export class PtWavefront {
     if (!!this.options.integrator?.punctual !== !!scene.punctual) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.integrator?.punctual ? 'with' : 'without'} integrator.punctual but the scene copy has ${scene.punctual ? 'point or spot lights' : 'none'} (ptSceneOptions sets it from the scene)`);
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     if (scene.texturedEmitters && !resolveIntegratorOptions({ ...this.options.integrator, ...(this.options.textures ? { textures: true } : {}) }).texturedEmitters) throw new Error('PtWavefront.setScene: the scene copy has textured emitters but the kernel was built without integrator.texturedEmitters (it would read their light radiance as a constant)');
+    if (!!this.options.textures?.ext !== !!scene.textures?.layout.ext) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures?.ext ? 'with' : 'without'} the extension texture maps (TextureLayout.ext) but the scene copy has ${scene.textures?.layout.ext ? 'some' : 'none'}`);
     this.walkGroup = this.device.createBindGroup({ label: 'ptwf walk', layout: this.layouts.walk, entries: rtSceneBindGroupEntries(trace) });
     this.sceneGroup = this.device.createBindGroup({ label: 'ptwf scene', layout: this.layouts.scene, entries: rtSceneCopyBindGroupEntries(scene) });
   }
