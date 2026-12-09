@@ -182,6 +182,41 @@ network gets each vertex's real roughness (it read 1 everywhere before, N-I10; n
 the network's inputs pay: same single-frame error, half the converged error and a visibly sharper image, at 1.4× the grid's frame cost in
 Chrome on Windows. Which is better is a property of the scene and of how long the camera rests.
 
+### The Mac half (N7b, 2026-12-01)
+
+Same page and scene on the M5 Pro (Chrome 158 headless, Metal): `node bench/runner/run.ts --page nrc-study --timeout 3600000 --args scene=sponza-glossy
+scenario=all res=1280x720 steps=4 ref=ours infer=sgm subgroups=4` (network, sgm 8x8x8 f16; run `20261201T182517Z`) and the same with `model=hash`
+instead of `infer=sgm subgroups=4` (hash grid, defaults; run `20261201T185616Z`). Our own 4096 spp references. **Load average 36-59 and 3 other Chrome GPU
+processes in both runs (the runner marked them best effort): quality numbers only; every time below is provisional and decides nothing.**
+
+| (relMSE unless noted) | Plain | Network (sgm) | Hash grid | Windows network / grid |
+|---|---|---|---|---|
+| Warm, single frame | 32.0 | 1.70 | 1.69 | 1.72 / 1.70 |
+| Warm, accumulated 16 frames | 18.1 | **0.091** | 0.106 | 0.092 / 0.106 |
+| Warm, accumulated 64 frames | 3.41 | **0.028** | 0.041 | - |
+| Warm, accumulated 256 frames | 0.825 | **0.0135** | 0.0257 | 0.013 / 0.026 |
+| Warm, 256 frames, glossy crop | 2.02 | **0.0154** | 0.032 | - |
+| LDR-FLIP, single frame / 64 / 256 frames | 0.457 / 0.171 / 0.111 | **0.272 / 0.118 / 0.104** | 0.311 / 0.162 / 0.149 | 0.272 / - / 0.103 vs 0.311 / - / 0.149 |
+| Bias after 256 frames (warm) | +0.04% | +1.1% | +0.3% | +0.9% / +0.3% |
+| Steady state (adapt, single frame) | 50.4 | 1.65 | 1.67 | 1.64 / 1.67 |
+| First frame after a cut / fly-through | - | 1.74 / 1.66 | 1.74 / 1.63 | 1.74 / 1.61 vs 1.74 / 1.63 |
+| Fresh cache, frame 4 (cold curve) / adapt cold t4 | - | 0.389 / 1.42 | 0.484 / 1.94 | 1.40 vs 1.96 (adapt cold t4) |
+| Unseen corridor steady (plain 325) | 325 | 5.50 | 5.59 | 5.49 / 5.59 |
+| Flicker (frame-to-frame relative change; plain 1.61) | 1.61 | 0.99 | 0.94 | 0.90 / 0.94 |
+| Cache frame / plain sample (provisional, load 40-60) | 1 | 0.58 (36.2 / 61.9 ms) | 0.44 (30.8 / 69.6 ms) | 0.92 / 0.65 (RTX 3060) |
+
+* **The converged half reproduces on Metal with sgm inference.** The network's accumulated error is half the grid's (0.0135 vs 0.0257 at 256 frames, 0.028 vs
+  0.041 at 64) and FLIP is 0.104 vs 0.149, with the grid again worse than plain's 0.111; per frame the two tie (steady 1.65 vs 1.67). These match the Windows
+  numbers to 2-4 digits, so the finding is a property of the method, not of the GPU, the backend or the inference kernel. The network is again faster
+  from a fresh start (cold frame 4: 0.389 vs 0.484; adapt cold t4 1.42 vs 1.94).
+* **Network bias +1.1% at 256 frames** (grid +0.3%): the same small positive bias as Windows (+0.9%), within what a learned cache gives; the
+  corridor steady bias is +3.6% network vs -0.2% grid.
+* **Per unit of time: provisional only.** The cache-frame / plain-sample ratios above come from one pair of measurements each under load 40-60 and from
+  different runs (the plain sample itself moved 61.9 -> 69.6 ms between them), so they are NOT a result; the direction (grid cheaper per frame) is the
+  Windows one, and on the Mac sgm network the ratio is lower than on Windows (0.58 vs 0.92), which would shrink the grid's single-frame time lead. Whether it
+  does needs an interleaved ABBA at a quiet machine (QUIET-PASS N7b).
+* The user's recorded "cache frame 0.61 of a plain sample" (N11, windowed) sits between 0.58 and the 0.71 / 1.07 of the two pipeline runs; consistent given the load.
+
 ## A region the cache never saw: the upper gallery
 
 View: inside the upper gallery's north corridor (camera (−8, 4.95, −4.5) looking along +x): its vault and back wall are not

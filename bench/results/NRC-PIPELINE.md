@@ -273,6 +273,47 @@ Denoised stage, plain/NRC relMSE (geometric mean over the checkpoints of the ban
   an indirect training vertex (query share 1.00), so first-visit age cannot see this cut (DIVERGES V416). The training loss is no signal either (30-190 per frame, N11.7).
 * **Suggestion:** keep the gate; accept the OIDN corridor limit and document it, or re-gate per region with a count / direction signal and a longer window
   (needs more than this A/B). Not checked: the while-moving training cut (N11.13) in the corridor; the demo (`?warmup=share|depth|local`) was type-checked, not opened.
+## Mac, against the Mitsuba reference (N11.4, 2026-12-01)
+
+The Windows runs above used our own 4096 spp render as the reference. Same page on the M5 Pro (Chrome 158 headless, Metal) against the Mitsuba 3
+`llvm_ad_rgb` 4096 spp render (`bench/references/sponza-white/`, 1280 x 720, tent-resampled to 960 x 540 and 1920 x 1080), warm 300, static +
+path, 64 frames, SVGF chain, `plainSpp=auto`. Two runs, tiled f16 inference (`20261201T181627Z`) and subgroup-matrix inference
+(`20261201T182040Z`, `infer=sgm`, 8x8x8 f16, 64 records x 4 subgroups):
+
+`node bench/runner/run.ts --page nrc-pipeline-study --timeout 3600000 --args warm=300 frames=64 ref=mitsuba [infer=sgm]`
+
+**Load: quality numbers only.** Load average 31-53 during both runs (3 other Chrome GPU processes; the runner waited 120 s, then marked them
+"loaded, best effort"); timing is not a result (below).
+
+| scenario / frame | stage | plain relMSE | NRC relMSE (tiled / sgm) | ratio | plain FLIP | NRC FLIP (tiled) | plain bias | NRC bias (tiled) |
+|---|---|---|---|---|---|---|---|---|
+| static 1 | raw | 8.839 | 2.319 / 2.302 | 3.81x | 0.483 | 0.312 | -0.4% | -0.3% |
+| static 1 | denoised | 0.107 | 0.060 / 0.060 | 1.77x | 0.202 | 0.140 | -1.3% | -0.8% |
+| static 1 | final | 0.100 | 0.063 / 0.063 | 1.58x | 0.209 | 0.147 | -1.7% | -1.2% |
+| static 16 | denoised | 0.057 | 0.036 / 0.036 | 1.58x | 0.137 | 0.100 | -1.8% | -0.4% |
+| static 16 | final | 0.032 | 0.028 / 0.028 | 1.16x | 0.147 | 0.110 | -5.7% | -3.5% |
+| static 64 | denoised | 0.080 | 0.038 / 0.037 | 2.13x | 0.133 | 0.099 | -1.7% | -0.6% |
+| static 64 | final | 0.025 | 0.024 / 0.024 | 1.04x | 0.123 | 0.101 | -5.6% | -3.8% |
+| path 1 | final | 0.028 | 0.026 / 0.025 | 1.07x | 0.129 | 0.105 | -4.1% | -2.8% |
+| path 16 | final | 0.025 | 0.024 / 0.024 | 1.04x | 0.122 | 0.102 | -4.9% | -3.4% |
+
+Final-stage flicker plain / NRC: static 4.79e-3 / 2.46e-3 (1.95x), path 5.67e-3 / 2.78e-3 (2.04x); denoised 0.105 / 0.057.
+The full 21-row tables and PFMs of both runs are in `bench/results/incoming/<run>/` (git-ignored).
+
+* **The reference choice does not matter.** Every row agrees with the Windows run against our own reference to within 0.01 relMSE / 0.003 FLIP /
+  0.5 points of bias (e.g. static 64 final 0.025 / 0.024, bias -5.6% / -3.8% there and here). Our render sits between Mitsuba and pbrt (see "Setup"), so
+  this was the expectation; it closes the "is the Windows study biased by its own reference" question.
+* **The final-stage floor (~0.024) is not the reference's source.** It is the same against Mitsuba as against ours, so the resampling mismatch
+  (960 x 540 upscaled vs a 1280 x 720 reference tent-resampled to 1080p) stays the suspect. A 1920 x 1080 reference is NOT rendered here (the Mac is at load
+  30-90); the page cannot ask for one (`renderOwnReference` is fixed at 1280 x 720 and the Mitsuba PFM is 1280 x 720). To close it: render the Mitsuba scene at
+  1920 x 1080 with `node bench/references/render.ts` (a quiet-pass job, ~9 min x 2.25 at 4096 spp) and pass it as `refFile=`, or add a `refRes` arg to the page
+  for our own render. Left open (TASKS N11.4).
+* **sgm vs tiled inference gives the same image quality** (differences <= 0.003 relMSE, FLIP <= 0.003, bias <= 0.6 points: f16 summation order),
+  so the Mac's sgm path is correct in the full chain. Its raw bias is slightly lower at frame 1 (-0.8% vs -0.3%: the cache is warm either way; noise of one frame).
+* **Equal-time N.** `plainSpp=auto` measured N = 1 in both runs (cache frame / plain sample 0.71 in the tiled run and 1.07 in the sgm run, both at load 30-50: the
+  two ratios disagree by 1.5x on the same machine, so they are not usable; the "0.61 of a plain sample" of the windowed M5 Pro in N11 stays the reference).
+  N = 1 is the documented default and what the Windows runs used; a quiet-pass measurement of N is queued (QUIET-PASS N11.4). Raw timings of these runs
+  (best effort, load 30-50, never compare): plain sample 40.4 / 67.9 ms, cache frame 28.5 / 72.4 ms, denoise + composite 3.8 / 25.8 ms, upscale 1.7 / 7.4 ms.
 
 ## Setup
 
