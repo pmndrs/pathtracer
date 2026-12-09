@@ -10,6 +10,7 @@
  */
 import type { GpuScene } from '@pmndrs/raytracer';
 import { Accumulation, exposeForChecks } from '../../shared/accumulation.ts';
+import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample } from '../../shared/example.ts';
 import { scenePicker } from '../../shared/scene-picker.ts';
 import { ioEntries, TraceKernel } from '../../shared/trace-kernel.ts';
@@ -181,12 +182,24 @@ defineExample(async (ctx) => {
     1: 'pieces: what the chosen cascade alone sees: dark where something lies inside its interval',
     2: 'pieces: the cascade that holds the camera ray\'s own hit distance',
   };
+  const LABELS: Record<number, string> = {
+    3: 'Final: sky light through cascades',
+    4: 'Reference: one full-length ray',
+    5: 'Broken: naive intervals (gaps)',
+    0: 'Pieces: cascade each ray hits in',
+    1: 'Pieces: one cascade alone',
+    2: 'Pieces: camera distance by cascade',
+  };
+  const labels = canvasLabels(pane);
+  const showLabel = () => labels.set([{ text: LABELS[params.mode] ?? '' }]);
   const changed = () => {
     legend();
+    showLabel();
     stats.set('showing', EXPLAIN[params.mode] ?? '');
     accumulation.reset();
   };
   stats.set('showing', EXPLAIN[params.mode] ?? '');
+  showLabel();
   f.addBinding(params, 'mode', {
     label: 'show',
     options: {
