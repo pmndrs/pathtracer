@@ -9,6 +9,7 @@
 import { STOPS } from '../../metrics/colormap.ts';
 import type { PairMetrics } from '../../metrics/metrics.ts';
 import { readPFM } from '../../metrics/pfm.ts';
+import { referenceNoiseRow, type NoiseRow } from '../../metrics/ref-noise.ts';
 import type { Image } from '../../src/adapter.ts';
 import { GLView, LAYOUT, type ViewState } from './renderer.ts';
 import { heatRange, heatTicks, isHeatmapName, mergeHeatRanges, type HeatRange } from './heatmap.ts';
@@ -37,6 +38,8 @@ const st = {
   fitted: true,
   /** R4: logarithmic heatmap scale (key L, `?log=1`). */
   heatLog: false,
+  /** P0.33: with A, B and R loaded, treat B as a second reference and add the reference-noise row under A vs R (key N, `?noise=1`). */
+  refNoise: false,
 };
 
 let gl: GLView;
@@ -129,8 +132,20 @@ function renderMetrics() {
         : s.hdrRequested ? `<td class="pending">${s.hdrProgress ?? '...'}</td></tr>` : `<td class="pending" title="press H to compute">H</td></tr>`;
     }
   }
+  // P0.33: reference-noise row of A vs R, from B vs R (B = second, independent reference of the same scene, equal spp)
+  const pa = pairs[1], pb = pairs[2];
+  const noise: NoiseRow | null = st.refNoise && pa?.metrics && pb?.metrics ? referenceNoiseRow({ ...pa.metrics, flip: pa.flip, flipHdr: pa.hdr }, { ...pb.metrics, flip: pb.flip, flipHdr: pb.hdr }) : null;
+  if (noise) {
+    const cell = (k: keyof NoiseRow, d = 4) => {
+      const c = noise[k];
+      return c.kind === 'none' ? '<td>-</td>' : `<td title="${c.kind === 'share' ? 'pair (B vs R) x 0.5: the part of A vs R that is the reference noise' : 'B vs R itself: upper bound for a perfect renderer (non-linear metric)'}">${f(c.value, d)}${c.kind === 'pair' ? '*' : ''}</td>`;
+    };
+    const corr = (k: 'mse' | 'relMse') => `<td>${f(noise[k].corrected!)}</td>`;
+    html += `<tr class="noise"><td>ref noise (B as 2nd ref)</td>${cell('mse')}${cell('relMse')}${cell('smape')}<td>-</td><td>-</td><td>-</td>${cell('flip')}${cell('flipHdr')}</tr>`;
+    html += `<tr class="noise"><td>A vs R minus noise</td>${corr('mse')}${corr('relMse')}<td colspan="6">-</td></tr>`;
+  } else if (st.refNoise) html += `<tr class="noise"><td colspan="9">reference noise needs A (test), B (second reference) and R (reference) loaded</td></tr>`;
   const nf = rows.reduce((n, p) => n + (pairs[p]!.metrics ? pairs[p]!.metrics!.nonFiniteTest + pairs[p]!.metrics!.nonFiniteRef : 0), 0);
-  html += `</table><div class="foot">PSNR and LDR-FLIP: ACES, 0 EV, 67 ppd. HDR-FLIP: exposure range taken from the reference, ACES, 67 ppd (press H). relMSE eps 1e-2. Second image is the reference.${nf ? ` <span style="color:var(--warn)">${nf} non-finite pixel(s) excluded (magenta in the view).</span>` : ''}</div>`;
+  html += `</table><div class="foot">PSNR and LDR-FLIP: ACES, 0 EV, 67 ppd. HDR-FLIP: exposure range taken from the reference, ACES, 67 ppd (press H). relMSE eps 1e-2. Second image is the reference.${st.refNoise ? ' Noise row (N): B is taken as a second reference of equal spp; * = B vs R itself (non-linear metric, upper bound).' : ''}${nf ? ` <span style="color:var(--warn)">${nf} non-finite pixel(s) excluded (magenta in the view).</span>` : ''}</div>`;
   el.innerHTML = html;
 }
 
@@ -479,6 +494,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === '0') fit();
   else if (k === 'z') { if (st.fitted) { const sz = imgSize(); if (sz) { st.zoom = 1 / dpr(); st.fitted = false; requestDraw(); } } else fit(); }
   else if (k === 'h') setFlipKind(!st.hdrFlip);
+  else if (k === 'n') { st.refNoise = !st.refNoise; renderMetrics(); }
   else if (k === 'm') { hideMetrics = !hideMetrics; renderMetrics(); }
   else if (k === '?') $('help').hidden = !$('help').hidden;
   else return;
@@ -530,6 +546,7 @@ async function boot() {
   const ti = TONEMAP_KEYS.indexOf(q.get('tm') as never); if (ti >= 0) setTonemap(ti);
   if (q.has('ev')) setEV(Number(q.get('ev')));
   if (q.get('log') === '1') st.heatLog = true;
+  if (q.get('noise') === '1') st.refNoise = true;
   else setEV(0);
   const cov = q.get('coverage');
   if (cov !== null) {

@@ -16,10 +16,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import type { Image } from '../src/adapter.ts';
+import type { FeatureSupport, Image } from '../src/adapter.ts';
 import { checkMaskedImage, checkMean, checkUniform, punctualVerdict, quadLightAnalyticImage } from '../metrics/analytic.ts';
 import { PUNCTUAL_PLANE } from '../scenes/ab/punctual.ts';
 import { compareImages } from '../metrics/metrics.ts';
+import { evaluateRenderTest } from '../metrics/render-test.ts';
+import { renderTestFor } from '../metrics/render-tests.ts';
 import { readPFM } from '../metrics/pfm.ts';
 import { getScene } from '../scenes/index.ts';
 import { analyseCell, blockMeanDiff, type CellAnalysis } from './baseline.ts';
@@ -41,9 +43,17 @@ function finalImagePath(entry: RunLogEntry): string {
   return join(REPO, entry.runDir, '1-run', `${entry.renderer}__${entry.scene}.pfm`);
 }
 
-/** Furnace / analytic verdict for the final image of a cell. */
-export function expectationOf(entry: RunLogEntry, image: Image): string {
+/** A renderer that supports everything a render test can ask for: the verdict of a cell whose renderer is not known here. */
+const EVERYTHING: FeatureSupport = { materials: ['diffuse', 'conductor', 'dielectric', 'black', 'pbr', 'openpbr', 'interface'], emissiveMeshes: true, directionalLight: true, punctualLight: true, environment: ['uniform', 'hdri'], rawOutput: true };
+
+/**
+ * Furnace / analytic verdict for the final image of a cell. Scenes with a render test (`bench/metrics/render-tests.ts`: furnace pair, quad light) are judged by it, and say
+ * `unsupported` when `features` (the renderer's) lacks something the test needs; other scenes use the checks below.
+ */
+export function expectationOf(entry: RunLogEntry, image: Image, features: FeatureSupport = EVERYTHING): string {
   const scene = getScene(entry.scene);
+  const test = renderTestFor(entry.scene);
+  if (test) return evaluateRenderTest(test, { scene, features, image }).detail;
   const e = scene.expected;
   if (e) {
     const uniform = checkUniform(image, e.value, e.tolerance, { relative: true });

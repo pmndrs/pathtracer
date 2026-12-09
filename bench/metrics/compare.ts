@@ -1,6 +1,7 @@
 /**
  * CLI: node bench/metrics/compare.ts a.pfm b.pfm [--ref r.pfm] [--out dir] [--tonemap aces] [--ev 0] [--no-flip] [--hdr-flip]
  *
+ * With --ref r.pfm --noise r2.pfm (a second, independent reference of the same scene, equal spp): adds the reference-noise rows of a-vs-ref (P0.33).
  * With --ref: prints a-vs-ref, b-vs-ref and a-vs-b. Without: a is the test and b the reference (metrics are
  * asymmetric). With --out: writes, per pair, abs diff, signed bias map, relative error (sqrt of the per-pixel relMSE
  * term) and the FLIP map as PFM, plus PNG previews (abs diff and previews tonemapped; relerr turbo log 0.1 %..100 %;
@@ -16,9 +17,10 @@ import { flipHdrParallel } from './flip-parallel.ts';
 import { absDiffMap, biasMap, compareImages, relMseMap, type PairMetrics } from './metrics.ts';
 import { readPFM, scalarToImage, writePFM } from './pfm.ts';
 import { imageToPNG, scalarToPNG } from './png.ts';
+import { referenceNoiseRow } from './ref-noise.ts';
 import { TONEMAPS, type TonemapName } from './tonemap.ts';
 
-interface Args { files: string[]; ref?: string; out?: string; tonemap: TonemapName; ev: number; flip: boolean; hdrFlip: boolean; hdrTonemap: HdrTonemapName }
+interface Args { files: string[]; ref?: string; noise?: string; out?: string; tonemap: TonemapName; ev: number; flip: boolean; hdrFlip: boolean; hdrTonemap: HdrTonemapName }
 
 function parseArgs(argv: string[]): Args {
   const a: Args = { files: [], tonemap: 'aces', ev: 0, flip: true, hdrFlip: false, hdrTonemap: 'aces' };
@@ -26,6 +28,7 @@ function parseArgs(argv: string[]): Args {
     const s = argv[i]!;
     if (s === '--ref') a.ref = argv[++i];
     else if (s === '--out') a.out = argv[++i];
+    else if (s === '--noise') a.noise = argv[++i];
     else if (s === '--tonemap') {
       const t = argv[++i] as TonemapName;
       if (!TONEMAPS.includes(t)) throw new Error(`--tonemap must be one of ${TONEMAPS.join(', ')}`);
@@ -38,7 +41,7 @@ function parseArgs(argv: string[]): Args {
       if (!HDR_TONEMAPS.includes(t)) throw new Error(`--hdr-tonemap must be one of ${HDR_TONEMAPS.join(', ')}`);
       a.hdrTonemap = t;
     }
-    else if (s === '-h' || s === '--help') { console.log('usage: node bench/metrics/compare.ts a.pfm b.pfm [--ref r.pfm] [--out dir] [--tonemap clamp|reinhard|aces|agx] [--ev N] [--no-flip] [--hdr-flip] [--hdr-tonemap aces|reinhard|hable]'); process.exit(0); }
+    else if (s === '-h' || s === '--help') { console.log('usage: node bench/metrics/compare.ts a.pfm b.pfm [--ref r.pfm [--noise r2.pfm]] [--out dir] [--tonemap clamp|reinhard|aces|agx] [--ev N] [--no-flip] [--hdr-flip] [--hdr-tonemap aces|reinhard|hable]'); process.exit(0); }
     else if (s.startsWith('--')) throw new Error(`unknown option ${s}`);
     else a.files.push(s);
   }
@@ -113,6 +116,16 @@ export async function main(argv: string[]): Promise<void> {
   console.log(`a=${basename(pa)} b=${basename(pb)}${args.ref ? ` ref=${basename(args.ref)}` : ''}  ${A.width}x${A.height}`);
   console.log(`PSNR/FLIP display: tonemap=${args.tonemap} ev=${args.ev}; relMSE eps=1e-2; firefly = lum > 10x max(ref lum, 1e-2)`);
   console.log(table(rows));
+  if (args.noise) {
+    if (!R) throw new Error('--noise needs --ref (the reference whose noise is estimated)');
+    const pair = compareImages(load(args.noise), R, { psnrTonemap: args.tonemap, psnrEv: args.ev });
+    if (args.flip) pair.flip = flipLdr(load(args.noise), R, { tonemap: args.tonemap, ev: args.ev }).mean;
+    const row = referenceNoiseRow(rows[0]!.m, pair);
+    const c = (v: { value: number; kind: string }) => (v.kind === 'none' ? '-' : `${f(v.value)}${v.kind === 'pair' ? '*' : ''}`);
+    console.log(`reference noise (${basename(args.noise)} vs ref x 0.5 for MSE / relMSE; * = the pair itself, an upper bound, for non-linear metrics):`);
+    console.log(`  MSE ${c(row.mse)}  relMSE ${c(row.relMse)}  SMAPE ${c(row.smape)}  FLIP ${c(row.flip)}`);
+    console.log(`  a vs ref minus noise: MSE ${f(row.mse.corrected!)}  relMSE ${f(row.relMse.corrected!)}`);
+  }
   if (hdrNote) console.log(hdrNote);
   if (args.out) console.log(`maps written to ${args.out}`);
 }

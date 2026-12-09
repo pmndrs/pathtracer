@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Image } from '../src/adapter.ts';
 import { compareImages, REL_MSE_EPS } from './metrics.ts';
-import { estimateReferenceNoise, floorCorrected } from './ref-noise.ts';
+import { estimateReferenceNoise, floorCorrected, referenceNoiseRow } from './ref-noise.ts';
 
 const W = 128;
 const H = 128;
@@ -132,5 +132,30 @@ describe('estimateReferenceNoise (synthetic images, known noise)', () => {
     expect(Math.abs(e.noise - clean.noise) / clean.noise).toBeLessThan(0.01);
     expect(() => estimateReferenceNoise(a, { ...b, width: W - 1 })).toThrow(/size mismatch/);
     expect(() => estimateReferenceNoise(a, b, { sppA: 0 })).toThrow(/spp/);
+  });
+
+  it('the noise row of a metric table: linear metrics get pair x share and a corrected value, non-linear ones the pair value', () => {
+    const truth = truthImage();
+    const sigmaRef = 0.06;
+    const a = noisy(truth, sigmaRef, 20); // reference R
+    const b = noisy(truth, sigmaRef, 21); // second reference R2
+    const test = noisy(truth, 0.04, 22);
+    const t = compareImages(test, a);
+    const pair = compareImages(b, a);
+    const row = referenceNoiseRow(t, { ...pair, flip: 0.07 });
+    const est = estimateReferenceNoise(a, b);
+    expect(row.relMse.kind).toBe('share');
+    expect(row.relMse.value).toBeCloseTo(est.noise, 12); // same estimator as the baseline report
+    expect(row.relMse.corrected).toBeCloseTo(Math.max(t.relMse - est.noise, 0), 12);
+    expect(row.mse.value).toBeCloseTo(pair.mse / 2, 12);
+    // the corrected relMSE is the test image's own error: sigma 0.04 -> about expectedRelMse(truth, 0.04)
+    expect(row.relMse.corrected! / expectedRelMse(truth, 0.04)).toBeGreaterThan(0.9);
+    expect(row.relMse.corrected! / expectedRelMse(truth, 0.04)).toBeLessThan(1.1);
+    expect(row.smape).toEqual({ value: pair.smape, kind: 'pair' });
+    expect(row.flip).toEqual({ value: 0.07, kind: 'pair' });
+    expect(row.flipHdr.kind).toBe('none');
+    expect(row.psnr.kind).toBe('none');
+    // unequal sample counts: R has 4x the samples of R2 -> R's share of the pair is 1/5
+    expect(referenceNoiseRow(t, pair, 1 / 5).relMse.value).toBeCloseTo(pair.relMse / 5, 12);
   });
 });
