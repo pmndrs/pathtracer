@@ -23,6 +23,7 @@ import { rtShadeWgsl } from '../shade/shade-wgsl.ts';
 import type { RtShadeOptions } from '../shade/shade.ts';
 import { rtComposeSourceMaps, rtWgslIdentityMap, type RtWgslBuild } from './wgsl-source-map.ts';
 import { rtCheckWalkTripBudget, rtWalkTripLogWgsl, rtWalkTripWgsl } from './walk-trip.ts';
+import { DEFAULT_WALK_PACKING, WALK_PACKED_STORAGE_BUFFERS, rtPackWalkAccess, type WalkPacking } from './walk-packing.ts';
 
 export type { AnyHitOrder, BindingSlot, ModuleBindingEntry, NodeFormat };
 
@@ -71,8 +72,17 @@ export function sceneFormatOf(buffers: SceneFormat): ResolvedSceneFormat {
   };
 }
 
-export interface RtModuleOptions extends SceneFormat {
-  /** Where bvh's walk bindings land. Default group 0, binding 0. */
+/** `SceneFormat` plus how the walk is bound (`rtWalkEntries`, `rtWalkStorageBuffers`). */
+export interface RtWalkOptions extends SceneFormat {
+  /**
+   * `'split'` (default): bvh's own bindings, nodes + triangles + top level (+ positions with indexed leaves) = 3 (4) storage buffers.
+   * `'packed'` (issue #36): ONE `rtWalk` buffer made by `rtPackWalk` / `buildGpuScene({ walkPacking: 'packed' })`; the module reads it through a header.
+   */
+  walkPacking?: WalkPacking;
+}
+
+export interface RtModuleOptions extends RtWalkOptions {
+  /** Where bvh's walk bindings land (one binding with `walkPacking: 'packed'`). Default group 0, binding 0. */
   traceSlot?: BindingSlot;
   /**
    * Include the scene copy (D4): `rtSurface` (unless `surface: false`), `rtMaterial` and the light functions, over the scene
@@ -316,7 +326,8 @@ function coreDefines(options: RtModuleOptions): Defines {
 }
 
 function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): string {
-  let source = `${bvhWalk(options)}\n${RT_CORE_WGSL}`;
+  const walk = bvhWalk(options);
+  let source = `${(options.walkPacking ?? DEFAULT_WALK_PACKING) === 'packed' ? rtPackWalkAccess(walk) : walk}\n${RT_CORE_WGSL}`;
   if (options.intervals) source += RT_INTERVAL_WGSL;
   const layout = surfaceLayoutOf(options);
   if (options.scene) {
@@ -360,8 +371,12 @@ export function rtModuleWgsl(caps: Caps, options: RtModuleOptions = {}): string 
   return options.minify ? rtMinifyWgsl(code) : code;
 }
 
-/** Bind group layout entries (without binding numbers) for the walk, as bvh's `traceModuleEntries`. */
-export function rtWalkEntries(options: SceneFormat = {}): readonly ModuleBindingEntry[] {
+/**
+ * Bind group layout entries (without binding numbers) for the walk: bvh's `traceModuleEntries` (3, or 4 with indexed leaves), or the one
+ * `rtWalk` entry with `walkPacking: 'packed'`. Pass the same object you gave `rtModuleWgsl` (`GpuScene.format` plus `walkPacking`).
+ */
+export function rtWalkEntries(options: RtWalkOptions = {}): readonly ModuleBindingEntry[] {
+  if ((options.walkPacking ?? DEFAULT_WALK_PACKING) === 'packed') return [{ visibility: 0x4 /* GPUShaderStage.COMPUTE */, buffer: { type: 'read-only-storage' } }];
   return traceModuleEntries({ triangleLeaves: sceneFormatOf(options).triangleLeaves });
 }
 
@@ -371,10 +386,33 @@ export function rtSceneEntries(packing: SceneCopyPacking = DEFAULT_SCENE_PACKING
   return packing === 'packed' ? [entry] : [entry, entry];
 }
 
-/** Storage buffers the module adds to a kernel (spec section 3 binding budget). */
+/**
+ * Storage buffers the walk adds to a kernel: 3 (nodes, triangles, top level), 4 with `triangleLeaves: 'indexed'` (positions), 1 with
+ * `walkPacking: 'packed'` (either leaf format). Equals `rtWalkEntries(options).length`.
+ */
+export function rtWalkStorageBuffers(options: RtWalkOptions = {}): number {
+  if ((options.walkPacking ?? DEFAULT_WALK_PACKING) === 'packed') return WALK_PACKED_STORAGE_BUFFERS;
+  return sceneFormatOf(options).triangleLeaves === 'indexed' ? STORAGE_BUFFER_BUDGET.walkIndexed : STORAGE_BUFFER_BUDGET.walk;
+}
+
+/**
+ * THE number for a host kernel: the storage buffers `rtModuleWgsl(caps, options)` adds to ONE compute stage, i.e. what to add to your own
+ * bindings when you paste the module into a kernel (a default WebGPU device allows 8 per stage; Chrome on Apple GPUs 10).
+ * It is `rtWalkStorageBuffers(options)` (3; 4 with indexed leaves; 1 with `walkPacking: 'packed'`) plus the scene copy's (`scene.packing`: 2 split,
+ * 1 packed; 0 without `scene`). Textures are not storage buffers; `rtShade` and the light sampling add none. Pass the same options you pass to
+ * `rtModuleWgsl`, and compare it with `rtWalkEntries` / `rtSceneEntries` (`.length`), which the bind group layouts are made of.
+ */
 export function rtModuleStorageBuffers(options: RtModuleOptions = {}): number {
-  const walk = sceneFormatOf(options).triangleLeaves === 'indexed' ? STORAGE_BUFFER_BUDGET.walkIndexed : STORAGE_BUFFER_BUDGET.walk;
-  return walk + (options.scene ? sceneCopyStorageBuffers(options.scene.packing) : 0);
+  return rtWalkStorageBuffers(options) + (options.scene ? sceneCopyStorageBuffers(options.scene.packing) : 0);
+}
+
+/**
+ * The storage buffers a built scene (`buildGpuScene`, or the formats of your own `uploadTraceScene` + `uploadSceneCopy`) adds to a host kernel,
+ * known BEFORE any kernel is compiled: `format` carries the leaf format (`triangleLeaves`), so an indexed scene's extra positions binding is
+ * counted. `scenePacking` and `walkPacking` default as in `rtModuleWgsl`; `copy: false` leaves the scene copy out (a walk-only kernel).
+ */
+export function rtSceneStorageBuffers(scene: { format: SceneFormat; scenePacking?: SceneCopyPacking; walkPacking?: WalkPacking; copy?: boolean }): number {
+  return rtWalkStorageBuffers({ ...scene.format, ...(scene.walkPacking ? { walkPacking: scene.walkPacking } : {}) }) + (scene.copy === false ? 0 : sceneCopyStorageBuffers(scene.scenePacking));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

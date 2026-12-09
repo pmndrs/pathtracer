@@ -97,7 +97,8 @@ device.queue.submit([encoder.finish()]);
 | Option | Default | What it does |
 | --- | --- | --- |
 | `nodeFormat`, `triangleLeaves`, `positionLayout` | bvh's defaults | The scene's buffer formats, compiled into the walk. Spread `scene.format` (or `sceneFormatOf(trace)`) so they always match. |
-| `traceSlot` | `{ group: 0, firstBinding: 0 }` | Where the walk's bindings go: 3 storage buffers, 4 with indexed leaves. |
+| `traceSlot` | `{ group: 0, firstBinding: 0 }` | Where the walk's bindings go: 3 storage buffers, 4 with indexed leaves, 1 with `walkPacking: 'packed'`. |
+| `walkPacking` | `'split'` | `'packed'` binds the walk as ONE storage buffer (`scene.walk`, from `buildGpuScene({ walkPacking: 'packed' })`). See [Fitting a host kernel's storage buffers](#fitting-a-host-kernels-storage-buffers). |
 | `scene` | none | Add the scene copy at `scene.slot`: `rtSurface`, `rtMaterial` and the light functions. See below. |
 | `shade` | off | Add `rtShade`, one-bounce shading. `true` or `RtShadeOptions`. See [Shading](/raytracer/shading). |
 | `intervals` | `false` | Add the [interval queries](/raytracer/interval-queries). |
@@ -172,9 +173,49 @@ const pipeline = await rtCreateComputePipelineAsync(device, { layout, code, map,
 
 To read messages by hand: `rtMapCompilationInfo(await shaderModule.getCompilationInfo(), map)`, or `rtCheckShaderModule(shaderModule, map)`, which throws on an error.
 
+## Fitting a host kernel's storage buffers
+
+A WebGPU device allows 8 storage buffers per shader stage unless you request more (`maxStorageBufferBindingSize` is a different limit; Chrome on Apple GPUs gives 10). The module's buffers are added to your own in the same compute stage, so budget them before you build the pipeline.
+
+`rtModuleStorageBuffers(options)` is the number to add to your own bindings. Pass it the same options you pass `rtModuleWgsl`. It counts the walk plus the scene copy, and it matches the bind group layout entries (`rtWalkEntries(options).length`, plus `rtSceneEntries(packing).length` for the scene copy). Textures and samplers are not storage buffers, and `shade`, `intervals` and the light sampling add none.
+
+| Walk (`rtWalkStorageBuffers`) | Buffers |
+| --- | --- |
+| Record leaves (default) | 3: nodes, triangles, top level |
+| Indexed leaves (`triangleLeaves: 'indexed'`) | 4: plus positions |
+| `walkPacking: 'packed'` (either leaf format) | 1 |
+
+| Scene copy (`scene.packing`) | Buffers |
+| --- | --- |
+| `'packed'` (default) | 1 |
+| `'split'` | 2 |
+| no `scene` option | 0 |
+
+So a module with a packed scene copy adds 4 (5 with indexed leaves), and 2 with `walkPacking: 'packed'`.
+
+You can read the number before any kernel exists. `buildGpuScene` returns `scene.storageBuffers` (`walk`, `copy`, `total`) and `scene.format.triangleLeaves`, so an indexed scene's extra binding is visible up front. For a scene you uploaded yourself, `rtSceneStorageBuffers({ format, scenePacking, walkPacking })` gives the same number from the formats alone. Indexed leaves are an opt-in of bvh's `buildTraceScene({ triangleLeaves: 'indexed' })`, so a scene never switches to them by itself.
+
+### Packed walk
+
+```ts
+const scene = await buildGpuScene(device, input, { walkPacking: 'packed' });
+const module = rtModuleWgsl(caps, { ...scene.format, walkPacking: scene.walkPacking, traceSlot: { group: 0, firstBinding: 0 }, scene: { /* as above */ } });
+const walkLayout = device.createBindGroupLayout({ entries: withBindings(rtWalkEntries({ ...scene.format, walkPacking: scene.walkPacking })) });
+const walkGroup = device.createBindGroup({ layout: walkLayout, entries: rtWalkBindGroupEntries(scene) });
+```
+
+The module then reads one `rtWalk: array<vec4u>` = [header | nodes | triangles | top level | positions], with the header holding each part's first vec4 index, the way a packed scene copy does. bvh is unchanged: `rtPackWalk(device, trace)` copies its buffers into the packed one with a small compute pass, so it also works on `SceneTrees.traceBuffers`. Things to know:
+
+- It is a copy. `scene.trace` stays alive for the batch tracers and for repacking, so the walk costs its memory twice.
+- After a scene changes (a `SceneTrees` update, a refit), call `walk.update(encoder)` before the pass that traces. If the buffers changed size, make a new packed walk: `update` throws.
+- The four parts together must fit one storage binding (`maxStorageBufferBindingSize`, 128 MiB by default). `rtPackWalk` throws a `RangeError` naming each part's size when they do not; use `'split'` there.
+- Every walk read adds an index add and one header load. How much that costs in a kernel has not been measured; it is in the quiet-pass queue.
+- `PtMegakernel`, `PtWavefront` and the batch tracers bind the split buffers and ignore `walkPacking`.
+
 ## Things to know
 
 - The module starts with `enable` lines for the device's features. Put it first in your shader. To paste it into the middle of another shader, build `caps` with no optional features ([Capabilities](/raytracer/capabilities)).
 - Do not run the module through `buildWgsl` again: it is already preprocessed.
-- Keep the whole shader under about 50 KB: Windows' shader compiler slows down sharply above that. `rtModuleStorageBuffers(options)` tells you how many storage buffers the module adds.
+- Keep the whole shader under about 50 KB: Windows' shader compiler slows down sharply above that.
+- Your kernel shares its compute stage's storage-buffer limit with the module: see the next section for the count.
 - With a packed scene copy, your own WGSL that reads `rtSceneTable` or `rtSceneData` directly must go through `rtPackSceneAccess`. Calling the module's functions needs nothing.
