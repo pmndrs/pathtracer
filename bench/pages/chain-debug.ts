@@ -13,6 +13,7 @@
  * foreground and background in the 1-spp guides (normal, viewZ, albedo) every frame, which looks like a disocclusion to SVGF; `centre` and
  * `upscaler` hands the upscaler core's per-frame sequence to the kernels (`integrator.cameraJitter: 'engine'`) and the upscaler reconstructs with it; `centre` has no jitter.
  */
+import { rtFiniteWgsl } from '@pmndrs/raytracer';
 import { pagesBase } from '../site-paths.ts';
 import { LIGHTING_FIELDS, lightingState, setupDaylight, updateDaylight } from '../nrc/daylight-controls.ts';
 import { forgetNetwork, loadNetwork, networkKey, saveNetwork, sceneHash, usableNetwork } from '../nrc/network-store.ts';
@@ -95,6 +96,7 @@ const FLICKER_SOURCES = ['final', 'denoised', 'raw', 'diffuse', 'specular', 'alb
 // ---------------------------------------------------------------- WGSL
 
 const VIEW_WGSL = /* wgsl */ `
+${rtFiniteWgsl()}
 struct V { rect: vec4f, crop: vec4f, mode: u32, ch: u32, logScale: u32, negate: u32, lo: f32, hi: f32, exposure: f32, probeOn: f32, probe: vec2f, _q: vec2f }
 @group(0) @binding(0) var<uniform> v: V;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -117,7 +119,7 @@ fn ramp(t: f32) -> vec3f {
     dot(v4, vec4f(0.09140261, 2.19418839, 4.84296658, -14.18503333)) + dot(v2, vec2f(4.27729857, 2.82956604)),
     dot(v4, vec4f(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2f(-89.90310912, 27.34824973))), vec3f(0.0), vec3f(1.0));
 }
-fn bad(x: f32) -> bool { return x != x || abs(x) > 3.0e38; }
+fn bad(x: f32) -> bool { return !rtIsFinite(x); }
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let local = (pos.xy - v.rect.xy) / v.rect.zw;
   let uv = v.crop.xy + local * v.crop.zw;
