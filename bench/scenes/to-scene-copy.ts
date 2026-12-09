@@ -175,7 +175,10 @@ export function sceneDescToCopyInput(scene: SceneDesc, options: DescToSceneCopyO
   if (directional.length > 1) throw new RangeError(`scene '${scene.name}': ${directional.length} directional lights; the scene copy holds one sun`);
   const sun = directional[0] ? { direction: [...directional[0].direction] as [number, number, number], irradiance: [...directional[0].irradiance] as [number, number, number], angularRadius: directional[0].angularRadius ?? 0 } : null;
 
-  const textures = textureNames.map((name) => ({ ...generateTexture((scene.textures as NonNullable<SceneDesc['textures']>)[name] as NonNullable<SceneDesc['textures']>[string]), label: name }));
+  const textures = textureNames.map((name) => {
+    const desc = (scene.textures as NonNullable<SceneDesc['textures']>)[name] as NonNullable<SceneDesc['textures']>[string];
+    return { ...generateTexture(desc), label: name, ...(desc.uvTransform ? { uvTransform: desc.uvTransform } : {}) };
+  });
   return { meshes, instances, materials, materialNames, meshNames, materialVolumes: mediumNames.length > 0 ? materialVolumes : [], ...(textures.length > 0 ? { textures } : {}), sun, environment: environmentFromDesc(scene.environment, options), options: options.copy };
 }
 
