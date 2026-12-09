@@ -145,6 +145,7 @@ export const minifyWgsl = rtMinifyWgsl;
 export function ptShadingModulesWgsl(options: Pick<PtMegakernelOptions, 'layout' | 'integrator' | 'textures'>): { integratorOptions: PtIntegratorOptions; parts: string[] } {
   const integratorOptions: PtIntegratorOptions = { ...options.integrator, ...(options.textures ? { textures: true } : {}) };
   const integrator = resolveIntegratorOptions(integratorOptions);
+  if (integratorOptions.materialx && options.textures?.uvSets) throw new Error('integrator.materialx does not support textures that read a second uv set (texCoord 1, P1.4c1): the graph reads its own uvs');
   if (integratorOptions.materialx && !integrator.textures) throw new Error('integrator.materialx needs a scene copy with textures (uv, position and tangent come with them); add a texture or a 1x1 placeholder');
   const mats = integrator.materials;
   if (integrator.sampler === 'bluenoise' && integrator.primary === 'vbuffer') throw new Error("ptMegakernelBuild: sampler 'bluenoise' with primary 'vbuffer' is allowed (the jitter pair is not consumed) only through the engine's own jitter; remove one");
@@ -481,6 +482,7 @@ export class PtMegakernel {
     if ((this.options.scenePacking ?? DEFAULT_SCENE_PACKING) !== scene.packing) throw new Error(`PtMegakernel.setScene: the kernel was built for scene packing '${this.options.scenePacking ?? DEFAULT_SCENE_PACKING}' but the scene copy is '${scene.packing}' (build both with the same packing)`);
     this.checkEnvSampler(scene);
     if (!!this.options.integrator?.punctual !== !!scene.punctual) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.integrator?.punctual ? 'with' : 'without'} integrator.punctual but the scene copy has ${scene.punctual ? 'point or spot lights' : 'none'} (ptSceneOptions sets it from the scene)`);
+    if (!!this.options.textures?.uvSets !== !!scene.textures?.layout.uvSets || !!this.options.textures?.transforms !== !!scene.textures?.layout.transforms) throw new Error('PtMegakernel.setScene: the kernel and the scene copy disagree on the texture slot layout (uv transforms / second uv set, P1.4c1): build the kernel from this scene copy\'s textureLayout');
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     if (scene.texturedEmitters && !resolveIntegratorOptions({ ...this.options.integrator, ...(this.options.textures ? { textures: true } : {}) }).texturedEmitters) throw new Error('PtMegakernel.setScene: the scene copy has textured emitters but the kernel was built without integrator.texturedEmitters (it would read their light radiance as a constant)');
     if (!!this.options.integrator?.lightGrid !== !!scene.lightGrid) throw new Error(`PtMegakernel.setScene: the kernel was built ${this.options.integrator?.lightGrid ? 'with' : 'without'} integrator.lightGrid but the scene copy ${scene.lightGrid ? 'has' : 'has no'} light grid (lightSelection: 'grid')`);

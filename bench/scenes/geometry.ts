@@ -17,6 +17,8 @@ export interface TriangleMesh {
   indices: Uint32Array;
   /** `u, v` per vertex (glTF: origin top-left, v down), only when asked for (`MeshDesc.uv`). */
   uvs?: Float32Array;
+  /** A second uv set (`MeshDesc.uv1`, P1.4c1): read by the texture slots whose `TextureDesc.texCoord` is 1. */
+  uvs1?: Float32Array;
   /** `x, y, z, w` per vertex (world or object space like the positions; `w` = bitangent sign), glTF `TANGENT`. Only from the glTF scene loader. */
   tangents?: Float32Array;
   /** `r, g, b, a` per vertex, glTF `COLOR_0` (linear, 0-1). Only from the glTF scene loader. */
@@ -31,6 +33,8 @@ export interface TessellateOptions {
   flat?: boolean;
   /** Add uvs (quad and sphere only; see `MeshDesc.uv`). */
   uv?: { scale?: readonly [number, number]; matrix?: readonly [number, number, number, number, number, number] };
+  /** A second uv set (P1.4c1, `MeshDesc.uv1`): the same mapping with its own `scale` / `matrix`, returned as `uvs1`. */
+  uv1?: { scale?: readonly [number, number]; matrix?: readonly [number, number, number, number, number, number] };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -335,6 +339,12 @@ function sub3(a: Vec3, b: Vec3): [number, number, number] {
 
 /** Tessellate any schema geometry (except `file`: Node-side loading is in file-geometry.ts) in local space. `uv.matrix` is applied to the uvs after `scale`. */
 export function tessellate(geometry: GeometryDesc, opts: TessellateOptions = {}): TriangleMesh {
+  const { uv1, ...first } = opts;
+  if (uv1) {
+    const second = tessellate(geometry, { ...first, uv: uv1 });
+    const mesh = tessellate(geometry, first);
+    return second.uvs ? { ...mesh, uvs1: second.uvs } : mesh;
+  }
   const mesh = tessellateBase(geometry, opts);
   const m = opts.uv?.matrix;
   if (m && mesh.uvs) {
@@ -392,7 +402,7 @@ export function computeVertexNormals(positions: Float32Array, indices: Uint32Arr
  * Exporters write exactly this (pbrt/Mitsuba/glTF get identity object transforms; no per-renderer transform maths).
  */
 export function meshToWorld(mesh: MeshDesc, opts: TessellateOptions = {}): TriangleMesh {
-  return transformMesh(tessellate(mesh.geometry, { ...(mesh.uv ? { uv: mesh.uv } : {}), ...opts }), mesh.transform);
+  return transformMesh(tessellate(mesh.geometry, { ...(mesh.uv ? { uv: mesh.uv } : {}), ...(mesh.uv1 ? { uv1: mesh.uv1 } : {}), ...opts }), mesh.transform);
 }
 
 /** Apply a column-major object-to-world matrix to a mesh (normals by the inverse transpose; winding flips on mirror). */
@@ -427,7 +437,7 @@ export function transformMesh(local: TriangleMesh, m: Mat4 | undefined): Triangl
       tangents.set([t[0], t[1], t[2], local.tangents[i * 4 + 3]! * mirror], i * 4);
     }
   }
-  return { positions, normals, indices, ...(local.uvs ? { uvs: local.uvs } : {}), ...(tangents ? { tangents } : {}) };
+  return { positions, normals, indices, ...(local.uvs ? { uvs: local.uvs } : {}), ...(local.uvs1 ? { uvs1: local.uvs1 } : {}), ...(tangents ? { tangents } : {}) };
 }
 
 /** Total surface area of a triangle mesh. */

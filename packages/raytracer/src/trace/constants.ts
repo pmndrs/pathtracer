@@ -58,7 +58,7 @@ export const SURFACE_TABLE = {
 } as const;
 
 /** Mesh-record flag bits. */
-export const MESH_FLAG = { HAS_NORMALS: 1, HAS_UVS: 2, HAS_TANGENTS: 4 } as const;
+export const MESH_FLAG = { HAS_NORMALS: 1, HAS_UVS: 2, HAS_TANGENTS: 4, HAS_UVS1: 8 } as const;
 
 /** Batch kernel workgroup sizes offered as a setting (D11). Default 64; 128 is the other candidate. */
 export const BATCH_WORKGROUP_SIZES = [32, 64, 128, 256] as const;

@@ -329,11 +329,12 @@ export function sceneCopyFingerprint(table: Uint32Array, data: Uint32Array, text
 }
 
 /**
- * P1.4c1: a texture with a uv transform that a material reads as its normal map gets the tangent frame turned in the shader (`normalMapFrameMatrix`);
- * the same texture read as anything else would be rotated too, so that mix is refused (give the second use its own input).
+ * P1.4c1: a texture with a uv transform (or read from the second uv set) that a material reads as its normal map gets the tangent frame turned in the
+ * shader (`normalMapFrameMatrix`, `uvFrameMatrix`); the same texture read as anything else would be rotated too, so that mix is refused (give the second
+ * use its own input).
  */
 function markNormalMaps(materials: readonly RtMaterial[], textures: SceneTextures): void {
-  if (!textures.transforms) return;
+  if (!textures.transforms && !textures.uvSets) return;
   const asNormal = new Set<number>();
   const asOther = new Set<number>();
   for (const m of materials) {
@@ -342,8 +343,8 @@ function markNormalMaps(materials: readonly RtMaterial[], textures: SceneTexture
   }
   for (const slot of asNormal) {
     const s = textures.slots[slot] as TextureSlot;
-    if (!s.uvTransform) continue;
-    if (asOther.has(slot)) throw new RangeError(`scene copy: texture ${slot}${s.label ? ` (${s.label})` : ''} has a uv transform and is read both as a normal map and as another map; give each use its own texture input`);
+    if (!s.uvTransform && s.texCoord !== 1) continue;
+    if (asOther.has(slot)) throw new RangeError(`scene copy: texture ${slot}${s.label ? ` (${s.label})` : ''} has a uv transform or reads the second uv set and is read both as a normal map and as another map; give each use its own texture input`);
     s.normalMap = true;
   }
 }

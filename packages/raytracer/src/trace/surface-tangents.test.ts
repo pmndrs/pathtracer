@@ -42,8 +42,8 @@ describe('vertex tangents in the surface table', () => {
     const none = buildSurfaceTable(meshes.map(({ positions, indices, normals }) => ({ positions, indices, normals })), instances);
     expect(none.layout).toEqual({ normals: true, uvs: false, positions: false });
     expect(none.vertexStride).toBe(3);
-    expect(surfaceVertexOffsets({ normals: true, uvs: true, positions: true, tangents: true })).toEqual({ stride: 12, normal: 0, uv: 3, position: 5, tangent: 8 });
-    expect(surfaceVertexOffsets({ normals: true, uvs: true, positions: true })).toEqual({ stride: 8, normal: 0, uv: 3, position: 5, tangent: 8 });
+    expect(surfaceVertexOffsets({ normals: true, uvs: true, positions: true, tangents: true })).toEqual({ stride: 12, normal: 0, uv: 3, position: 5, tangent: 8, uv1: 12 });
+    expect(surfaceVertexOffsets({ normals: true, uvs: true, positions: true })).toEqual({ stride: 8, normal: 0, uv: 3, position: 5, tangent: 8, uv1: 8 });
   });
 
   it('the packed decode equals the oracle: o2w direction transform (not the normal matrix), interpolated, unit, sign of w', () => {

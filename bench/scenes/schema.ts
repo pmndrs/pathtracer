@@ -110,6 +110,11 @@ export type TextureDesc = (
    * (they get the baked-uv form instead). A material that reads the texture as its normal map also turns its tangent frame.
    */
   uvTransform?: readonly [number, number, number, number, number, number];
+  /**
+   * P1.4c1: which uv set of the mesh this use of the image reads: 0 (default) = `MeshDesc.uv`, 1 = `MeshDesc.uv1` (glTF `texCoord` 1). Our renderer only: the native
+   * exporters (pbrt, Mitsuba) have one uv set per texture and throw on 1. The same image read from both sets is two entries.
+   */
+  texCoord?: 1;
 };
 
 /** The package's OpenPBR parameter set (`@pmndrs/raytracer` gltf/openpbr.ts) plus the bench-only MaterialX key. */
@@ -211,7 +216,7 @@ export type GeometryDesc =
       /** glTF flat mesh only (no `select`): drop exact duplicate triangles (same three vertices; the first stays): `same-winding` only same-winding copies, `any` also the reversed twin (Sponza: 70 reversed pairs, 0 same-winding; see `GltfLoadOptions`). Off by default so the hashes and goldens of existing scenes do not move (P1.10). */
       dedupe?: 'same-winding' | 'any';
       /** glTF only (`gltf-scene.ts` options): `normals` default `geometric`; `uvs` = the material's texture coordinates (with `KHR_texture_transform` applied); `tangents`, `colors` (COLOR_0 as rgba) are carried on the `TriangleMesh` for consumers that read them. */
-      attributes?: { normals?: 'geometric' | 'shading'; uvs?: boolean; tangents?: boolean; colors?: boolean };
+      attributes?: { normals?: 'geometric' | 'shading'; uvs?: boolean; /** The second uv set the material's slots read (glTF `TEXCOORD_<n>` of `uvSets: 'slot'`; P1.4c1). */ uvs1?: boolean; tangents?: boolean; colors?: boolean };
     };
 
 export interface MeshDesc {
@@ -232,6 +237,11 @@ export interface MeshDesc {
   uv?: {
     scale?: readonly [number, number];
     /** A 2x3 matrix (`u' = m0 u + m1 v + m2`, `v' = m3 u + m4 v + m5`) applied to the uvs after `scale`: the baked form of `TextureDesc.uvTransform` (P1.4c1 A/B). */
+    matrix?: readonly [number, number, number, number, number, number];
+  };
+  /** A second uv set (P1.4c1): the same tessellation mapping as `uv` with its own `scale` / `matrix`, for the texture slots with `TextureDesc.texCoord` 1. Needs `uv`. */
+  uv1?: {
+    scale?: readonly [number, number];
     matrix?: readonly [number, number, number, number, number, number];
   };
 }

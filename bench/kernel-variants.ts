@@ -92,6 +92,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants.tex = () => mk(caps, { format: {}, layout: texLayout, textures });
   // Textured emitters in NEE (P1.4c6, V490-V494): the textured kernel + the light's texture read and the MIS factor at an emitter hit. `tex` above stays byte-identical.
   variants['tex-emitters'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true } });
+  // Second uv set per texture slot (P1.4c1): `tex` plus the uv1 decode and the set-1 lookups, alone and with per-slot uv transforms; `tex` above stays byte-identical.
+  variants['tex-uvset1'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, uvSets: true } });
+  variants['tex-xf-uvset1'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true } });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
   // S12: MASK without textures (a constant opacity decides) and BLEND (stochastic pass-through, with and without textures).
@@ -160,6 +163,8 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     pcg: { format: {}, layout, integrator: { sampler: 'pcg', nee: false } },
     tex: { format: {}, layout: texLayout, textures },
     'tex-emitters': { format: {}, layout: texLayout, textures, integrator: { texturedEmitters: true } },
+    'tex-uvset1': { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, uvSets: true } },
+    'tex-xf-uvset1': { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true } },
     // Alpha MASK (P3.7, R2): cutout pass-through in intersect, masked shadow loop; the policy variants drop one or both.
     'tex-mask': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } },
     // S12: MASK without textures, BLEND with and without

@@ -50,8 +50,8 @@ export async function fetchSceneGlb(scene: SceneDesc): Promise<SceneGlb> {
   return { glb: await glb.arrayBuffer(), approximations: meta.approximations, images };
 }
 
-/** Minimal GLB reader for the bench's own export (bench/exporters/gltf.ts): float VEC3 POSITION/NORMAL, optional float VEC2 TEXCOORD_0, u32 indices. */
-export function readGlbMeshes(glb: ArrayBuffer): { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; tangents?: Float32Array }[] {
+/** Minimal GLB reader for the bench's own export (bench/exporters/gltf.ts): float VEC3 POSITION/NORMAL, optional float VEC2 TEXCOORD_0 / TEXCOORD_1, u32 indices. */
+export function readGlbMeshes(glb: ArrayBuffer): { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; uvs1?: Float32Array; tangents?: Float32Array }[] {
   const view = new DataView(glb);
   if (view.getUint32(0, true) !== 0x46546c67) throw new Error('not a GLB');
   let offset = 12;
@@ -80,7 +80,7 @@ export function readGlbMeshes(glb: ArrayBuffer): { positions: Float32Array; norm
     if (kind === 'u32' && accessor.componentType !== 5125) throw new Error('indices must be u32');
     return kind === 'f32' ? new Float32Array(bytes) : new Uint32Array(bytes);
   };
-  const out: { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; tangents?: Float32Array }[] = [];
+  const out: { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; uvs1?: Float32Array; tangents?: Float32Array }[] = [];
   for (const node of doc.nodes) {
     if (node.mesh === undefined) continue;
     if (node.matrix) throw new Error('mesh nodes with a matrix are not expected in the bench export');
@@ -90,6 +90,7 @@ export function readGlbMeshes(glb: ArrayBuffer): { positions: Float32Array; norm
         normals: read(primitive.attributes.NORMAL as number, 'f32') as Float32Array,
         indices: read(primitive.indices as number, 'u32') as Uint32Array,
         ...(primitive.attributes.TEXCOORD_0 !== undefined ? { uvs: read(primitive.attributes.TEXCOORD_0, 'f32') as Float32Array } : {}),
+        ...(primitive.attributes.TEXCOORD_1 !== undefined ? { uvs1: read(primitive.attributes.TEXCOORD_1, 'f32') as Float32Array } : {}),
         ...(primitive.attributes.TANGENT !== undefined ? { tangents: read(primitive.attributes.TANGENT, 'f32') as Float32Array } : {}),
       });
     }
