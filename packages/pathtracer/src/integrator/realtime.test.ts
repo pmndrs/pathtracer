@@ -346,6 +346,23 @@ describe('mode presets (P4.1)', () => {
     expect(ptApplyMode({ mode: 'realtime' as const, integrator: { materials: none as never } }).integrator.materials).toBe(none);
   });
 
+  it('D37: preview and realtime set reducedCorrection "match" on a layered table; a caller value (even "none") wins; reference and non-layered tables are untouched', () => {
+    const layeredMats = () => ({ features: { layered: true }, layered: { layering: 'albedo' as const } });
+    for (const mode of ['preview', 'realtime'] as const) {
+      expect(ptModePreset(mode).reducedCorrection).toBe('match');
+      expect(PT_MODE_NOTES[`${mode}.reducedCorrection`]).toBeTruthy();
+      const r = ptApplyMode({ mode, integrator: { materials: layeredMats() as never } }).integrator.materials as unknown as { reducedCorrection?: string };
+      expect(r.reducedCorrection).toBe('match');
+      const keep = ptApplyMode({ mode, integrator: { materials: { ...layeredMats(), reducedCorrection: 'none' } as never } }).integrator.materials as unknown as { reducedCorrection?: string };
+      expect(keep.reducedCorrection).toBe('none');
+    }
+    expect(ptModePreset('reference').reducedCorrection).toBeNull();
+    const ref = ptApplyMode({ mode: 'reference' as const, integrator: { materials: layeredMats() as never } }).integrator.materials as unknown as { reducedCorrection?: string };
+    expect(ref.reducedCorrection).toBeUndefined();
+    const none = { features: { layered: false } };
+    expect(ptApplyMode({ mode: 'preview' as const, integrator: { materials: none as never } }).integrator.materials).toBe(none);
+  });
+
   it('every mode entry is documented (a measured number or "pending"), and unknown modes throw', () => {
     for (const mode of PT_MODES) {
       const notes = ptModeNotes(mode);

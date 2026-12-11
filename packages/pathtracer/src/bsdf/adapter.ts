@@ -202,6 +202,22 @@ export function ptWeightLayers(m: RtMaterial, options: Pick<PtMaterialOptions, '
   return { trans: m.transmissionWeight > 0.5, coat: m.coatWeight > 0.5 };
 }
 
+/**
+ * D37 (V711): the library default of `materials.weightBlend`. `'stochastic'` when the material table has a FRACTIONAL coat or transmission weight (0 < w < 1; at 0 and 1 the two modes are the
+ * same lobes, and the blend code costs kernel text and one sampler pair per vertex, so a table without fractions keeps the threshold kernel byte for byte) and the kernel can run it
+ * (not with ReSTIR, not with `materialLod: 'secondary'`: `ptWeightBlendSupported`). `undefined` means the threshold default. `ptSceneOptions` applies it; a caller who builds
+ * `integrator.materials` by hand keeps `weightBlend` unset (= threshold) unless they call this, because `features` must be computed with the same setting.
+ */
+export function ptDefaultWeightBlend(materials: readonly RtMaterial[], o: { restir?: unknown; materialLod?: 'full' | 'secondary' } = {}): 'stochastic' | undefined {
+  if (!ptWeightBlendSupported(o)) return undefined;
+  return materials.some((m) => (m.coatWeight > 0 && m.coatWeight < 1) || (m.transmissionWeight > 0 && m.transmissionWeight < 1)) ? 'stochastic' : undefined;
+}
+
+/** Whether `weightBlend: 'stochastic'` compiles with these integrator options (the two refusals of `resolveIntegratorOptions`, V610). */
+export function ptWeightBlendSupported(o: { restir?: unknown; materialLod?: 'full' | 'secondary' }): boolean {
+  return !o.restir && (o.materialLod ?? 'full') !== 'secondary';
+}
+
 /** The sampler pair index of vertex `vertex`'s weight-blend numbers: far above every vertex pair (`PT_FORCED_VERTEX_BASE` pairs end near 2^26), so it never reuses a dimension of other code. TS twin of WGSL `ptWeightPair`. */
 export const PT_PAIR_WEIGHT_BASE = 0x40000000;
 export function ptWeightPairIndex(vertex: number): number {

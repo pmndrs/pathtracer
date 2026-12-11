@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ALPHA_MODE, buildSceneCopy, sceneFormatOf } from '@pmndrs/raytracer';
 import type { GpuScene, SceneCopyInput } from '@pmndrs/raytracer';
+import { resolveIntegratorOptions } from './integrator-wgsl.ts';
 import { ptSceneOptions } from './scene-options.ts';
 
 const quad: SceneCopyInput['meshes'][number] = { positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), indices: [0, 1, 2, 0, 2, 3], uvs: [0, 1, 1, 1, 1, 0, 0, 0] };
@@ -37,5 +38,32 @@ describe('ptSceneOptions', () => {
     expect(o.integrator?.envMap).toBe(true);
     expect(o.integrator?.envSampling).toBe('importance');
     expect(ptSceneOptions(scene, { integrator: { materials: null } }).integrator?.materials).toBeNull();
+  });
+
+  // D37 (V711): weightBlend defaults to 'stochastic' for a table with a fractional coat / transmission weight, where the kernel supports it.
+  describe('weightBlend default', () => {
+    const mk = (m: object) => fakeScene({ meshes: [quad], instances: [{ meshIndex: 0, instanceIndex: 0, objectToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], material: 0 }], materials: [m as never] });
+    const frac = mk({ baseColor: [0.8, 0.2, 0.2], coatWeight: 0.3 });
+    it('is stochastic with a fractional weight (features computed with it), threshold (unset) without one', () => {
+      const o = ptSceneOptions(frac).integrator?.materials;
+      expect(o?.weightBlend).toBe('stochastic');
+      expect(o?.features.layered).toBe(true);
+      expect(ptSceneOptions(mk({ coatWeight: 1 })).integrator?.materials?.weightBlend).toBeUndefined();
+      expect(ptSceneOptions(mk({ coatWeight: 0, transmissionWeight: 0 })).integrator?.materials?.weightBlend).toBeUndefined();
+      expect(ptSceneOptions(mk({ transmissionWeight: 0.5 })).integrator?.materials?.weightBlend).toBe('stochastic');
+    });
+    it('stays threshold where stochastic is refused (ReSTIR, materialLod secondary, also through the mode preset), and an explicit value wins', () => {
+      expect(ptSceneOptions(frac, { integrator: { restir: {} } }).integrator?.materials?.weightBlend).toBeUndefined();
+      expect(ptSceneOptions(frac, { integrator: { materialLod: 'secondary' } }).integrator?.materials?.weightBlend).toBeUndefined();
+      expect(ptSceneOptions(frac, { mode: 'preview' }).integrator?.materials?.weightBlend).toBeUndefined();
+      expect(ptSceneOptions(frac, { mode: 'realtime' }).integrator?.materials?.weightBlend).toBeUndefined();
+      expect(ptSceneOptions(frac, { mode: 'preview', integrator: { materialLod: 'full' } }).integrator?.materials?.weightBlend).toBe('stochastic');
+      expect(ptSceneOptions(frac, { integrator: { materials: { weightBlend: 'threshold' } as never } }).integrator?.materials?.weightBlend).toBe('threshold');
+      expect(ptSceneOptions(frac, { mode: 'reference' }).integrator?.materials?.weightBlend).toBe('stochastic');
+    });
+    it('an explicit stochastic with an incompatible option still throws in the kernel options resolver', () => {
+      const o = ptSceneOptions(frac, { integrator: { materials: { weightBlend: 'stochastic' } as never, restir: {} } }).integrator;
+      expect(() => resolveIntegratorOptions(o as never)).toThrow(/weightBlend 'stochastic' does not combine/);
+    });
   });
 });

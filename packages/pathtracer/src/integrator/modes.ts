@@ -26,6 +26,8 @@ export interface PtModePreset {
   integrator: PtIntegratorOptions;
   /** Layering of OpenPBR layered materials (merged into `integrator.materials.layered` where the caller left a field undefined). */
   layered: Pick<PtLayeredOptions, 'layering' | 'albedoBase' | 'albedoCorrection'> | null;
+  /** D37: `materials.reducedCorrection` the mode sets on a layered table (the reduced secondary vertices follow the full material's albedo correction); null = the library default ('none'). */
+  reducedCorrection: 'match' | null;
   /** The path limits the mode suggests (`pt.setLimits`; a scene's own depth stays for `reference`, hence null). */
   limits: { maxDepth: number; rrStartDepth: number; textureConeScale?: number; /** V5.3: cap of medium scatter events per path, for a scene with media (needs `volumes.separateDepth`, which the preset turns on); surfaces keep `maxDepth`. */ maxVolumeDepth?: number } | null;
   /** V5.3: media options the mode sets on a scene that has `integrator.volumes` (see `ptApplyMode` for the guards that keep refused combinations out). */
@@ -44,6 +46,7 @@ export const PT_MODE_NOTES: Readonly<Record<string, string>> = {
   'preview.materialLod': 'secondary from depth 1: R1; furnace within about 1%, kernel -6..-19% on the wavefront; timing in the QUIET-PASS queue; pending A/B against full (R9)',
   'preview.textureLod': 'cone, scale 1 (a full-pixel footprint at 1 spp, pbrt-v4 uses max(1/8, 1/sqrt(spp))): pending A/B (R9)',
   'preview.aovs': 'albedo + normal + viewZ for OIDN on the converged-ish frame (P2.34); the OIDN-small pipeline is P4.7',
+  'preview.reducedCorrection': 'match (D37, V710; #118, R1.v): the reduced adapter multiplies its Lambert base by the full albedo layering\'s fitted correction, so reduced secondary vertices stop reading up to +40% bright on a layered material (furnaces within 0.1%); text changes only where a layered table meets `materialLod: \'secondary\'`; the library default outside the presets stays \'none\'',
   'preview.limits': 'maxDepth 4, no Russian roulette: pending A/B (R3)',
   'preview.layered': 'D24 + D32: albedo layering, internal base, albedoCorrection texture (P2.32b: furnace <= 1.003, within 4% of the walk on the Tier 1 class B scenes); these are the library defaults since D32, the preset states them',
   'preview.volumes': 'V5.3 (media scenes only; every entry is an explicit caller value away from being off): trRoulette (grid media; unbiased, V1.1), forcedNee + equiangular (megakernel, homogeneous media, no `outputs`, `nee` on; unbiased, V305 / V309), densityFilter hardware (grid media only when `volumeGrid.format` is r16float / r8unorm; 8-bit filter weights, not bit-equal to manual), separateDepth (the cap below). Timings are provisional (QUIET-PASS); bias table in volumes.md 5b',
@@ -55,6 +58,7 @@ export const PT_MODE_NOTES: Readonly<Record<string, string>> = {
   'realtime.materialLod': 'as preview (R1)',
   'realtime.textureLod': 'as preview',
   'realtime.layered': 'as preview (D24 + P2.32b)',
+  'realtime.reducedCorrection': 'as preview (D37)',
   'realtime.scenePacking': 'as preview',
   'realtime.sampler': 'bluenoise (P4.1, V120): the passed texture, else the one shipped in the package (`loadBlueNoise`, S10). A/B in `realtime-check` (TASKS P4.1); both schedulers since P4.1b (V210)',
   'realtime.frame': 'per-frame outputs for the temporal filter (P4.1, V122); both schedulers since P4.1b (the wavefront: plain scheduler only, planes in the accumulator tail, V211); costs 7 planes of vec4 per pixel of write bandwidth (the 7th is the emission plane, P4.5a, V200); not timed yet (QUIET-PASS)',
@@ -68,11 +72,12 @@ export const PT_MODE_NOTES: Readonly<Record<string, string>> = {
 const LAYERED = { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'texture' } as const;
 
 const PRESETS: Record<PtMode, PtModePreset> = {
-  reference: { mode: 'reference', integrator: {}, layered: null, limits: null, volumes: null, scenePacking: null },
+  reference: { mode: 'reference', integrator: {}, layered: null, reducedCorrection: null, limits: null, volumes: null, scenePacking: null },
   preview: {
     mode: 'preview',
     integrator: { alphaPolicy: 'exact', alphaShadow: 'transmit', alphaTransmit: 0.45, materialLod: 'secondary', textureLod: 'cone', aovs: true },
     layered: LAYERED,
+    reducedCorrection: 'match',
     limits: { maxDepth: 4, rrStartDepth: 0, textureConeScale: 1, maxVolumeDepth: 256 },
     volumes: { trRoulette: true, forcedNee: true, equiangular: true, separateDepth: true },
     scenePacking: 'packed',
@@ -81,6 +86,7 @@ const PRESETS: Record<PtMode, PtModePreset> = {
     mode: 'realtime',
     integrator: { alphaPolicy: 'exact', alphaShadow: 'transmit', alphaTransmit: 0.45, materialLod: 'secondary', textureLod: 'cone', frame: true },
     layered: LAYERED,
+    reducedCorrection: 'match',
     limits: { maxDepth: 2, rrStartDepth: 0, textureConeScale: 1 },
     volumes: null,
     scenePacking: 'packed',
@@ -164,6 +170,8 @@ export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'meg
     const layered: Record<string, unknown> = { ...(materials.layered ?? {}) };
     for (const [k, v] of Object.entries(preset.layered)) if (layered[k] === undefined) layered[k] = v;
     merged.materials = { ...materials, layered };
+    // D37 (V710): the reduced adapter's base follows the full albedo layering's fitted correction (a caller's `reducedCorrection`, even 'none', wins). It changes text only where a layered table meets the reduced adapter.
+    if (preset.reducedCorrection && (materials as { reducedCorrection?: unknown }).reducedCorrection === undefined) (merged.materials as Record<string, unknown>).reducedCorrection = preset.reducedCorrection;
   }
   return { ...options, integrator: merged as PtIntegratorOptions } as T & { integrator?: PtIntegratorOptions };
 }

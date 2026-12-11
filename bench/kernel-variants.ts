@@ -1,7 +1,7 @@
 // The megakernel variants (Tier 0 / env / OpenPBR / textured) shared by `size-snapshot.ts` (Node, fixed caps) and the `kernel-compile` page
 // (browser, the device's caps). Browser-safe: no node:fs.
 import type { Caps, SceneCopyPacking } from '@pmndrs/raytracer';
-import { loadMtlxMaterial, mtlxProgramsWgsl, ptMegakernelWgsl, ptRestirBuild, ptWavefrontBuild } from '@pmndrs/pathtracer';
+import { loadMtlxMaterial, mtlxProgramsWgsl, ptApplyMode, ptMegakernelWgsl, ptRestirBuild, ptWavefrontBuild } from '@pmndrs/pathtracer';
 import { DOC_PROC, DOC_UV } from './scenes/ab/materialx-scenes.ts';
 
 /** R2b cutout shadow modes (`integrator.alphaShadow`), shared by the megakernel and wavefront variant lists. */
@@ -54,6 +54,12 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   }
   // V610: stochastic coat / transmission weight blend (new files only; the variants above are the byte-identity check).
   variants['pbr-albedo-wblend'] = () => mk(caps, { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' }, weightBlend: 'stochastic' } } } as never);
+  // D37 (V710): the preview / realtime presets set `reducedCorrection: 'match'` on a layered table (the reduced adapter's base follows the albedo correction). `-nocorr` is the text before the flip.
+  for (const mode of ['preview', 'realtime'] as const) {
+    const modeMat = (extra: object = {}) => ({ format: {}, layout, mode, integrator: { materials: { features: feat, layered: { layering: 'albedo' }, ...extra } } });
+    variants[`mode-${mode}-pbr-albedo`] = () => mk(caps, ptApplyMode(modeMat() as never));
+    variants[`mode-${mode}-pbr-albedo-nocorr`] = () => mk(caps, ptApplyMode(modeMat({ reducedCorrection: 'none' }) as never));
+  }
   // P2.32b: the fitted internal-base correction (lut: const array, texture: group 2 binding 10); the variants above stay byte-identical.
   for (const albedoCorrection of ['lut', 'texture'] as const) variants[`pbr-albedoInternal-corr-${albedoCorrection}`] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo', albedoBase: 'internal', albedoCorrection }) } as never);
   // Anisotropic metals (P2.26): the layout carries tangents and the material table has an anisotropic metal.
