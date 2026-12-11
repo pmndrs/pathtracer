@@ -99,6 +99,7 @@ needs choosing. Then `pnpm install` and `pnpm typecheck`.
 | W16 | **GPU mips on D3D12** (TASKS X5, D34) | `node bench/runner/run.ts --page downsampler-check --gpu nvidia` | Level 0 identical, levels 1+ within 2 codes of the CPU chain on both the render and buffer paths for sRGB; GPU vs CPU load time. D34 made GPU mips the default on M5 evidence only. |
 | W17 | **Bindless textures on real drivers** (TASKS P1.4c2a, DIVERGES V296-V297) | Chrome stable (the runner passes `--enable-unsafe-webgpu`; check `node bench/runner/run.ts --page caps --gpu nvidia` lists `chromium-experimental-sampling-resource-table`): `node bench/runner/run.ts --page bindless-check --gpu nvidia --args check=lookup,render scenes=tex-checker,tex-mask spp=16`, then the same with `--dawn vulkan --dawn-toggles allow_unsafe_apis,dump_shaders --verbose` and `--dawn d3d12 --dawn-toggles allow_unsafe_apis,dump_shaders --verbose` (grep the dump for `NonUniformResourceIndex` / `NonUniform`), then `--args check=lookup timing=1 rounds=8` on a quiet, cool card | `issues` 0 and `findings` 0 per backend (divergent and holed lookups equal to arrays; tex-checker / tex-mask images per-pixel identical); if findings appear, which backend and whether the shader dump lacks the non-uniform marker. Timing: `*_table_over_arrays` for coh / div on `fit` and `many` (provisional unless quiet). On the Mac (Canary 160) Metal fails compute passes with a table (render passes work and are correct, `check=fragment`) and SwiftShader takes lane 0's index, so this is the first compute verdict on real drivers. |
 | W18 | **Volume kernels on DXC** (volumes plan V1.8, TASKS V1.8) | See [W18](#w18-volume-kernels-on-dxc-v18) | The V1.8 row in TASKS filled in with the compile table, the runtime ratios and a one-line verdict. |
+| W19 | **Volume examples on the 3060 and the Intel iGPU** (GitHub issue #19, volumes plan V6 gate) | See [W19](#w19-volume-examples-on-the-3060-and-the-intel-igpu-issue-19) | cloud, fog and godrays: pass or fail on each GPU, time to a stable image, the adapter that Chrome picked. |
 
 ### W18: volume kernels on DXC (V1.8)
 
@@ -156,6 +157,24 @@ the Mac's 2.2x on D3D12, DXC is superlinear there.
 Record in TASKS V1.8: device, driver, Chrome version, load / temperature at start, the compile table (variant, bytes, cold min / median / max,
 warm, per-repeat list) for both sets, the step 4 ratios with `max_rel_pixel`, and the one-line verdict. Add any new Windows trap to CLAUDE.md
 ("Windows:" prefix).
+
+### W19: volume examples on the 3060 and the Intel iGPU (issue #19)
+
+**Why.** The V6 gate wants three catalog examples (`cloud`, `fog`, `godrays`) that converge in seconds with OIDN on the M5 and also run on an RTX 3060 and an Intel iGPU. The Mac half is done
+(godrays built, 2026-12-11; M5 numbers below); this is the Windows half. Do it in the same session as W18: the volume kernels are 45-59 KB of minified WGSL and the compile time on DXC is the open question there too.
+`godrays` streams Sponza (28 MB with textures) and the OIDN weights from jsDelivr, so the machine needs network.
+
+**Run, once per GPU** (real Chrome, not the app's browser pane; the default Chrome window and the pane both pick the Intel iGPU, so pin the 3060 in Windows Graphics settings -> Chrome -> High performance, or launch Chrome with the NVIDIA adapter chosen, and confirm on `chrome://gpu` which adapter is "Dawn D3D12"):
+1. `node scripts/examples-smoke.mjs --gpu --port <free> --only cloud,fog,godrays --timeout 900` with `CHROME_PATH=<chrome.exe>` and `PLAYWRIGHT_MODULE=<a node_modules/playwright>` (this repo has none). It passes an example when the image reaches its sample count with no NaN and no console error. Playwright's bundled Chromium fails every volume example (`enable subgroups`).
+2. Time to a stable image, by hand in the same Chrome: open `<server>/pathtracer/godrays/?oidnSpp=32` (then `cloud/`, `fog/`), and read `globalThis.__godrays.timing` (`secondsToOidn`, `oidnMs`) once `__godrays.oidnReady` is true; for `fog` and `cloud` note the seconds until `__progressive.samples` reaches 64 and the OIDN time from the page's stats. Repeat 3 times, quote min..max, and record the load (`Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage'` for a foreign process) and the GPU temperature at the start.
+3. Also with `?scale=0.5` on the Intel iGPU (its 960x540 default may not converge in seconds; say at which scale it does).
+
+**Expect.** Pass on the 3060. The Intel iGPU may fail on kernel size or time (a TDR, "Invalid ShaderModule"): record the error text and the scene (`godrays` is the biggest: textured Sponza, 58.6 KB).
+If `godrays` fails only on D3D12 compile time, run `--page kernel-compile` as in W18 step 1 and say which kernel; do not change the example to fit.
+
+**Record** in TASKS (V6.4b): device, driver, Chrome version, the adapter, pass / fail per example per GPU, the times, the loads. On a failure add the error and, if it is a shader limit, a DIVERGES row. Close issue #19 only after this.
+
+M5 Pro reference (Chrome 157, 960x540, 64 spp, 2 renderers for the split, load 6-15 so provisional): build 2-4 s, 64 spp + OIDN ready in 4.4-5 s; at 1280x720 and load 10-24: 17-25 s.
 
 | W17 | **D3D12 correctness sweep** (needs no quiet machine) | each check page in turn: `node bench/runner/run.ts --page <p> --gpu nvidia --load-wait 0 --timeout 1800000` for smoke, caps, scene-copy, trace-core, bsdf-check, shade-check, pt-check, layered-check, openpbr-check, lobe-oracle, lod-check, texture-check, vbuffer-check (~20 min), pt-outputs-check, realtime-check, wf-frame-check, wf-p5-check, rc-interval-check, materialx-check, restir-check (~13 min) | All pass after every sync (done 2026-11-19, TASKS W17); rerun after each merge of main, and on `--gpu intel` |
 
