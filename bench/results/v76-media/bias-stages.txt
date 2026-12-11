@@ -1,0 +1,37 @@
+# V7.6 (#27): where the real-time media chain loses 1-3%. static camera, hashed seeds (lowbias32 of 31000 + i), 256x256, maxDepth 12, split chain (frameMedia on by the library default, auto=1).
+# columns: mean over seeds of the stage mean (RGB) at frame f against the unfiltered stage's own mean over all frames and seeds (raw and emission plane), percent +- standard error over seeds
+# emissionT: the temporal emission history; restDen: denoised colour - emission history; denoised/ref: against our own plain render (fog 2048 spp, cloud 256 spp)
+## vol-cornell-fog, 16 seeds x 256 frames
+fog_reference_mean_luma 0.14769620522748103
+fog_bias_ref_mean 0.13368337978150777
+fog_bias_zero_raw 0.13364447250325345
+fog_bias_zero_emission 0.06740245612038177
+fog_bias_zero_restRaw 0.06624201638287174
+fog_bias_raw_vs_ref -0.00029104050419659355
+frame  emissionT/emission   restDen/restRaw     denoised/raw     denoised/ref   raw/zero   (pct, +-se)
+    1   +0.02±0.95    -1.64±0.38    -0.80±0.56    -0.83    -0.34
+    2   +0.43±0.60    -1.49±0.21    -0.52±0.34    -0.55    +0.83
+    4   -0.10±0.42    -4.49±0.16    -2.28±0.26    -2.30    -0.16
+    8   -0.33±0.28    -3.27±0.15    -1.79±0.19    -1.81    -0.47
+   16   -0.44±0.19    -1.98±0.10    -1.20±0.12    -1.23    +0.80
+   32   -0.42±0.18    -1.87±0.07    -1.14±0.10    -1.17    +0.27
+   64   -0.52±0.19    -2.00±0.12    -1.25±0.10    -1.28    +0.22
+  128   -0.31±0.14    -1.91±0.08    -1.10±0.08    -1.13    -0.63
+  256   -0.45±0.11    -1.91±0.11    -1.17±0.06    -1.20    -0.59
+
+## vol-vdb-wdas-cloud, 12 seeds x 128 frames
+cloud_reference_mean_luma 0.4222177611297866
+cloud_bias_ref_mean 0.4222177611297866
+cloud_bias_zero_raw 0.4223288016083631
+cloud_bias_zero_emission 0.30049193567996907
+cloud_bias_zero_restRaw 0.12183686592839406
+cloud_bias_raw_vs_ref 0.000262993385875987
+frame  emissionT/emission   restDen/restRaw     denoised/raw     denoised/ref   raw/zero   (pct, +-se)
+    1   +0.01±0.02    -7.16±0.85    -2.06±0.25    -2.03    -0.26
+    2   +0.01±0.01    -7.07±0.45    -2.04±0.13    -2.01    +0.05
+    4   -0.02±0.00   -10.75±0.30    -3.11±0.09    -3.09    +0.11
+    8   -0.01±0.00    -8.60±0.25    -2.49±0.07    -2.46    +0.16
+   16   -0.01±0.00    -7.12±0.23    -2.06±0.07    -2.04    +0.12
+   32   -0.01±0.00    -6.46±0.16    -1.87±0.05    -1.85    +0.45
+   64   -0.01±0.00    -6.77±0.22    -1.96±0.06    -1.94    +0.49
+  128   -0.02±0.00    -6.61±0.18    -1.92±0.05    -1.90    -0.13

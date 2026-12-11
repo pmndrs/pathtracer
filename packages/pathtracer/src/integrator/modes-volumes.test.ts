@@ -110,6 +110,20 @@ describe('realtime preset frameMedia (V7.5)', () => {
   it('an explicit caller value wins', () => {
     expect(rt({ volumes: homog, frameMedia: false }).frameMedia).toBe(false);
   });
+  it('V760: frame + volumes turn frameMedia on in the resolved options unless the caller says otherwise', () => {
+    const r = (o: object) => resolveIntegratorOptions(o as never).frameMedia;
+    expect(r({ frame: true, volumes: homog })).toBe(true);
+    expect(r({ frame: true, volumes: homog, frameMedia: false })).toBe(false);
+    expect(r({ frame: true, volumes: homog, frameEmission: 'none' })).toBe(false);
+    expect(r({ frame: true })).toBe(false);
+    expect(r({ volumes: homog })).toBe(false);
+  });
+  it('V760: the default kernel of frame + volumes is the explicit frameMedia kernel, byte for byte; an explicit false is the old one', () => {
+    const text = (integrator: object) => ptMegakernelBuild(caps, { format: {}, layout, integrator: { frame: true, volumes: homog, ...integrator, shortenNames: false } as never, shortenNames: false, minify: false } as never).code;
+    expect(text({})).toBe(text({ frameMedia: true }));
+    expect(text({ frameMedia: false })).not.toBe(text({}));
+    expect(text({})).toContain('gRay');
+  });
   it('the kernel compiles; the guide ray exists only with frameMedia, and the scatter point no longer sets the guides', () => {
     const build = (frameMedia: boolean) => ptMegakernelBuild(caps, { format: {}, layout, integrator: { ...(rt({ volumes: homog, frameMedia }) as object), shortenNames: false } as never, shortenNames: false, minify: false } as never).code;
     const on = build(true);

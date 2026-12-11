@@ -43,6 +43,8 @@ export interface MediaRigOptions {
   trackRaw?: boolean;
   /** SVGF options passed to the chain's denoiser (diagnostics). */
   denoiser?: Record<string, unknown>;
+  /** V760: build kernel B WITHOUT `frameMedia` (and without `emissionTemporal`), i.e. the library default for `frame` + `volumes`: it must equal the explicit `frameMedia: true` arm. */
+  autoSplit?: boolean;
 }
 
 export class MediaRig {
@@ -69,8 +71,8 @@ export class MediaRig {
         maxDepth: o.maxDepth,
         ...(o.denoiser ? { denoiser: o.denoiser } : {}),
         ...(share ? { shareDeviceWith: share } : {}),
-        adapter: { ...o.media, seed: o.seed, frameMedia: split },
-        emissionTemporal: split ? { alpha: o.alpha ?? 0.1, clip: o.clip ?? 0 } : false,
+        adapter: { ...o.media, seed: o.seed, ...(split && o.autoSplit ? {} : { frameMedia: split }) },
+        ...(split && o.autoSplit ? {} : { emissionTemporal: split ? { alpha: o.alpha ?? 0.1, clip: o.clip ?? 0 } : false }),
       });
     const a = kernels.includes('all') ? await mk(false) : undefined;
     const b = kernels.includes('split') ? await mk(true, a) : undefined;
@@ -102,6 +104,16 @@ export class MediaRig {
 
   async device(): Promise<GPUDevice[]> {
     return [this.a?.device, this.b?.device].filter((d): d is GPUDevice => !!d);
+  }
+
+  /** Stage images of the split kernel B for the bias hunt (V760): raw beauty, the raw emission plane, the temporal emission history, the denoised colour. */
+  async stages(): Promise<Record<'raw' | 'emission' | 'emissionTemporal' | 'denoised', MediaImg>> {
+    const s = this.b;
+    if (!s) throw new Error('stages: build the split kernel');
+    const arm = s.arm as unknown as { tex: Record<string, GPUTexture>; emisHist?: [GPUTexture, GPUTexture]; emisIndex: number };
+    const read = (t: GPUTexture) => readTextureRgba16f(s.device, t);
+    const hist = arm.emisHist ? (arm.emisHist[arm.emisIndex] as GPUTexture) : (arm.tex.emission as GPUTexture);
+    return { raw: await read(arm.tex.raw as GPUTexture), emission: await read(arm.tex.emission as GPUTexture), emissionTemporal: await read(hist), denoised: await read(s.arm.stage('denoised')) };
   }
 
   /** The image of an arm at the current frame (linear RGBA f32, render size). */

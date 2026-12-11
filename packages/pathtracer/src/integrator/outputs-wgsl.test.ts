@@ -44,7 +44,7 @@ describe('optional integrator outputs (R10 hooks, R4 counters, AOVs)', () => {
   it('volumes + frame (V5.1c): a first-vertex scatter writes the frame planes; wavefront and volumes.outputs refuse', () => {
     const media = [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }];
     const volumes = { media, materials: [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }] };
-    const k = mk({ volumes, frame: true }, false);
+    const k = mk({ volumes, frame: true, frameMedia: false }, false); // V760: frameMedia defaults on, the scatter-point guides are the explicit false path
     expect(k).toContain('fAlbedo = ptVolMedium(curMed).albedo');
     expect(k).toContain('fMotion = ptFrameMotion(pm)');
     expect(k).toContain('fPure = false;');
@@ -79,7 +79,7 @@ describe('optional integrator outputs (R10 hooks, R4 counters, AOVs)', () => {
     expect(on).toMatch(/if \(depth == 0u\) \{\s*fEmit \+= fAdd;/);
     const col = mk({ volumes, frame: true, frameMedia: true }, false);
     expect(col).toMatch(/if \(vertex == 0u\) \{\s*fEmit \+= mAdd;/);
-    const off = mk({ volumes: { ...volumes, forcedNee: true }, frame: true }, false);
+    const off = mk({ volumes: { ...volumes, forcedNee: true }, frame: true, frameMedia: false }, false);
     expect(off).not.toContain('mAdd');
     expect(off).not.toContain('fAdd');
     expect(() => mk({ volumes, frame: true, frameMedia: true, frameEmission: 'none' })).toThrow(/frameMedia/);
