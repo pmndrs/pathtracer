@@ -46,7 +46,7 @@ defineExample(async (ctx) => {
   let bound: GPUBuffer | null = null;
 
   const sceneFolder = pane.addFolder({ title: 'Scene' });
-  const picker = await scenePicker(ctx, sceneFolder, 'Toy Car', async (scene: GpuScene) => {
+  const picker = await scenePicker(ctx, sceneFolder, 'Cornell box', async (scene: GpuScene) => {
     // The module with rtShade is about 50 KB of WGSL: minify keeps it in the size class every backend compiles quickly.
     kernel = await TraceKernel.create(device, caps, scene, { label: 'shade', wgsl: WGSL, entryPoints: ['shade'], io: ioEntries(['uniform', 'write']), module: { shade: { flat: 'albedo' }, minify: true } });
     bound = null;

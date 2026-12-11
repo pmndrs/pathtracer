@@ -10,7 +10,7 @@ const gpuBox = document.getElementById('gpu')!;
 if (import.meta.env.DEV) (document.getElementById('docs-link') as HTMLAnchorElement).href = SITE_URL;
 
 // Card images: `examples/<category>/<slug>/thumb.webp` (written by `node scripts/examples-smoke.mjs --thumbs`), bundled with hashed URLs.
-const THUMBS = import.meta.glob<string>('./*/*/thumb.webp', { eager: true, query: '?url', import: 'default' });
+const THUMBS = import.meta.glob<string>('./**/thumb.webp', { eager: true, query: '?url', import: 'default' });
 
 let selected: CategoryId | 'all' = 'all';
 let features: ReadonlySet<string> | null = null;
