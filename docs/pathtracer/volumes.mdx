@@ -26,7 +26,7 @@ The kernel takes the media as an integrator option, `PtVolumeOptions`:
 | `materials` | One `PtMaterialVolume` per scene-copy material id: which media lie on its two sides. Ids past the end have no medium. |
 | `cameraMedium` | The medium id the camera starts in (a homogeneous medium). Default 0. |
 | `shadowTracking` | Shadow transmittance through a homogeneous medium: `'analytic'` (default, `exp(-sigma_t d)`, no noise) or `'ratio'` (ratio tracking, as pbrt). Grids always use ratio tracking. |
-| `majorant` | Grid media: `'global'` (default) or `'brick'`, a coarser grid of local maxima that cuts wasted steps in sparse volumes. |
+| `majorant` | Grid media: `'global'` (default), `'brick'` (a coarser grid of local maxima that cuts wasted steps in sparse volumes) or `'auto'` (decided once when the kernel is created: brick for a grid with at least 512 bricks, global otherwise; `majorantAuto: { by: 'cost' }` weighs how thick the medium is as well). |
 
 A medium (`PtMedium`) holds `sigmaT` (extinction per metre, RGB), `albedo` (scattering over extinction, per channel), `g` (the Henyey-Greenstein mean cosine, positive scatters forward) and an optional `grid`. `ptMediumFrom(sigmaA, sigmaS, phase, scale, grid)` builds one from absorption and scattering coefficients per metre, the way pbrt takes them. `phase` is a number (the Henyey-Greenstein `g`) or a phase object such as `{ type: 'mie', diameter: 20 }` or `{ type: 'hg2', g1, g2, w2 }`, which also sets the two-lobe `lobes`.
 

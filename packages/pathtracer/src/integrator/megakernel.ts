@@ -38,7 +38,7 @@ import { ptWarnVolumeCapRisk } from '../volume/cap-risk.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
 import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMultiGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
-import { PT_VOLUME_OUTPUT_VEC4, brickAtlasMemory, buildBrickAtlas, buildBrickAtlasSet, ptMediaGridResolutions, ptVolumeGridWithMajorant, ptDecodeVolumeOutputs, ptF16Bits, ptR8Bytes, ptTexelBound, type PtVolumeOutputs } from '../volume/volume.ts';
+import { PT_VOLUME_OUTPUT_VEC4, brickAtlasMemory, buildBrickAtlas, buildBrickAtlasSet, ptMediaGridResolutions, ptVolumeGridWithMajorant, ptResolveMajorantAuto, ptDecodeVolumeOutputs, ptF16Bits, ptR8Bytes, ptTexelBound, type PtVolumeOutputs } from '../volume/volume.ts';
 import { PT_SPEC_BINDING } from '../spectral/spectral-wgsl.ts';
 import { defaultRgb2SpecTable, rgb2SpecTexture, type Rgb2SpecTable } from '../spectral/rgb2spec.ts';
 import { PtRestirPasses, ptRestirUnsupported } from '../restir/restir.ts';
@@ -413,7 +413,7 @@ export class PtMegakernel {
   }
 
   static async create(device: GPUDevice, caps: Caps, requested: PtMegakernelOptions): Promise<PtMegakernel> {
-    const moded = ptApplyMode(requested);
+    const moded = ptResolveMajorantAuto(ptApplyMode(requested));
     const bn = moded.integrator?.sampler === 'bluenoise';
     // The `bluenoise` sampler (real-time mode) defaults to the texture shipped in the package.
     const withNoise = bn && !moded.blueNoise ? { ...moded, blueNoise: await loadBlueNoise() } : moded;
