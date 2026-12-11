@@ -91,6 +91,8 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['vol-grid-brick-stoch'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', densityFilter: 'stochastic' } } } as never);
   variants['vol-grid-brick-decomp'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', freeFlight: 'decomposition' } } } as never);
   // V4.1 / V4.2 forced in-scatter NEE (homogeneous segments only) and V4.4 `forcedGrid` (the same estimators on grid segments: the -fgrid rows).
+  // D38 (V720): the library default for a homogeneous medium (through `ptApplyMode`, as `PtMegakernel.create` does); the raw variants above stay the byte-identity check.
+  variants['vol-homogeneous-default'] = () => mk(caps, ptApplyMode({ format: {}, layout, integrator: { volumes: volHomog } } as never));
   variants['vol-homogeneous-forced'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volHomog, forcedNee: true } } } as never);
   variants['vol-homogeneous-equi'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volHomog, equiangular: true } } } as never);
   variants['vol-grid-forced'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, forcedNee: true } } } as never);

@@ -114,8 +114,9 @@ defineExample(async (ctx) => {
       cameraMedium: 1,
       // Density, albedo and g are uniforms (`setMedia`): the fog sliders do not recompile.
       runtimeParams: true,
-      ...(estimator !== 'plain' ? { forcedNee: true } : {}),
-      ...(estimator === 'equiangular' ? { equiangular: true } : {}),
+      // Spelled out both ways: forced + equiangular are the library default for a homogeneous medium (D38), so 'plain' has to switch them off.
+      forcedNee: estimator !== 'plain',
+      equiangular: estimator === 'equiangular',
     };
   };
   const note = document.createElement('div');

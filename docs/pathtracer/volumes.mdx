@@ -100,6 +100,17 @@ const pt = await PtMegakernel.create(device, caps, ptSceneOptions(scene, {
 
 The library takes a dense array only. Our bench converts OpenVDB files to one with WebVDB's `parseVdb` ([`vdb-grid.ts`](https://github.com/pmndrs/pathtracer/blob/main/bench/scenes/volumes/vdb-grid.ts)); a dense grid of a large sparse volume costs a lot of memory.
 
+## Forced in-scatter lighting (default for homogeneous media)
+
+A homogeneous medium on the [megakernel](/pathtracer/megakernel) uses two unbiased light-sampling tricks by default, in every mode:
+
+- `forcedNee`: every free-flight segment adds one light sample at a distance drawn along the segment, so light reaches a path even when it never collides in a thin medium.
+- `equiangular`: that distance is drawn around the light point (mixed 50/50 with the exponential), so a lamp inside fog stops being a 1/r² noise source.
+
+Both give the same mean image as the plain estimator and cost about 4 to 20% more per sample (best-effort, a quiet machine will settle it). At equal sample count the error against pbrt-v4 is lower on every scene measured; see the numbers in the project's `DECISIONS.md` (D38).
+
+They stay off where the kernel refuses them or the pair is unchecked: on the [wavefront](/pathtracer/wavefront), with a height medium, with `volumes.outputs`, with `nee: false`, with `frame`, `spectral` or `mediumStack`, and for scenes with only grid media (`forcedGrid` is a separate, opt-in setting). Set `forcedNee: false` and `equiangular: false` to get the plain estimator back (it needs no other change); a value you set always wins, and `forcedNee: false` also keeps `equiangular` off because it builds on the forced estimate. `marchSamples` stays at 1.
+
 ## Path rules
 
 - A scattering event in a medium counts as a path vertex for `maxDepth`, like a surface hit (pbrt's `volpath` rule).

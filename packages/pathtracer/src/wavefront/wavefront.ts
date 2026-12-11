@@ -22,7 +22,7 @@ import { ptFuzzTableF32 } from '../bsdf/fuzz.ts';
 import { PT_LAYER_CORR_BINDING, ptLayerCorrCreateTexture, ptLayerCorrLayoutEntry, ptLayerCorrNeedsTexture } from '../bsdf/layered-correction.ts';
 import { ptCameraBasis, type PtLookAtCamera } from '../integrator/camera.ts';
 import { PT_BLUENOISE_BINDING } from '../integrator/dimensions.ts';
-import { ptApplyMode, ptModePreset } from '../integrator/modes.ts';
+import { ptApplyMode, ptModeMaxVolumeDepth, ptModePreset } from '../integrator/modes.ts';
 import { PT_PARAMS_BYTES, ptMaskShadow, ptShadowNeedsScene, resolveIntegratorOptions, type PtIntegratorOptions } from '../integrator/integrator-wgsl.ts';
 import { PT_AOV_VEC4, PT_COUNTER_WORDS, PT_FRAME_PARAMS_BINDING, PT_FRAME_PARAMS_BYTES, PT_FRAME_PLANES, ptDecodeAovs, ptDecodeFrame, ptFrameBase, ptFrameTailBytes, ptHookWantsRadiance, ptOutputsWgsl, ptSummarizeCounters, type PtAovs, type PtCounters, type PtFrame } from '../integrator/outputs-wgsl.ts';
 import { PtRestirPasses, ptRestirUnsupported } from '../restir/restir.ts';
@@ -383,6 +383,8 @@ export class PtWavefront {
     // Same as the megakernel: a mode starts the path limits from its preset (`setLimits` replaces them).
     const lim = options.mode ? ptModePreset(options.mode).limits : null;
     if (lim) this.limits = { maxDepth: lim.maxDepth, ...(lim.rrStartDepth ? { rrStartDepth: lim.rrStartDepth } : {}), ...(lim.textureConeScale !== undefined ? { textureConeScale: lim.textureConeScale } : {}) };
+    const vcap = ptModeMaxVolumeDepth(options.mode, options.integrator?.volumes);
+    if (lim && vcap !== undefined) this.limits = { ...this.limits, maxVolumeDepth: vcap };
     this.pipelines = pipelines;
     this.layouts = layouts;
     this.kernelBytes = bytes;

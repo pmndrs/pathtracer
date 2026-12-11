@@ -50,7 +50,7 @@ export const PT_MODE_NOTES: Readonly<Record<string, string>> = {
   'preview.limits': 'maxDepth 4, no Russian roulette: pending A/B (R3)',
   'preview.layered': 'D24 + D32: albedo layering, internal base, albedoCorrection texture (P2.32b: furnace <= 1.003, within 4% of the walk on the Tier 1 class B scenes); these are the library defaults since D32, the preset states them',
   'preview.volumes': 'V5.3 (media scenes only; every entry is an explicit caller value away from being off): trRoulette (grid media; unbiased, V1.1), forcedNee + equiangular (megakernel, homogeneous media, no `outputs`, `nee` on; unbiased, V305 / V309), forcedGrid (D40, V744: grid media, only when the scene has point or spot lights (`integrator.punctual`), both schedulers; equal-time A/B in the QUIET-PASS queue; the density proposal stays opt-in), densityFilter hardware (grid media only when `volumeGrid.format` is r16float / r8unorm; 8-bit filter weights, not bit-equal to manual), separateDepth (the cap below). Timings are provisional (QUIET-PASS); bias table in volumes.md 5b',
-  'preview.maxVolumeDepth': '256 scatters per path with surfaces at their own `maxDepth` (V303, V5.3 A/B at 256 spp, provisional load 9-12): BIASED dark on thick high-albedo clouds: sphere g 0.85 albedo 0.99 t 50 -0.20% (same as 512), sphere g 0.8 albedo 1 t 200 -2.96% (64: -4.31% / -11.99%, 128: -0.61% / -6.84%); grid cloud and Cornell smoke (scene depth <= 40) unaffected. A caller\'s `setLimits` decides; the preset only names it (`ptModePreset(\'preview\').limits.maxVolumeDepth`; the bench adapter applies it unless `pt_maxvoldepth` is given)',
+  'preview.maxVolumeDepth': 'D38 / #15: 256 for every medium; `PT_PREVIEW_WHITE_MEDIUM_CAP` (media with albedo >= 0.999, `ptModeMaxVolumeDepth`) is also 256 until the quiet pass times it (converged-referenced: cap 256 -6.9%, 1024 -1.9% on the g0.8 albedo-1 tau-200 sphere, 1024 costs 3.7x the time per sample, best effort; a caller raises it with `setLimits`). 256 scatters per path with surfaces at their own `maxDepth` (V303, V5.3 A/B at 256 spp, provisional load 9-12): BIASED dark on thick high-albedo clouds: sphere g 0.85 albedo 0.99 t 50 -0.20% (same as 512), sphere g 0.8 albedo 1 t 200 -2.96% (64: -4.31% / -11.99%, 128: -0.61% / -6.84%); grid cloud and Cornell smoke (scene depth <= 40) unaffected. A caller\'s `setLimits` decides; the preset only names it (`ptModePreset(\'preview\').limits.maxVolumeDepth`; the bench adapter applies it unless `pt_maxvoldepth` is given)',
   'preview.scenePacking': 'packed: P3.11, one storage buffer less in every kernel, per-pixel identical images; the library default since D32 (provisional: Sponza a wash, Cornell megakernel +2%; the optional quiet pass confirms)',
   'realtime.alphaPolicy': 'as preview (D31: exact + transmit; max speed `alphaPolicy: \'opaqueShadow\'`)',
   'realtime.alphaShadow': 'as preview (D31)',
@@ -104,6 +104,21 @@ export function ptModeNotes(mode: PtMode): Array<[string, string]> {
   return Object.entries(PT_MODE_NOTES).filter(([k]) => k.startsWith(`${mode}.`));
 }
 
+/** D38 / issue #15: the `preview` scatter cap for media whose every channel has albedo >= 0.999 (white clouds, where the 256 cap darkens most: -6.9% against the converged value on a g 0.8 / albedo 1 / tau 200 sphere, -1.9% at 1024, at 3.7x the time per sample). Kept at 256 until the QUIET-PASS row decides; the rule stays so raising it is one constant. */
+export const PT_PREVIEW_WHITE_MEDIUM_CAP = 256;
+export const PT_WHITE_ALBEDO = 0.999;
+
+/**
+ * The medium scatter cap a mode starts with (`limits.maxVolumeDepth`) for a scene with these media, or undefined (no mode cap). `preview`: 256, or `PT_PREVIEW_WHITE_MEDIUM_CAP` (also 256 for now) when every medium is white (albedo >= 0.999 in all channels).
+ * Only meaningful with `volumes.separateDepth` (the preview preset turns it on); a later `setLimits` replaces it.
+ */
+export function ptModeMaxVolumeDepth(mode: PtMode | undefined, volumes: PtVolumeOptions | null | undefined): number | undefined {
+  const cap = mode ? ptModePreset(mode).limits?.maxVolumeDepth : undefined;
+  if (cap === undefined || !volumes?.separateDepth) return cap;
+  if (mode === 'preview' && volumes.media.length > 0 && volumes.media.every((m) => m.albedo.every((a) => a >= PT_WHITE_ALBEDO))) return Math.max(cap, PT_PREVIEW_WHITE_MEDIUM_CAP);
+  return cap;
+}
+
 export interface PtModeOptions {
   mode?: PtMode;
   integrator?: PtIntegratorOptions;
@@ -117,6 +132,29 @@ export interface PtModeOptions {
  * same object when there is no mode.
  */
 export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T & { integrator?: PtIntegratorOptions } {
+  return ptApplyMediaDefaults(ptApplyModePreset(options, scheduler), scheduler);
+}
+
+/**
+ * D38 (V720, issue #26 option B): forced in-scatter NEE + equiangular distance sampling are ON by default for homogeneous media, in every mode (the `preview` preset already did this).
+ * Only where the kernel accepts them and the pair has been checked: megakernel (the wavefront refuses both: `ptwfUnsupported`), `nee` not off, no height medium, no `volumes.outputs`,
+ * not combined with `frame` (real-time frames), `spectral` or `mediumStack` (unmeasured). A caller's explicit value (even `false`) always wins; an explicit `forcedNee: false` also keeps
+ * `equiangular` off (it implies forced). `marchSamples` stays 1. Returns the same object when nothing changes.
+ */
+export function ptApplyMediaDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T {
+  const integrator = options.integrator;
+  const vol = integrator?.volumes;
+  if (!integrator || !vol || scheduler !== 'megakernel') return options;
+  const homogeneous = vol.media.some((m) => !m.grid && !m.height) && !vol.media.some((m) => m.height);
+  if (!homogeneous || vol.outputs || integrator.nee === false || integrator.frame || integrator.spectral || vol.mediumStack) return options;
+  const forced = vol.forcedNee === undefined;
+  const equi = vol.equiangular === undefined && vol.forcedNee !== false;
+  if (!forced && !equi) return options;
+  const volumes = { ...vol, ...(forced ? { forcedNee: true } : {}), ...(equi ? { equiangular: true } : {}) };
+  return { ...options, integrator: { ...integrator, volumes } };
+}
+
+function ptApplyModePreset<T extends PtModeOptions>(options: T, scheduler: 'megakernel' | 'wavefront'): T & { integrator?: PtIntegratorOptions } {
   if (!options.mode) return options;
   const preset = ptModePreset(options.mode);
   const merged: Record<string, unknown> = { ...(options.integrator ?? {}) };

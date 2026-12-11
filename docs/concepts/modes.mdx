@@ -40,6 +40,29 @@ What the settings do:
 
 The settings that came from measurements are documented with their status in `PT_MODE_NOTES` (`ptModeNotes(mode)` returns one mode's entries), so a page can print what a mode means.
 
+## Scenes with media
+
+A scene with [participating media](/pathtracer/volumes) gets a few more settings in `preview`. They only fill keys you left unset and never turn on a combination the kernel refuses:
+
+| Setting | `preview` adds | When |
+| --- | --- | --- |
+| `volumes.forcedNee`, `volumes.equiangular` | on | homogeneous media on the megakernel, `nee` on, no `volumes.outputs`. (Since D38 these are the default for homogeneous media in every mode, so `reference` has them too.) |
+| `volumes.trRoulette` | on | grid media |
+| `volumes.densityFilter` | `'hardware'` | grid media stored as `r16float` or `r8unorm` |
+| `volumes.separateDepth` with `limits.maxVolumeDepth` | on, 256 | any medium: scatter events get their own cap per path, and surfaces keep `maxDepth` |
+
+The first three are unbiased. **The scatter cap is the one biased choice.** A path that reaches the cap inside a thick, high-albedo medium is cut off and its energy is lost, so the image is darker than the converged one. Measured on a sphere of medium under a sun and sky (the number is the change of the image mean):
+
+| Medium | cap 64 | cap 128 | cap 256 | cap 1024 |
+| --- | --- | --- | --- | --- |
+| g 0.85, albedo 0.99, optical diameter 50 (vs pbrt-v4, depth 512) | -4.31% | -0.61% | -0.20% | (not measured) |
+| g 0.8, albedo 1, optical diameter 200 (vs pbrt-v4, depth 512) | -11.99% | -6.84% | -2.96% | +2.4% |
+| same, vs the uncapped render (cap 4096 = 16000) | | | -6.9% | -1.9% |
+
+The pbrt-v4 and Mitsuba references stop at 512 vertices themselves, so on the albedo-1 sphere they read 4.1% below the uncapped value; that is why cap 1024 sits above them. Raising the cap from 256 to 1024 removes about 73% of the white sphere's bias but costs about 3.7 times the time per sample on that scene (best effort, loaded machine; the quiet pass will settle it), because the long paths are exactly the ones that reach the cap. Clouds, grid media and a Cornell box of smoke (scene depth up to 40) are not affected. `reference` mode has no separate cap: scatters count toward `maxDepth` as they always did.
+
+To pick your own cap, call `setLimits({ maxDepth, maxVolumeDepth })` after `create`; your value replaces the preset's. `ptModeMaxVolumeDepth(mode, volumes)` returns what a mode would use.
+
 ## Your options win
 
 A preset only fills keys you left `undefined`. Anything you set explicitly stays:

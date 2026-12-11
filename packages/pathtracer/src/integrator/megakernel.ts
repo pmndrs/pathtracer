@@ -32,7 +32,7 @@ import { ptFuzzWgsl } from '../bsdf/fuzz-wgsl.ts';
 import { ptThinFilmWgsl } from '../bsdf/thinfilm-wgsl.ts';
 import { ptCameraBasis, type PtLookAtCamera } from './camera.ts';
 import { PT_BLUENOISE_BINDING, ptSamplerWgsl } from './dimensions.ts';
-import { ptApplyMode, ptModePreset, type PtMode } from './modes.ts';
+import { ptApplyMode, ptModeMaxVolumeDepth, ptModePreset, type PtMode } from './modes.ts';
 import { PT_VBUFFER_BINDING, ptVbufferWgsl } from './vbuffer.ts';
 import { ptWarnVolumeCapRisk } from '../volume/cap-risk.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
@@ -400,6 +400,8 @@ export class PtMegakernel {
     if (options.mode) {
       const lim = ptModePreset(options.mode).limits;
       if (lim) this.limits = { maxDepth: lim.maxDepth, ...(lim.rrStartDepth ? { rrStartDepth: lim.rrStartDepth } : {}), ...(lim.textureConeScale !== undefined ? { textureConeScale: lim.textureConeScale } : {}) };
+      const vcap = ptModeMaxVolumeDepth(options.mode, options.integrator?.volumes);
+      if (vcap !== undefined) this.limits = { ...this.limits, maxVolumeDepth: vcap };
     }
     this.pipeline = pipeline;
     this.walkLayout = layouts[0] as GPUBindGroupLayout;
