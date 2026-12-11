@@ -26,7 +26,7 @@
  * Not yet (P3.3+): compaction, octant binning, material sorting, subgroup-aggregated appends. Refill and layers (P3.2) are the `PtwfConfig` variants of the
  * kernels: inline refill restarts a finished slot in the shade kernel, batch refill dispatches the camera kernel over the film from the args kernel's decision.
  */
-import { PT_ESCAPED_WGSL, ptCutoffWgsl, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
+import { PT_ESCAPED_WGSL, ptCutoffWgsl, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptRisSelectWgsl, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
 import { PT_COUNTER, ptCountersWgsl, ptFrameAddWgsl, ptHookVertexExpr, ptHooksWgsl, ptHookWantsRadiance } from '../integrator/outputs-wgsl.ts';
 import { PT_RESTIR_OCT_WGSL, PT_RESTIR_SHADE_BINDING, PT_RESTIR_UNPACK_WGSL } from '../restir/restir-wgsl.ts';
 import { PT_RESTIR_GI_SHADE_BINDING, ptRestirGiShadeWgsl } from '../restir/restir-gi-wgsl.ts';
@@ -1007,7 +1007,7 @@ ${vol ? `    med: u32,
 // ptSampleLd of the megakernel up to the visibility test: returns the unoccluded contribution and the shadow ray.
 fn ptwfSampleLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: PtBsdfParams, pixelSeed: u32, sampleIndex: u32, vertex: u32${vol ? ', medIn: u32, medOut: u32' : ''}) -> PtwfLd {
     let none = PtwfLd(false, vec3f(0.0), RtRay(vec3f(0.0), 0.0, vec3f(0.0, 0.0, 1.0), 0.0)${vol ? ', 0u' : ''});
-    let selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
+${o.secondaryRis > 0 ? ptRisSelectWgsl(o, evalFn, 'none') : `    let selectU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_SELECT_COMPONENT)).x;
     let pointU = ptSample2D(pixelSeed, sampleIndex, ptVertexPair(vertex, PT_SLOT_LIGHT_POINT));
     let pick = ${o.lightGrid ? 'rtSampleLightAt(selectU, p)' : o.lightTree ? 'rtSampleLightTree(selectU, p)' : 'rtSampleLight(selectU)'};
     if (pick.index == RT_NONE || !(pick.pmf > 0.0)) {
@@ -1026,7 +1026,7 @@ fn ptwfSampleLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: P
     if (!(ptMax3(f) > 0.0)) {
         return none;
     }
-    let origin = ptOffsetOriginErr(p, ptSideNormal(ng, li.wi), pe);
+`}    let origin = ptOffsetOriginErr(p, ptSideNormal(ng, li.wi), pe);
     var ray: RtRay;
     if (li.distance < 1.0e30) {
         let end = ptOffsetOriginScene(li.point, ptSideNormal(li.normal, -li.wi));
@@ -1034,12 +1034,12 @@ fn ptwfSampleLd(p: vec3f, pe: vec3f, ng: vec3f, frame: PtFrame, wo: vec3f, bp: P
     } else {
         ray = RtRay(origin, 0.0, li.wi, PT_FAR);
     }
-    let pl = pick.pmf * li.pdf;
+    let pl = ${o.secondaryRis > 0 ? 'bPmf' : 'pick.pmf'} * li.pdf;
     var w = 1.0;
     if (!li.delta) {
         w = ptMis(pl, e.pdf);
     }
-    return PtwfLd(true, ${radianceOf} * f * (w / pl), ray${vol ? ', select(medOut, medIn, dot(li.wi, ng) < 0.0)' : ''});
+    return PtwfLd(true, ${radianceOf} * f * (w ${o.secondaryRis > 0 ? '* risW' : '/ pl'}), ray${vol ? ', select(medOut, medIn, dot(li.wi, ng) < 0.0)' : ''});
 }
 ${vol ? `
 // ptSampleLdMedium of the megakernel up to the transmittance: the unoccluded contribution of a light sample at a scattering vertex inside medium \`id\` (phase function times light), and its shadow ray.

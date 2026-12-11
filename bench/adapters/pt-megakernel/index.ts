@@ -406,6 +406,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         lightSelection: lightSelectionName(settings.lightSelection ?? DEFAULT_LIGHT_SELECTION),
         ...(settings.texEmitters && settings.texEmitters !== 'off' ? { texEmitters: settings.texEmitters, ...(settings.texEmitterGrid ? { texEmitterGrid: settings.texEmitterGrid } : {}) } : {}),
         ...(settings.lightSelection === 'grid' ? { lightGrid: JSON.stringify(settings.lightGridOptions ?? {}) } : {}),
+        ...(settings.secondaryRis ? { secondaryRis: settings.secondaryRis } : {}),
         ...(settings.lightSampler === 'guide' ? { lightSampler: 'guide', ...(settings.guideBuckets ? { guideBuckets: settings.guideBuckets } : {}) } : {}),
         textureLod: settings.textureLod ?? 0,
         layering: settings.layering ?? 'stochastic',

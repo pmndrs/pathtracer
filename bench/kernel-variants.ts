@@ -140,6 +140,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   // R5: the light grid selection (`lightSelection: 'grid'` scene copy): `rtSampleLightAt` / `rtLightPmfAt` in the NEE and the MIS term.
   variants['light-grid'] = () => mk(caps, { format: {}, layout, integrator: { lightGrid: true } });
   variants['light-grid-env'] = () => mk(caps, { format: {}, layout, integrator: { lightGrid: true, envMap: true, envSampling: 'importance' } });
+  // P4.2f: RIS at secondary vertices (`integrator.secondaryRis` M candidates; default 0 = every other kernel byte-identical).
+  variants['secondary-ris-4'] = () => mk(caps, { format: {}, layout, integrator: { secondaryRis: 4 } });
+  variants['secondary-ris-grid-4'] = () => mk(caps, { format: {}, layout, integrator: { secondaryRis: 4, lightGrid: true } });
   return variants;
 }
 
@@ -207,6 +210,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     // P4.1c: R1 (`materialLod: 'secondary'`) x cone texture LOD x alpha MASK: the intersect kernel's cutout test takes the widened footprint of depth >= N (`PtwfConfig.lodTexDepth`); the other kernels are the plain `tex-mask` text.
     'tex-mask-cone-lod': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', materialLod: 'secondary' } },
     'rt-light-grid': { format: {}, layout, integrator: { lightGrid: true } },
+    'rt-secondary-ris-4': { format: {}, layout, integrator: { secondaryRis: 4 } },
     'rt-frame': { format: {}, layout, integrator: { frame: true } },
     'rt-frame-bluenoise': { format: {}, layout, integrator: { frame: true, sampler: 'bluenoise' } },
     'rt-restir': { format: {}, layout, integrator: { restir: { bias: 'unbiased' } } },
