@@ -62,6 +62,19 @@ export function airyReflectance(s: FilmStack, cosTheta: number, lambdaNm: number
   return 0.5 * (total(rs) + total(rp));
 }
 
+/** Linear Rec.709 RGB of any reflectance spectrum `R(lambda nm)` under D65 (constant spectrum c -> (c, c, c)). */
+export function spectrumRgb(reflectance: (lambdaNm: number) => number): [number, number, number] {
+  const xyz = [0, 0, 0];
+  const white = [0, 0, 0];
+  for (const [l, x, y, z, d] of CIE_1931_D65) {
+    const R = reflectance(l);
+    xyz[0]! += R * d * x; xyz[1]! += R * d * y; xyz[2]! += R * d * z;
+    white[0]! += d * x; white[1]! += d * y; white[2]! += d * z;
+  }
+  const m = (v: number[], r: number): number => (XYZ_TO_REC709[r * 3] as number) * (v[0] as number) + (XYZ_TO_REC709[r * 3 + 1] as number) * (v[1] as number) + (XYZ_TO_REC709[r * 3 + 2] as number) * (v[2] as number);
+  return [0, 1, 2].map((r) => m(xyz, r) / m(white, r)) as [number, number, number];
+}
+
 /** Linear Rec.709 RGB of the stack's reflectance spectrum under D65 (constant spectrum c -> (c, c, c)). */
 export function airyRgb(s: FilmStack, cosTheta: number): [number, number, number] {
   const xyz = [0, 0, 0];

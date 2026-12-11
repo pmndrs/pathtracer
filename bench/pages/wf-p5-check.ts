@@ -114,6 +114,9 @@ const CASES: Record<string, Case> = {
   'dispersion-prism': { scene: 'dispersion-prism', settings: SPECTRAL },
   'dispersion-test': { scene: 'DispersionTest-notex', settings: SPECTRAL },
   'metal-rough': { scene: 'MetalRoughSpheresNoTextures', settings: SPECTRAL },
+  // V630: the coat interface at the hero IOR (coated diffuse, rough coat and coated metal; the adapter default is the stochastic walk, 'albedo' the analytic layering)
+  'dispersive-coat': { scene: 'dispersive-coat', settings: { spectral: { dispersiveCoat: true } } },
+  'dispersive-coat-albedo': { scene: 'dispersive-coat', settings: { spectral: { dispersiveCoat: true }, layering: 'albedo' } },
   // P5.s6: the exact Airy thin film per wavelength (spectral + thinFilm); the film needs albedo layering (the adapter's stochastic default falls back)
   'film-spheres': { scene: 'IridescenceDielectricSpheres-slice', settings: { ...SPECTRAL, layering: 'albedo' } },
   // the same scene in RGB (no spectral) and with spectral but no dispersion: separates a deep-path chaos of the scene from the spectral port (a 1-ulp difference flips a discrete choice)

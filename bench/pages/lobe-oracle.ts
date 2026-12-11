@@ -19,8 +19,8 @@ import type { AdapterSummary } from '../runner/contract.ts';
 import { getArgs, numberArg, reportError, reportResult } from '../runner/page-client.ts';
 import type { OpenPbrParams, SceneDesc } from '../scenes/schema.ts';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
-import { airyRgb } from '../metrics/thinfilm-airy.ts';
-import { ptGgxD, ptGgxG } from '@pmndrs/pathtracer';
+import { airyRgb, spectrumRgb } from '../metrics/thinfilm-airy.ts';
+import { ptGgxD, ptGgxG, iorAt } from '@pmndrs/pathtracer';
 
 const problems: string[] = [];
 const metrics: Record<string, number> = {};
@@ -285,6 +285,51 @@ async function checkFilm(spp: number, tol: number, spectral: boolean): Promise<v
   }
 }
 
+// ---- dispersive coat (V630) -------------------------------------------------------------------------------------------------
+// A smooth coat over a black base is one delta reflection: the pixel is the coat's Fresnel, per wavelength n(l) of the Cauchy law (the same law as `iorAt`), integrated under D65.
+interface CoatCase { name: string; ior: number; abbe: number; dispersive: boolean }
+const COAT_CASES: CoatCase[] = [
+  { name: 'n1.5-abbe20', ior: 1.5, abbe: 20, dispersive: true },
+  { name: 'n2.4-abbe5', ior: 2.4, abbe: 5, dispersive: true },
+  { name: 'n2.4-abbe5-off', ior: 2.4, abbe: 5, dispersive: false }, // option off: the coat keeps its scalar IOR (n_d), so the spectrum is flat
+];
+
+async function checkCoat(spp: number, tol: number): Promise<void> {
+  const size = 96;
+  const bins = 48;
+  for (const c of COAT_CASES) {
+    const adapter = new PtMegakernelAdapter({ layering: 'albedo', spectral: c.dispersive ? { dispersiveCoat: true } : true });
+    await adapter.load(sphereScene(`coat-${c.name}`, { baseWeight: 0, baseColor: [0, 0, 0], specularRoughness: 0, specularIor: 1.5, coatWeight: 1, coatRoughness: 0, coatIor: c.ior, transmissionDispersionScale: 1, transmissionDispersionAbbeNumber: c.abbe }, size));
+    const result = await adapter.render({ spp });
+    const g = binImage(result.image.data, size, bins);
+    const disp = 20 / c.abbe;
+    let worst = 0;
+    let sum = 0;
+    let n = 0;
+    let spread = 0; // |b - r| of the expectation: how much colour the test can see
+    for (let b = 0; b < bins; b++) {
+      if ((g.count[b] as number) < 10 || (g.mu[b] as number) < 0.2) continue;
+      const mu = g.mu[b] as number;
+      const want = c.dispersive ? spectrumRgb((l) => fresnelPlain(mu, iorAt(c.ior, disp, l))) : ([0, 1, 2].map(() => fresnelPlain(mu, c.ior)) as [number, number, number]);
+      spread = Math.max(spread, Math.abs((want[2] as number) - (want[0] as number)));
+      for (let k = 0; k < 3; k++) {
+        const err = Math.abs((g.rgb[b] as number[])[k]! - (want[k] as number));
+        worst = Math.max(worst, err);
+        sum += err;
+        n++;
+      }
+    }
+    metrics[`coat_${c.name}_max_abs`] = worst;
+    metrics[`coat_${c.name}_mean_abs`] = sum / Math.max(1, n);
+    metrics[`coat_${c.name}_expected_b_minus_r`] = spread;
+    if (sum / Math.max(1, n) > tol || worst > 2 * tol) {
+      metrics[`coat_${c.name}_mismatch`] = 1;
+      note(`coat ${c.name}: mean abs err ${(sum / Math.max(1, n)).toFixed(4)}, max ${worst.toFixed(4)} > ${tol}`);
+    } else metrics[`coat_${c.name}_mismatch`] = 0;
+    adapter.dispose();
+  }
+}
+
 try {
   const args = getArgs();
   const spp = numberArg(args, 'spp', 256);
@@ -296,6 +341,7 @@ try {
   adapterSummary = summarizeAdapter(gpu);
   if (numberArg(args, 'fuzz', 1)) await checkFuzz(spp, bins, numberArg(args, 'tol', 0.02));
   if (numberArg(args, 'film', 1)) await checkFilm(spp, numberArg(args, 'filmtol', 0.012), !!numberArg(args, 'spectral', 0));
+  if (numberArg(args, 'coat', 0)) await checkCoat(spp, numberArg(args, 'coattol', 0.006));
   const total = Object.entries(metrics).filter(([k]) => k.endsWith('_mismatch')).reduce((sum, [, v]) => sum + v, 0);
   reportResult({ scene: 'lobe-oracle', renderer: 'ours', config: { spp, bins, spectral: numberArg(args, 'spectral', 0) }, valid: total === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } }, { adapter: adapterSummary, deviceErrors: [] });
   if (total > 0) throw new Error(`lobe-oracle: ${total} mismatches. First:\n${problems.join('\n')}`);

@@ -68,6 +68,11 @@ reads it (it is not a member of the WGSL `RtMaterial`: that struct is in every k
 (`beta *= (3, 0, 0)`; pbrt's `TerminateSecondary`), so the 3-lane average is the hero's single-wavelength estimate. Radiance already gathered before that
 hit keeps its three lanes. A kernel built with `dispersion: false` has none of this code (`spectral: { dispersion: false }`).
 
+Dispersive coat (V630, `spectral: { dispersiveCoat: true }`, off by default): the same law applies to `coatIor` (`ptSpecMaterial` writes `m.coatIor = ptSpecIor(m.coatIor, d)` next to `m.ior`), so the layered
+interface of a coated dielectric or coated metal (V256 kept it scalar) has a per-wavelength Fresnel and refraction; `RtMaterial.dispersion` is the one dispersion value of the material (OpenPBR's
+`transmission_dispersion_*`). The wavefront shares `ptSpecMaterial` and the hero-termination block, so it needed no code. Checks: `--page lobe-oracle --args fuzz=0 film=0 coat=1` (smooth coat over a black base =
+the Fresnel spectrum under D65, closed form `spectrumRgb` of `bench/metrics/thinfilm-airy.ts`), scene `dispersive-coat` against pbrt (`spectrum interface.eta`), `wf-p5-check` cases `dispersive-coat[-albedo]`.
+
 ## 6. Media and layers in the spectral mode
 
 An absorbing interior (`transmissionDepth > 0`) follows pbrt: the RGB sigma (`-ln(color) / depth`) is uplifted as an *unbounded* spectrum and exponentiated

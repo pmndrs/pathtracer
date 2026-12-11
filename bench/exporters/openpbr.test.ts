@@ -114,6 +114,14 @@ describe('pbrt openpbr', () => {
     expect(eta(590)).toBeCloseTo(cauchyFit(1.5, 20).eta(590), 5);
     expect(notes.join('')).toMatch(/Cauchy/);
   });
+  it('a coat interface follows the material dispersion (V630): spectrum eta / interface.eta at the coat IOR', () => {
+    const diffuse = pbrt({ coatWeight: 1, coatIor: 2.4, transmissionDispersionScale: 1, transmissionDispersionAbbeNumber: 5 }).text;
+    const pairs = /"spectrum eta" \[ ([^\]]+) \]/.exec(diffuse)![1]!.trim().split(/\s+/).map(Number);
+    expect(pairs[pairs.indexOf(590) + 1]).toBeCloseTo(cauchyFit(2.4, 5).eta(590), 5);
+    expect(diffuse).toMatch(/coateddiffuse/);
+    expect(pbrt({ coatWeight: 1, coatIor: 2.4, baseMetalness: 1, transmissionDispersionScale: 1, transmissionDispersionAbbeNumber: 5 }).text).toMatch(/"spectrum interface\.eta" \[/);
+    expect(pbrt({ coatWeight: 1, coatIor: 2.4 }).text).toContain('"float eta" 2.4');
+  });
   it('emission -> AreaLightSource L = luminance x colour, two-sided only on request; both mesh and material emission throw', () => {
     const t = pbrt({ emissionLuminance: 3, emissionColor: [1, 0.5, 0.25] }).text;
     expect(t).toContain('AreaLightSource "diffuse" "rgb L" [ 3.0 1.5 0.75 ] "bool twosided" false');

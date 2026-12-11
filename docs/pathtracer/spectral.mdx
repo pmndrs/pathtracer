@@ -32,6 +32,7 @@ const pt = await PtMegakernel.create(device, caps, ptSceneOptions(scene, {
 | --- | --- | --- |
 | `res` | `64` | Resolution of the RGB-to-spectrum table per axis (10 to 128). Must match the table you pass. |
 | `dispersion` | `true` | Compile the wavelength-dependent IOR. `false` leaves it out of the kernel. |
+| `dispersiveCoat` | `false` | The coat (clear coat over a dielectric or a metal) follows the same Cauchy law as the glass, using the material's `dispersion`: the coat Fresnel is per wavelength. Needs `dispersion`. Off, a coat keeps its scalar IOR. |
 
 `spectral: true` means `{ res: 64, dispersion: true }`. Both schedulers support it.
 
@@ -66,6 +67,8 @@ Without the `spectralTable` option, `create` fits the default table itself. Fit 
 ## Dispersion
 
 A dielectric with `dispersion > 0` in its material has an IOR that follows a Cauchy law through its `ior` at 587.56 nm. `dispersion` is the `KHR_materials_dispersion` value, 20 divided by the Abbe number: ordinary glass is 0.3 to 1, dense flint about 2. `loadGltf` reads it from the extension; scene materials take it as `dispersion` (stored up to 8). Outside spectral mode it is ignored.
+
+A coat interface is not dispersive unless you set `spectral: { dispersiveCoat: true }`; then the material's `dispersion` also applies to `coatIor`, so a high-index, strongly dispersive coat tints its reflection (pbrt's `coateddiffuse` and `coatedconductor` do the same with a spectral `eta`).
 
 At a dispersive refraction the path keeps only its hero wavelength: the other two are dropped and the hero's weight is tripled. Dispersive glass is therefore noisier than plain glass.
 

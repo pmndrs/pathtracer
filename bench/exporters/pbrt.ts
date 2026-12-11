@@ -145,7 +145,7 @@ export function pbrtOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx): 
     if (m.coatWeight > 0) {
       const coated = add('coatedconductor', {
         type: 'coatedconductor',
-        params: `${reflectance()} ${rough('conductor.', d.alphaU, d.alphaV)} ${f('interface.roughness', d.coatAlpha)} ${f('interface.eta', m.coatIor)} "float thickness" ${LAYERED_THICKNESS} ${layer} "bool remaproughness" false`,
+        params: `${reflectance()} ${rough('conductor.', d.alphaU, d.alphaV)} ${f('interface.roughness', d.coatAlpha)} ${etaParam(m.coatIor, 'interface.eta')} "float thickness" ${LAYERED_THICKNESS} ${layer} "bool remaproughness" false`,
       });
       if (m.coatWeight >= 1) return coated;
       note(`coat_weight ${m.coatWeight} < 1: linear mix of the bare conductor and the coated one (OpenPBR scales the coat Fresnel instead)`);
@@ -155,13 +155,14 @@ export function pbrtOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx): 
   };
 
   // ----- dielectric end
-  const etaParam = (): string => {
-    if (m.transmissionDispersionScale <= 0) return f('eta', d.ior);
-    const fit = cauchyFit(d.ior, m.transmissionDispersionAbbeNumber / m.transmissionDispersionScale);
+  // `name` is the parameter name: `eta`, or `interface.eta` (coatedconductor). A coat / layered interface follows the material's dispersion too (V630): pbrt's coated materials take a spectral eta.
+  const etaParam = (ior: number = d.ior, name = 'eta'): string => {
+    if (m.transmissionDispersionScale <= 0) return f(name, ior);
+    const fit = cauchyFit(ior, m.transmissionDispersionAbbeNumber / m.transmissionDispersionScale);
     const pts: string[] = [];
     for (let nm = 360; nm <= 830; nm += 10) pts.push(`${nm} ${num(Number(fit.eta(nm).toFixed(6)))}`);
-    note(`dispersion: spectrum eta from a Cauchy fit n = A + B/lambda^2 (A = ${fit.a.toFixed(5)}, B = ${fit.b.toFixed(6)} um^2) of n_d = ${d.ior} and Abbe ${(m.transmissionDispersionAbbeNumber / m.transmissionDispersionScale).toFixed(3)}; pbrt terminates the secondary wavelengths at each refraction`);
-    return `"spectrum eta" [ ${pts.join(' ')} ]`;
+    note(`dispersion: spectrum eta from a Cauchy fit n = A + B/lambda^2 (A = ${fit.a.toFixed(5)}, B = ${fit.b.toFixed(6)} um^2) of n_d = ${ior} and Abbe ${(m.transmissionDispersionAbbeNumber / m.transmissionDispersionScale).toFixed(3)}; pbrt terminates the secondary wavelengths at each refraction`);
+    return `"spectrum ${name}" [ ${pts.join(' ')} ]`;
   };
   const opaqueNode = (): string => {
     if (m.subsurfaceWeight > 0) {
@@ -174,7 +175,7 @@ export function pbrtOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx): 
     }
     const diffuse = (): string => add('diffuse', { type: 'diffuse', params: reflectance() });
     const coated = (ior: number, uA: number, vA: number): string =>
-      add('coateddiffuse', { type: 'coateddiffuse', params: `${reflectance()} ${rough('', uA, vA)} ${f('eta', ior)} "float thickness" ${LAYERED_THICKNESS} ${layer} "bool remaproughness" false` });
+      add('coateddiffuse', { type: 'coateddiffuse', params: `${reflectance()} ${rough('', uA, vA)} ${etaParam(ior)} "float thickness" ${LAYERED_THICKNESS} ${layer} "bool remaproughness" false` });
     if (m.coatWeight > 0) {
       note('clear coat on a dielectric: coateddiffuse with the coat IOR/roughness as the interface; the base dielectric specular lobe is not added');
       const c = coated(m.coatIor, d.coatAlpha, d.coatAlpha);
