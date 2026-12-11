@@ -776,6 +776,9 @@ ${emissive && grid ? `        if (hasLe && m.info.x != 0.0) {
     return PtVolEvent(tmax, 2u);
 }
 `);
+  // V756 (the re-aim in ptVolTr): a shadow ray to a light point is re-aimed at that point after every boundary skip. The skip offsets the origin along the surface normal (~1.5e-5 m),
+  // which moves the line by a few 1e-5 m; keeping the old direction and subtracting the old distance put the end of the segment up to 1e-5 m past the lamp's plane (the end point's
+  // own offset is ~2e-6 m at 10 cm), so the ray hit the lamp itself (about half of them at 10 cm, 8% at 5 cm). Aiming at the end point makes the segment end where the unskipped one did.
   if (has('tr')) chunks.push(/* wgsl */ `
 // Transmittance estimate over a segment of length len: closed form (homogeneous) or ratio tracking (grid).
 fn ptVolTrSegment(id: u32, o: vec3f, d: vec3f, len: f32) -> vec3f {
@@ -819,6 +822,8 @@ fn ${ratio ? 'ptVolTrCore' : 'ptVolTr'}(ray0: RtRay, med0: u32) -> vec3f {
     var med = med0;
     var tr = vec3f(1.0);
     var back = 0.0;
+    let aimed = ray0.tMax < 1.0e29;
+    let endp = ray0.origin + ray0.direction * ray0.tMax;
     for (var i = 0u; i < 64u; i++) {
         let hit = rtClosest(ray, RT_MASK_ALL);
         let seg = select(ray.tMax, hit.t, hit.t >= 0.0);
@@ -840,7 +845,13 @@ fn ${ratio ? 'ptVolTrCore' : 'ptVolTr'}(ray0: RtRay, med0: u32) -> vec3f {
         let ns = ptSideNormal(hit.normal, ray.direction);
         let p = ptOffsetOrigin(pt, ns);
         back = ptVolBack(p, pt, ns, ray.direction);
-        ray = RtRay(p, 0.0, ray.direction, ray.tMax - length(p - ray.origin));
+        if (aimed) {
+            let dv = endp - p;
+            let dl = length(dv);
+            ray = RtRay(p, 0.0, dv / dl, dl);
+        } else {
+            ray = RtRay(p, 0.0, ray.direction, ray.tMax - length(p - ray.origin));
+        }
         if (ray.tMax <= 0.0) {
             return tr;
         }

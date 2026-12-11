@@ -146,12 +146,56 @@ relMSE at 16 / 64 / 256 spp against converged 4096 spp references, as a multiple
 | scene | Mitsuba | ours | ours + eq | reference |
 |---|---|---|---|---|
 | `vol-cornell-smoke` (cube on the floor, far from the lamp) | 0.76-0.77x | 0.85-0.91x | 0.75-0.81x | mean of pbrt + Mitsuba |
-| `vol-cornell-fog` (new: the examples' `volumes` page, fog up to 4 mm under the lamp, blocks inside) | biased (below) | 1.10-1.19x | 0.64-0.68x | pbrt only |
+| `vol-cornell-fog` (new: the examples' `volumes` page, fog up to 4 mm under the lamp, blocks inside) | Mitsuba reference fixed (below), not redone | 1.10-1.19x | 0.64-0.68x | pbrt only |
 
-`vol-cornell-fog`: Mitsuba reads -34% against pbrt (darkest near the lamp: -37% top third, -23% bottom), ours +0.7% (pbrt reads ~1% low on this coloured lamp: spectral uplift,
-as on `vol-cornell-smoke`). `vol-cornell-fog-empty` (no blocks) is the same (-33%), so the surfaces inside the fog are not the cause. OPEN ([#28](https://github.com/pmndrs/pathtracer/issues/28)): a Mitsuba export or Mitsuba
-volpath problem when the medium fills the room around a lamp just outside it; until resolved, judge this scene against pbrt. Equiangular sampling is the lever for the
-fog-near-a-lamp case and is still opt-in.
+`vol-cornell-fog` (issue [#28](https://github.com/pmndrs/pathtracer/issues/28), settled 2026-12-11, V755 / V756): the Mitsuba reference read -34% against pbrt (darkest near the lamp: -37% top third,
+-23% bottom; `vol-cornell-fog-empty` the same, -33%) and ours +0.7%. Cause: Mitsuba 3.9.1 `volpath` lets an emitter shape with a real BSDF block its own shadow rays once they have crossed a
+medium boundary (below). The exporter now writes such a lamp as a null-BSDF emitter plus a copy of the mesh 1 mm behind it carrying the BSDF (V755), and the re-rendered Mitsuba reference reads
+**+0.3 / +0.5 / +1.6% (R / G / B) against pbrt** on `vol-cornell-fog` (top third +0.2 / +0.3 / +0.8, bottom +0.9 / +1.5 / +4.3; the blue excess is pbrt's spectral uplift of the coloured lamp,
+as on `vol-cornell-smoke`: new Mitsuba +0.1 / +0.3 / +1.7%, before +0.7 / +0.9 / +2.2%), `vol-cornell-fog-empty` +0.5 / +0.5 / +1.7% (1024 spp). Mitsuba is a second reference for the fog scenes again; the relMSE
+multiples in the table above were taken against pbrt only and are not redone.
+
+#### Lamp over a homogeneous slab (issue #28, `bench/scenes/volumes/lamp-slab.ts`)
+
+A 4 x 0.5 x 4 m slab (sigma_t 2.2/m, albedo 0.9, g 0.3, grey) in vacuum, a 5 cm one-sided lamp (radiance 10, facing down, black back) `h` above its top face, black sky, camera outside looking down
+from the side. `-d1` = `maxDepth` 1 (one scattering event, NEE to the lamp), no suffix = `maxDepth` 32, `-ray0/1` = one view direction (0.1 degree field of view) with the closed form
+`lampSlabSingle` (HG phase x lamp radiance x cos / r^2 x transmittance, midpoint grid on the lamp x Gauss-Legendre on the depth; 400^2 x 192 and 800^2 x 384 agree to 2e-6). 4096 spp in pbrt-v4 and
+Mitsuba 3.9.1 (`llvm_ad_rgb`, with the V755 export), ours = `pt-megakernel` defaults at 4096 spp with the V756 re-aim (the wavefront gives the same numbers to every digit shown), mean of the green channel (all scenes are grey). Seen from the ray0 /
+ray1 targets at 3 and 20 cm lateral distance from the lamp.
+
+| scene (h = lamp height) | closed form | pbrt | Mitsuba | ours | Mitsuba / pbrt | ours / pbrt |
+|---|---|---|---|---|---|---|
+| h 4 mm, image, maxDepth 32 | | 1.0569e-2 | 1.0584e-2 | 1.0535e-2 | +0.1% | -0.3% |
+| h 4 mm, `-d1` | | 6.5495e-3 | 6.5659e-3 | 6.5200e-3 | +0.3% | -0.4% |
+| h 4 mm, `-ray0` | 1.0926e-1 | 1.0879e-1 | 1.0919e-1 | 1.0967e-1 | +0.4% | +0.8% |
+| h 4 mm, `-ray1` | 2.7404e-3 | 2.7413e-3 | 2.7417e-3 | 2.7430e-3 | 0.0% | +0.1% |
+| h 10 cm, image | | 7.4886e-3 | 7.4731e-3 | 7.4783e-3 | -0.2% | -0.1% |
+| h 10 cm, `-d1` | | 4.6005e-3 | 4.5876e-3 | 4.5942e-3 | -0.3% | -0.1% |
+| h 10 cm, `-ray0` | 1.4208e-2 | 1.4182e-2 | 1.4193e-2 | 1.4227e-2 | +0.1% | +0.3% |
+| h 10 cm, `-ray1` | 4.7816e-3 | 4.7762e-3 | 4.7795e-3 | 4.7876e-3 | +0.1% | +0.2% |
+| h 10 cm, slab 1 m / 0.5 m wide, `-d1` | | 4.5707e-3 / 4.2718e-3 | 4.5563e-3 / 4.2599e-3 | 4.5628e-3 / 4.2658e-3 | -0.3% / -0.3% | -0.2% / -0.1% |
+| h 10 cm, solid grey block instead of the medium, `-d1` | | 2.8660e-2 | 2.8657e-2 | (control, 1024 spp: 2.8668e-2) | 0.0% | 0.0% |
+| h 0 (coplanar with the top face), `-ray1` | 2.5178e-3 | 2.5174e-3 | 2.5225e-3 | 2.5204e-3 | +0.2% | +0.1% |
+| h 0, `-ray0` (the lamp edge is 5 mm from the entry point) | 1.1993e-1 | 1.0435e-1 | 8.1110e-2 | 1.1097e-1 | -22% | +6.3% |
+| h 0, image / `-d1` | | 1.0434e-2 / 6.4932e-3 | 9.9681e-3 / 6.1549e-3 | 1.0636e-2 / 6.6109e-3 | -4.5% / -5.2% | +1.9% / +1.8% |
+
+What the A/B found, in order:
+- **Before the fixes** (1024 spp): Mitsuba read 0.33x the closed form at h 0.5 .. 16 mm (ray1, constant), 0.38 / 0.53 / 0.80 / 1.00 at 3.2 / 6.4 / 10 / 20 cm, i.e. exact only far from the slab;
+  ours read 0.99 / 0.99 / 1.00 up to 2 cm and **0.38 at 5 cm, 0.55 at 10 cm** (thin medium, tau 0.01: the same, so it was not transmittance; ray1 at 10 cm read 0.005x), pbrt matched the closed form
+  everywhere. So the Cornell fog's +0.7% for ours was luck of the 4 mm gap: the bug is in OUR renderer too.
+- **Mitsuba** (V755): a point light at the lamp position agrees with its own closed form (0.4227 vs 0.4245, h 4 mm) and the area lamp with a `null` BSDF reads 2.7367e-3 against 2.7404e-3, so the
+  medium handling and the emitter sampling are right; with a real BSDF (`diffuse` 0, `twosided`, or none) 67% of the shadow rays are lost. A second, absorbing copy of the lamp behind a null emitter
+  brings it back unless it sits at 1e-4 m (0.0010614, 39% of the light back; 2e-5 / 5e-5 and 2e-4 .. 1e-2 m all fine): the shadow rays overshoot the emitter point by about that much after the
+  boundary crossing. `volpath` and `volpathmis` read alike (8.94e-4 / 8.98e-4). It is Mitsuba's behaviour, not our export: the fix is a workaround in the exporter (1 mm).
+- **Ours** (V756): `pt_nee=0` (phase sampling only) read right, the solid-block control read right, and a 100x larger light end-point offset fixed it. Mechanism: after a boundary skip `ptVolTr` offset the
+  origin along the surface normal (~1.5e-5 m for a point near the origin) but kept the old direction and subtracted the old distance, so the segment's end sat up to ~1e-5 m past the lamp's plane while the end
+  point's own offset is only ~2e-6 m at 10 cm: the shadow ray hit the lamp itself (half of them at 10 cm, 8% at 5 cm; at <= 2 cm the same error is below the lamp's own tolerance). The shadow ray is now
+  re-aimed at the light end point after each skip (`ptVolTr`, both schedulers: the wavefront shadow kernel calls the same function; per-pixel identical to the megakernel). The earlier stop-short trim (1e-3 of the length) was an empirical stand-in.
+- **Coplanar lamp (h 0)** is not a well-posed test: the lamp's quad and the slab's top face are the same surface, so which of them a ray end point "hits" is a tie-break of each renderer's epsilon (all
+  three differ near the lamp edge: ray0 -13% pbrt, -32% Mitsuba, -7.5% ours against the closed form, which has the lamp end on the face). Away from the lamp (ray1) all agree to 0.2%.
+
+Re-run: `node bench/references/render.ts --scenes vol-lamp-slab-h4mm-ray1,... --renderers pbrt,mitsuba --spp 4096` and
+`node bench/adapters/matrix.ts --renderers pt-megakernel --scenes <same> --spp 4096 --name lampslab --load-wait 0 --no-lock` (correctness only, no timing).
 
 ### Ground and phase cells
 

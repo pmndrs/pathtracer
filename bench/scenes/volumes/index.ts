@@ -3,6 +3,7 @@ import { compose, rotationX, scaling, translation } from '../geometry.ts';
 import type { MediumDesc, MeshDesc, SceneDesc } from '../schema.ts';
 import { cornell } from '../tier0/cornell.ts';
 import { cloudScenes, volLampFog } from './clouds.ts';
+import { lampSlabScenes } from './lamp-slab.ts';
 
 /**
  * Participating-media scenes (P5, docs/internal/design/volumes.md).
@@ -617,4 +618,4 @@ export const volumeCheckScenes: readonly SceneDesc[] = [volEmitSlab, volEmitGrid
 export const volumeReferenceScenes: readonly SceneDesc[] = [volCornellSmoke, volCornellFog, volCornellFogEmpty, volMilkSphere, volGridCloud, volTwoGrids, volVdbSmoke, volVdbWdasCloud, volVdbBunnyCloud];
 export const volumeMultiGridScenes: readonly SceneDesc[] = [volTwoGridsCloud, volTwoGridsPlume];
 export const volumeStackScenes: readonly SceneDesc[] = [volNestedAbsorb, volNestedOverlap, volNestedCamera, volNestedFurnace];
-export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volLampFogGrid, ...cloudScenes];
+export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volLampFogGrid, ...lampSlabScenes, ...cloudScenes];
