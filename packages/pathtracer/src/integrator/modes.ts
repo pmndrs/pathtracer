@@ -134,10 +134,10 @@ export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'meg
   // S10: the kernels load the blue-noise texture shipped in @pmndrs/raytracer when none is passed (`loadBlueNoise`), so the preset no longer falls back to Owen-Sobol.
   if (options.mode === 'realtime') set('sampler', 'bluenoise');
   // D32: with ReSTIR on, the realtime preset shares the primary hit (one camera-ray trace per frame instead of two: x0.942 on Sponza 1280x720, TASKS P4.2c). Megakernel, trace-mode primaries and a
-  // surface layout with positions only (the wavefront and the V-buffer path throw or ignore it); a caller's explicit `sharedHit` (even false) wins.
+  // surface layout with positions only (the wavefront and the V-buffer path throw or ignore it); a caller's explicit `sharedHit` (even false) wins. Not with media (V750): `ptRestirVolumeUnsupported` refuses `sharedHit` there, so the preset would produce a refused combination.
   const restir = merged.restir as { sharedHit?: boolean } | null | undefined;
   const layout = (options as { layout?: { positions?: boolean } }).layout;
-  if (options.mode === 'realtime' && restir && typeof restir === 'object' && restir.sharedHit === undefined && scheduler === 'megakernel' && (merged.primary ?? 'trace') === 'trace' && layout?.positions) merged.restir = { ...restir, sharedHit: true };
+  if (options.mode === 'realtime' && restir && typeof restir === 'object' && restir.sharedHit === undefined && scheduler === 'megakernel' && (merged.primary ?? 'trace') === 'trace' && layout?.positions && !merged.volumes) merged.restir = { ...restir, sharedHit: true };
   // V5.3: media. Only `preview` carries media options. `realtime` adds none (V5.1c: frame + volumes runs on the MEGAKERNEL only, the wavefront still refuses it; that kernel is 51-53 KB, over the ~50 KB DXC class), so a realtime scene's `volumes` pass through unchanged. Each option is added only where the kernel accepts it, so the preset never produces a refused combination.
   const vol = merged.volumes as PtVolumeOptions | null | undefined;
   if (vol && preset.volumes) {

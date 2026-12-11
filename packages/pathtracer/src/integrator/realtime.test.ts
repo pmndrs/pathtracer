@@ -311,6 +311,8 @@ describe('mode presets (P4.1)', () => {
     expect((ptApplyMode({ ...o, layout: { positions: false } }).integrator.restir as { sharedHit?: boolean }).sharedHit).toBeUndefined();
     expect((ptApplyMode({ ...o, integrator: { restir: {}, primary: 'vbuffer' as const } }).integrator.restir as { sharedHit?: boolean }).sharedHit).toBeUndefined();
     expect((ptApplyMode({ ...o, mode: 'preview' as const }).integrator.restir as { sharedHit?: boolean }).sharedHit).toBeUndefined(); // preview is progressive, not a frame mode
+    const vol = { media: [{ sigmaA: [0.1, 0.1, 0.1], sigmaS: [0.5, 0.5, 0.5], g: 0 }], materials: [] };
+    expect((ptApplyMode({ ...o, integrator: { restir: {}, volumes: vol } } as unknown as typeof o).integrator.restir as { sharedHit?: boolean }).sharedHit).toBeUndefined(); // V750: media refuse sharedHit, so the preset must not add it
     expect(ptApplyMode({ ...o, integrator: {} }).integrator.restir).toBeUndefined(); // ReSTIR stays opt-in
   });
 
