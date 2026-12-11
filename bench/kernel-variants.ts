@@ -208,6 +208,12 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'pbr-albedo': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo' } } } },
     'pbr-albedo-wblend': { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' }, weightBlend: 'stochastic' } } },
     'pbr-stochastic-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'stochastic', maxDepth: 64 } } } },
+    // D26 (2026-12-11): the compile-heavy material features on the wavefront, to compare with their megakernels on DXC (new files only).
+    'pbr-albedo-fuzz': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true }, layered: { layering: 'albedo' } } } },
+    'pbr-albedo-thinFilm': { format: {}, layout, integrator: { materials: { features: { ...feat, thinFilm: true }, layered: { layering: 'albedo' } } } },
+    'pbr-albedo-fuzz-thinFilm': { format: {}, layout, integrator: { materials: { features: { ...feat, fuzz: true, thinFilm: true }, layered: { layering: 'albedo' } } } },
+    'pbr-albedo-coatedMetal': { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' } } } },
+    'pbr-stochastic': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'stochastic', maxDepth: 64 } } } },
     'pbr-albedo-diffTrans': { format: {}, layout, integrator: { materials: { features: { ...feat, diffTrans: true }, layered: { layering: 'albedo' } } } },
     // P2.32b: the fitted internal-base correction in the shade kernel.
     'pbr-albedoInternal-corr-lut': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'lut' } } } },
