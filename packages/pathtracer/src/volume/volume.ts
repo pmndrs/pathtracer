@@ -105,7 +105,16 @@ export interface PtVolumeOptions {
    * Majorant of a grid medium: `'global'` (default; densityMax x max sigma_t everywhere, V243) or `'brick'` (the largest density per 8^3 voxels, walked by a DDA; needs
    * `volumeGrid.majorant` = `brickMajorants(...)`, group 2 binding `PT_VOLUME_MAJORANT_BINDING`). Same estimator, fewer null collisions in a sparse grid; the A/B of V243.
    */
-  majorant?: 'global' | 'brick';
+  majorant?: 'global' | 'brick' | 'auto';
+  /**
+   * #13 `majorant: 'auto'`, decided once at kernel creation (`ptResolveMajorantAuto`, in `PtMegakernel.create` / `PtWavefront.create`): the kernel is then exactly the brick or the global kernel.
+   * `by: 'bricks'` (default, the issue's option C): `'brick'` when the grid's majorant texture has at least `bricks` cells (`brickDims`; default `PT_MAJORANT_AUTO_BRICKS` = 512, i.e. 56^3 voxels and up).
+   * `by: 'cost'`: `'brick'` when the walk's expected saving per DDA step, c* = (1 - rho) kappa 8 / 1.5 lookups, reaches `stepCost` (default `PT_MAJORANT_AUTO_STEP_COST` = 2), with
+   * kappa = densityMax sigma_t (voxel size) the collisions per voxel crossing against the global majorant and rho the volume mean of the brick majorants over densityMax. It needs the
+   * majorants, so they are built here (and kept for the kernel). Counts alone cannot see a thin medium (a 256^3 cloud with kappa 0.03 loses to global), `cost` can: `bench/volume-majorant-proxy.ts`.
+   * Anything that needs the brick walk (`shadowTracking` residual / telescoping, `freeFlight` decomposition) resolves to `'brick'`; a NanoVDB source, an emitting grid medium or `guiding: 'vspg'` (no brick walk there) to `'global'`.
+   */
+  majorantAuto?: { by?: 'bricks' | 'cost'; bricks?: number; stepCost?: number };
   /**
    * V2.4: free flight in a grid medium with `majorant: 'brick'`. `'delta'` (default; kernel text unchanged): delta tracking against each DDA cell's majorant. `'decomposition'`:
    * decomposition tracking (Kutz, Habel, Li, Novak 2017) against the cell's minorant (needs `volumeGrid.majorant.minima`, `brickMajorants(.., .., { minima: true })`): the
@@ -302,11 +311,61 @@ export function ptMediumFrom(sigmaA: VolRgb, sigmaS: VolRgb, phase: number | PtP
  */
 export function ptVolumeGridWithMajorant<G extends { resolution: readonly [number, number, number]; density: ArrayLike<number>; majorant?: unknown }>(
   grid: G | undefined,
-  volumes: { majorant?: string; shadowTracking?: string } | null | undefined,
+  volumes: { majorant?: string; shadowTracking?: string; freeFlight?: string } | null | undefined,
 ): G | undefined {
   if (!grid || grid.majorant || volumes?.majorant !== 'brick') return grid;
-  const minima = volumes.shadowTracking === 'residual' || volumes.shadowTracking === 'telescoping';
+  const minima = volumes.shadowTracking === 'residual' || volumes.shadowTracking === 'telescoping' || volumes.freeFlight === 'decomposition';
   return { ...grid, majorant: brickMajorants(grid.resolution, grid.density, { minima }) };
+}
+
+/** #13: default number of bricks from which `majorant: 'auto'` takes the brick walk (a starting point from two best-effort ratios; the quiet-pass sweep QUIET-PASS.md "majorant auto" settles it). */
+export const PT_MAJORANT_AUTO_BRICKS = 512;
+/** #13: default DDA step cost, in density lookups, for `majorantAuto.by: 'cost'` (fitted to the three 2026-11-24 ratios: 0.6 / 1.9 / 2.3; the quiet-pass sweep refits it). */
+export const PT_MAJORANT_AUTO_STEP_COST = 2;
+
+/** The number of cells of a grid's majorant texture (`brickDims`). */
+export const ptBrickCount = (resolution: readonly [number, number, number]): number => { const d = brickDims(resolution); return d[0] * d[1] * d[2]; };
+
+/**
+ * #13 `majorantAuto.by: 'cost'`: the expected number of density lookups the brick walk saves per DDA step, c* = (1 - rho) kappa BRICK / 1.5 (a random ray crosses about 1.5 L / BRICK cells
+ * for L voxels of path and meets kappa L collisions against the global majorant, rho of them left against the brick ones). `rho` = mean brick majorant / densityMax.
+ */
+export function ptBrickSavingPerStep(grid: PtMediumGrid, sigmaT: VolRgb, brickValues: ArrayLike<number>): number {
+  const m = grid.worldToIndex;
+  const vox = [0, 1, 2].map((a) => 1 / Math.hypot(m[4 * a] as number, m[4 * a + 1] as number, m[4 * a + 2] as number));
+  const kappa = (grid.densityMax * Math.max(sigmaT[0], sigmaT[1], sigmaT[2]) / (grid.densityScale ?? 1)) * ((vox[0] as number + (vox[1] as number) + (vox[2] as number)) / 3);
+  let sum = 0;
+  for (let i = 0; i < brickValues.length; i++) sum += brickValues[i] as number;
+  const rho = grid.densityMax > 0 && brickValues.length ? sum / brickValues.length / grid.densityMax : 1;
+  return ((1 - rho) * kappa * BRICK) / 1.5;
+}
+
+/**
+ * #13: resolves `integrator.volumes.majorant: 'auto'` to `'brick'` or `'global'` (see `majorantAuto`). Returns the argument itself when the option is not `'auto'`.
+ * Everything below sees only `'global'` / `'brick'`, so an 'auto' kernel is byte-identical to the one it picks. `by: 'cost'` hands the majorants it built on to the kernel.
+ */
+export function ptResolveMajorantAuto<O extends { integrator?: { volumes?: { majorant?: string; majorantAuto?: { by?: 'bricks' | 'cost'; bricks?: number; stepCost?: number }; shadowTracking?: string; freeFlight?: string; guiding?: string; gridSource?: string; media: readonly { grid?: PtMediumGrid; sigmaT?: VolRgb; emission?: readonly number[] }[] } | null | undefined }; volumeGrid?: { resolution: readonly [number, number, number]; density?: ArrayLike<number>; majorant?: { values: ArrayLike<number> } } | undefined }>(options: O): O {
+  const v = options.integrator?.volumes;
+  if (!v || v.majorant !== 'auto') return options;
+  const gridMedium = v.media.find((m) => m.grid);
+  const needsBrick = v.shadowTracking === 'residual' || v.shadowTracking === 'telescoping' || v.freeFlight === 'decomposition';
+  const cannotBrick = v.gridSource === 'nanovdb' || v.guiding === 'vspg' || v.media.some((m) => m.grid && m.emission?.some((e) => e > 0));
+  const g = options.volumeGrid;
+  let pick: 'brick' | 'global' = 'global';
+  let built: ReturnType<typeof brickMajorants> | undefined;
+  if (gridMedium && g) {
+    if (needsBrick) pick = 'brick';
+    else if (!cannotBrick) {
+      const a = v.majorantAuto ?? {};
+      if (a.by === 'cost') {
+        const mj = g.majorant ?? (g.density ? (built = brickMajorants(g.resolution, g.density)) : undefined);
+        if (mj && ptBrickSavingPerStep(gridMedium.grid as PtMediumGrid, gridMedium.sigmaT ?? [1, 1, 1], mj.values) >= (a.stepCost ?? PT_MAJORANT_AUTO_STEP_COST)) pick = 'brick';
+      } else if (ptBrickCount(g.resolution) >= (a.bricks ?? PT_MAJORANT_AUTO_BRICKS)) pick = 'brick';
+    }
+  }
+  const { majorantAuto: _drop, ...rest } = v;
+  const keep = pick === 'brick' && built && g && !g.majorant && !(v.shadowTracking === 'residual' || v.shadowTracking === 'telescoping' || v.freeFlight === 'decomposition');
+  return { ...options, ...(keep ? { volumeGrid: { ...g, majorant: built } } : {}), integrator: { ...options.integrator, volumes: { ...rest, majorant: pick } } } as O;
 }
 
 /** V4.6: true when any medium of the table emits. */

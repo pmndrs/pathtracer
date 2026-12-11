@@ -31,7 +31,7 @@ import { PT_RESTIR_GI_SHADE_BINDING } from '../restir/restir-gi-wgsl.ts';
 import { PT_VBUFFER_BINDING, ptVbufferWgsl } from '../integrator/vbuffer.ts';
 import { PT_SPEC_BINDING } from '../spectral/spectral-wgsl.ts';
 import { defaultRgb2SpecTable } from '../spectral/rgb2spec.ts';
-import { PT_VOLUME_OUTPUT_VEC4, ptVolumeGridWithMajorant, ptDecodeVolumeOutputs, ptMediumsEmit, type PtVolumeOutputs, type brickAtlasMemory } from '../volume/volume.ts';
+import { PT_VOLUME_OUTPUT_VEC4, ptVolumeGridWithMajorant, ptResolveMajorantAuto, ptDecodeVolumeOutputs, ptMediumsEmit, type PtVolumeOutputs, type brickAtlasMemory } from '../volume/volume.ts';
 import { ptRenderUntil, type PtRenderUntilResult, type PtStopOptions } from '../integrator/render-until.ts';
 import { ptWarnVolumeCapRisk } from '../volume/cap-risk.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
@@ -396,7 +396,7 @@ export class PtWavefront {
   }
 
   static async create(device: GPUDevice, caps: Caps, requested: PtWavefrontOptions): Promise<PtWavefront> {
-    const modedAny = ptApplyMode(requested, 'wavefront');
+    const modedAny = ptResolveMajorantAuto(ptApplyMode(requested, 'wavefront'));
     // P3.5: `layers: 'auto'` becomes a number here (it is a WGSL constant); everything below sees a number.
     const moded: PtwfResolved = { ...modedAny, layers: resolveLayers(device, modedAny) };
     if (moded.stageTiming && !device.features.has('timestamp-query')) throw new Error("PtWavefront: stageTiming needs the 'timestamp-query' device feature (request it when creating the device)");

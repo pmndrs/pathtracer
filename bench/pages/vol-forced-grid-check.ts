@@ -4,7 +4,7 @@
  * seed's image (mean over pixels, optionally outside a mask of pixels brighter than `maskX` x the median: the lamp and its silhouette). Pairs (A, B): mean difference in SEs, and
  * chi = mean over pixels of (mean_A - mean_B)^2 / (se_A^2 + se_B^2) (about 1 when the images agree; heavy tails read below 1).
  * Args: cases=<scene>:<est>,...  (est: plain | vspg | forced | equi | forced-g | equi-g | equi-gd | equi-gd16)  seeds=8  spp=128  pairs=0-1,2-3  maskX=20  indep=1 (0: every case uses the same seeds)
- * V7.6 density filters (est: stoch | brick | brick-stoch | r16 | r16-stoch | r16-hw | brick16 | brick16-stoch | brick16-hw): the cases are rendered INTERLEAVED, one seed of
+ * V7.6 density filters (est: brick-nr | global-tr | auto | auto-cost | auto-tr (#13 / #14) | stoch | brick | brick-stoch | r16 | r16-stoch | r16-hw | brick16 | brick16-stoch | brick16-hw): the cases are rendered INTERLEAVED, one seed of
  * every case per round with the order reversed every round (A B, B A, ...), so a pair's time ratio (`_time_ratio` = B / A, median of the per-round ratios, with min / max) is
  * paired. The time is the GPU work of one seed's render (submit to `onSubmittedWorkDone`; the read-back is outside it). Best effort unless the machine is quiet.
  * Seeds are HASHED before `setSeed` (`hashseeds=0`: the raw 1000 + 1000 case + s of before V7.6): `ptPixelSeed` is hash(x ^ hash(y ^ seed)), so two seeds whose XOR is below the
@@ -15,6 +15,8 @@ import type { PtMegakernel } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { getArgs, numberArg, reportError, reportResult, summarizeAdapter } from '../runner/page-client.ts';
 import { getScene } from '../scenes/index.ts';
+import { cloudDensity } from '../scenes/volumes/index.ts';
+import type { SceneDesc } from '../scenes/schema.ts';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
 
 let adapterSummary: AdapterSummary | null = null;
@@ -35,6 +37,19 @@ async function render(device: GPUDevice, kernel: PtMegakernel, spp: number, seed
   }
   const ms = performance.now() - t0;
   return { data: (await kernel.readImage()).data, ms };
+}
+
+/**
+ * #13 size sweep: `vol-grid-cloud@N` is the `vol-grid-cloud` medium (1 m box, same blobs) sampled at N^3; `@NxK` also multiplies sigma_t by K (a medium K times as thick: where the
+ * brick walk starts to pay depends on collisions per brick, not on the brick count alone: bench/volume-majorant-proxy.ts).
+ */
+function sceneFor(name: string): SceneDesc {
+  const m = /^vol-grid-cloud@(\d+)(?:x(\d+(?:\.\d+)?))?$/.exec(name);
+  if (!m) return getScene(name);
+  const n = Number(m[1]);
+  const base = getScene('vol-grid-cloud');
+  const cloud = (base.media as NonNullable<SceneDesc['media']>)['cloud'] as Extract<NonNullable<SceneDesc['media']>[string], { type: 'grid' }>;
+  return { ...base, name, media: { cloud: { ...cloud, resolution: [n, n, n], density: cloudDensity(n), ...(m[2] ? { scale: Number(m[2]) } : {}) } } };
 }
 
 const SETTINGS: Record<string, object> = {
@@ -58,6 +73,13 @@ const SETTINGS: Record<string, object> = {
   brick16: { volumeMajorant: 'brick', volumeTrRoulette: true, volumeGridFormat: 'r16float' },
   'brick16-stoch': { volumeMajorant: 'brick', volumeTrRoulette: true, volumeGridFormat: 'r16float', volumeDensityFilter: 'stochastic' },
   'brick16-hw': { volumeMajorant: 'brick', volumeTrRoulette: true, volumeGridFormat: 'r16float', volumeDensityFilter: 'hardware' },
+  // #14 ratio-tracking roulette A/B (pbrt's rule): the same majorant with and without `trRoulette`. `brick` above is brick + roulette.
+  'brick-nr': { volumeMajorant: 'brick' },
+  'global-tr': { volumeTrRoulette: true },
+  // #13 `majorant: 'auto'` (brick from 512 bricks) and the A/B pair of its two picks.
+  auto: { volumeMajorant: 'auto' },
+  'auto-cost': { volumeMajorant: 'auto', volumeMajorantAuto: { by: 'cost' } },
+  'auto-tr': { volumeMajorant: 'auto', volumeTrRoulette: true },
 };
 
 interface CaseStats { tag: string; px: number; mean: Float64Array; se2: Float64Array; imgMean: number; imgSe: number; pixVar: number; pixVarMasked: number; ms: number; times: number[] }
@@ -88,7 +110,7 @@ try {
     const settings = SETTINGS[est];
     if (!settings) throw new Error(`unknown estimator ${est}`);
     const adapter = new PtMegakernelAdapter(settings as never);
-    await adapter.load(getScene(name));
+    await adapter.load(sceneFor(name));
     live.push({ ci, name, est, adapter, imgs: [], times: [] });
   }
   for (let s = 0; s < seeds; s++) {
@@ -147,6 +169,8 @@ try {
     metrics[`${key}_z`] = z; metrics[`${key}_rel`] = (B.imgMean - A.imgMean) / A.imgMean; metrics[`${key}_chi`] = chi;
     metrics[`${key}_pixvar_ratio`] = A.pixVar / B.pixVar; metrics[`${key}_pixvar_masked_ratio`] = A.pixVarMasked / B.pixVarMasked;
     const ratios = A.times.map((t, i) => B.times[i]! / t);
+    // equal-time noise of B against A (per-pixel variance ratio x paired time ratio; < 1 = B reaches A's noise sooner; A and B must be unbiased for the same mean)
+    metrics[`${key}_eqtime_var`] = (B.pixVar / A.pixVar) * median(ratios);
     metrics[`${key}_time_ratio`] = median(ratios); metrics[`${key}_time_ratio_min`] = Math.min(...ratios); metrics[`${key}_time_ratio_max`] = Math.max(...ratios);
   }
   reportResult({ scene: 'vol-forced-grid-check', renderer: 'ours', config: { spp, seeds, cases: cases.join(','), maskX }, valid: problems.length === 0, metrics, notes: { problems: problems.join(' | ') } });

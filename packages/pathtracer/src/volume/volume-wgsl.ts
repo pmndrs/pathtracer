@@ -76,6 +76,7 @@ export function ptVolumeValidate(v: PtVolumeOptions): void {
       if (m.lobes.gA !== m.g) throw new RangeError(`integrator.volumes: medium ${i} has g ${m.g} but its lobe A is ${m.lobes.gA}`);
     }
   });
+  if (v.majorant === 'auto') throw new RangeError("integrator.volumes: majorant 'auto' is resolved by PtMegakernel.create / PtWavefront.create (ptResolveMajorantAuto); resolve it before building a kernel text");
   if ((v.shadowTracking === 'residual' || v.shadowTracking === 'telescoping') && !(v.majorant === 'brick' && v.media.some((m) => m.grid))) throw new RangeError(`integrator.volumes: shadowTracking '${v.shadowTracking}' needs a grid medium with majorant 'brick'`);
   if (v.freeFlight === 'decomposition' && !(v.majorant === 'brick' && v.media.some((m) => m.grid))) throw new RangeError("integrator.volumes: freeFlight 'decomposition' needs a grid medium with majorant 'brick' (and the brick minima)");
   if (v.densityFilter === 'stochastic' && v.shadowTracking === 'telescoping') throw new RangeError("integrator.volumes: densityFilter 'stochastic' cannot be combined with shadowTracking 'telescoping' (it exponentiates a marched optical depth, which is not linear in the density; V7.6)");

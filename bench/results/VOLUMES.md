@@ -361,3 +361,34 @@ Mean check (48 HASHED seeds, every estimator listed twice with its own seeds; th
 
 Result: the one-tap filter is unbiased within 4e-6..3e-5 relative, costs no measurable variance on the grey clouds (6-9% on the WDAS cloud at 12 seeds) and is 3-12% faster than the manual lookup; the hardware filter is faster
 still (6-10%) where the grid format allows it. The 1.6x of Pharr et al. 2024 for the same estimator is on NanoVDB, where each of the eight lookups walks the sparse tree; our grid is a dense 3D texture.
+
+## Grid media defaults: majorant `auto`, ratio-tracking roulette, stochastic density (#13, #14, #24; 2026-12-11)
+
+**Majorant counters proxy** (`node bench/volume-majorant-proxy.ts`, no GPU, 4000 random rays through each box; `ddaSegments` + `brickMajorants` twins). N_g = expected tentative collisions against the global
+majorant, N_b against the brick majorants, S = DDA steps per ray; c* = (N_g - N_b) / S is the number of density lookups the walk saves per step; `c*_est` is the setup-time closed form the `by: 'cost'` rule uses.
+A step costs about 2 lookups (fit to the three 2026-11-24 ratios: 0.6 / 1.9 / 2.3), so brick pays where c* is above that.
+
+| grid | bricks | N_g | N_b | S | empty % | c* | c*_est |
+|---|---|---|---|---|---|---|---|
+| cloud 32^3 / 48^3 / 64^3 (sigma_t 8.4 /m, 1 m) | 125 / 343 / 729 | 7.51 | 4.34 / 3.32 / 2.80 | 6.3 / 9.0 / 11.7 | 3.4 / 2.3 / 1.7 | 0.50 / 0.47 / 0.40 | 1.01 / 0.70 / 0.54 |
+| cloud 96^3 / 128^3 / 192^3 / 256^3 (same cloud) | 2197 / 4913 / 15625 / 35937 | 7.51 | 2.32 / 2.09 / 1.86 / 1.75 | 17 / 22 / 33 / 44 | 1.1 / 0.8 / 0.6 / 0.4 | 0.30 / 0.24 / 0.17 / 0.13 | 0.37 / 0.28 / 0.19 / 0.14 |
+| `vol-cl-cloud256` (256^3, sigma_t 0.3 /m, 2 m voxels) | 35937 | 137.4 | 25.0 | 43.8 | 68.9 | 2.57 | 2.79 |
+| `vol-vdb-smoke` (60x115x60) | 960 | 35.9 | 2.67 | 12.5 | 30.3 | 2.65 | 2.80 |
+| `vol-vdb-bunny-cloud` (293x290x223) | 38332 | 227 | 14.0 | 44.5 | 65.4 | 4.78 | 4.86 |
+| `vol-vdb-wdas-cloud` (170x117x209) | 8910 | 77.4 | 20.0 | 26.8 | 62.1 | 2.14 | 2.34 |
+
+Reading: the brick count is not the variable. The same cloud at 256^3 (35937 bricks) saves 0.13 lookups per step and loses; `vol-grid-cloud` (343 bricks) loses; the three assets that won (cloud256, smoke) or
+should (bunny, WDAS) have c* of 2.1-4.8. `by: 'bricks'` (512) classifies all seven real / measured points right and the thin 64^3-256^3 clouds wrong; `by: 'cost'` classifies every row right with a step cost of 2.
+The timing sweep that confirms it is the QUIET-PASS row "#13 majorant auto".
+
+**Roulette** (`vol-forced-grid-check`, 32 hashed seeds x 64 spp, brick majorant, roulette off vs on, plus a second roulette-on copy as the control pair; M5 Pro, Chrome 159, load1 3-47 from other agents: TIMES PROVISIONAL, variance and bias are not load sensitive):
+
+| scene | z (off vs on) | control z | variance on / off | time on / off (provisional) | equal-time variance on / off |
+|---|---|---|---|---|---|
+| `vol-cl-cloud256` | -1.25 | +0.90 | 1.011 | 0.636 | 0.64 |
+| `vol-vdb-bunny-cloud` | +0.07 | -1.05 | 1.008 | 0.687 | 0.69 |
+| `vol-vdb-smoke` (load 46, no lock) | -0.16 | -0.91 | 1.003 | 0.961 | 0.96 |
+
+**Auto equals its pick** (`indep=0`, same seeds): `vol-vdb-smoke` auto vs brick and `vol-grid-cloud` (343 bricks) auto vs global read z = chi = 0 exactly (identical images); `vol-grid-cloud@64` (729 bricks) auto
+vs brick 0; `@64x16` `auto-cost` vs brick 0, and `@64` `auto-cost` takes global. Kernel snapshot: 536 files, `diff -rq` against origin/main empty.
+
