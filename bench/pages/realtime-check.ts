@@ -167,6 +167,8 @@ function checkPath(label: string, scene: SceneDesc, cameras: PtLookAtCamera[], f
     const mm = m as unknown as { sigmaA?: V3; sigmaS?: V3 };
     if (mm.sigmaA && mm.sigmaS) diffuseAlbedos.push([0, 1, 2].map((k) => mm.sigmaS![k]! / Math.max(mm.sigmaA![k]! + mm.sigmaS![k]!, 1e-12)) as V3);
   }
+  // V7.5 (`realtime.frameMedia`): with media the camera ray's scattering goes to the emission plane and the guide planes come from the first solid surface behind it with a medium-aware albedo of 1 (V750: the check predated it)
+  if (Object.keys(scene.media ?? {}).length > 0) diffuseAlbedos.push([1, 1, 1]);
   let normalDev = 0;
   let viewZBad = 0;
   let demodWorst = 0;
