@@ -97,7 +97,7 @@ reference mean within 1% in under 2 s on the M5.
 | ✅ V5.4 (homogeneous media, megakernel; media add no bias; frame-mode GPU check and a pre-existing 128^2 ReSTIR offset open) | ReSTIR DI on surfaces behind homogeneous media (final shadow ray through `ptVolTr`) | `restir-check` bias scan on a fog scene |
 | ✅ V5.5 (notes: volumes-restir-nrc.md) | Research: volumetric ReSTIR; NRC at medium vertices (NRC track) | design notes first |
 
-### 🟨 V6 — Web parity and demos (open: the Sponza god-ray example of V6.4; 3060 / iGPU runs)
+### 🟨 V6 — Web parity and demos (open: the 3060 / iGPU runs of the three examples, W19)
 
 Gate: three examples in the catalog (cloud, Sponza god rays, lamp fog) that converge in seconds with OIDN on the M5 and run on the 3060 and an Intel iGPU; glTF volume
 materials render as media.
@@ -108,6 +108,7 @@ materials render as media.
 | ✅ V6.2 | Medium stack (nested / overlapping media, camera inside any medium; three-gpu-pathtracer has one) | nested-sphere closed form (absorbers) |
 | ✅ V6.3 | Cloud example (procedural 256^3 grid, no download, progressive + OIDN) | examples smoke |
 | ✅ V6.4 (fog example; Sponza version open) | (2026-11-22: `fog` example rebuilt with a plain | forced + equiangular split view: plain 3x noisier per pixel in a beam at the same spp; the first version's camera started in vacuum inside the fog box (no `cameraMedium`). Earlier note: `fog` example built — room with slits, sun + lamp, plain / forced / equiangular selector; shafts only moderately visible, estimator difference not yet convincing on screen: tune narrower beams, darker interior, thinner fog, and add a same-seed split view) Sponza thin-fog god-ray example (needs V4.2) and lamp-fog example (needs V4.1) | examples smoke |
+| ✅ V6.4b (Mac; 3060 / iGPU runs open, W19) | Sponza god rays: `examples/pathtracer/godrays` (2026-12-11): textured Sponza, one fog box over the atrium, sun over the open roof, camera inside the box with `cameraMedium`, plain vs forced + equiangular split, OIDN (colour only) at a chosen spp | examples smoke on the M5 (cloud, fog, godrays pass); M5 time to an OIDN image 4.4-5 s at 960x540 (provisional, load 6-15) |
 | ✅ V6.6 (runtime params, phase overload, auto brick majorants, `rrStartDepth`, fog sliders; run-time Mie / HG switch left as an opt-in follow-up) | API ergonomics found by the cloud example (V6.3): sigma_t / albedo / phase as runtime uniforms (sliders without a recompile, today every change rebuilds the kernel), a `ptMediumFrom` overload taking a phase, `volumeGrid` building its own brick majorants when `majorant: 'brick'`, `rrStartDepth` exposed in `ProgressiveRenderer` | same image before / after; a slider change takes < 1 frame |
 | ✅ V6.5 | Adapter-aware defaults (grid format / size from limits, wavefront when the megakernel passes the DXC class) | caps page on the three machines |
 

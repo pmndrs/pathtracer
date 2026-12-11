@@ -7,7 +7,7 @@ import type { PtLookAtCamera } from '@pmndrs/pathtracer';
 import { loadGltf, type SceneCopyInput, type SunInput } from '@pmndrs/raytracer';
 import { cornellBox, CORNELL_CAMERA } from './cornell.ts';
 
-const ASSETS = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/';
+export const ASSETS = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/';
 
 /** Label -> source: `cornell` or a model URL. */
 export const SCENES: Record<string, string> = {
