@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ptPhaseLobes } from './phase.ts';
+import { ptNormalizeVolumeGrids } from '../integrator/megakernel.ts';
+import type { PtVolumeOptions } from './volume.ts';
 import { brickMajorants, ptMediumFrom, ptVolumeGridWithMajorant } from './volume.ts';
 
 /** V6.6 API ergonomics: a phase function in `ptMediumFrom`, and `volumeGrid` building its own brick majorants. */
@@ -33,5 +35,21 @@ describe('V6.6 API ergonomics', () => {
     const own = { ...grid, majorant: ref };
     expect(ptVolumeGridWithMajorant(own, { majorant: 'brick' })).toBe(own);
     expect(ptVolumeGridWithMajorant(undefined, { majorant: 'brick' })).toBeUndefined();
+  });
+});
+
+describe('P5.v11 volumeGrids option', () => {
+  const g = (r: [number, number, number]) => ({ resolution: r, density: new Float32Array(r[0] * r[1] * r[2]) });
+  const med = (r: [number, number, number], gridIndex: number) => ({ sigmaT: [1, 1, 1] as const, albedo: [1, 1, 1] as const, g: 0, grid: { resolution: r, worldToIndex: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], densityMax: 1, gridIndex } });
+  const vols = (a: [number, number, number], b: [number, number, number]): PtVolumeOptions => ({ gridLayout: 'atlas', media: [med(a, 0), med(b, 1)], materials: [] });
+  it('checks the list against the media and fills in volumeGrid with entry 0', () => {
+    const a = g([8, 8, 8]), b = g([16, 8, 4]);
+    const ok = ptNormalizeVolumeGrids('t', { volumeGrids: [a, b], integrator: { volumes: vols([8, 8, 8], [16, 8, 4]) } });
+    expect((ok as { volumeGrid?: unknown }).volumeGrid).toBe(a);
+    expect(() => ptNormalizeVolumeGrids('t', { volumeGrids: [a], integrator: { volumes: vols([8, 8, 8], [16, 8, 4]) } })).toThrow(/read 2 grids/);
+    expect(() => ptNormalizeVolumeGrids('t', { volumeGrids: [a, g([8, 8, 8])], integrator: { volumes: vols([8, 8, 8], [16, 8, 4]) } })).toThrow(/volumeGrids\[1\]/);
+    expect(() => ptNormalizeVolumeGrids('t', { volumeGrids: [a, b], integrator: { volumes: { ...vols([8, 8, 8], [8, 8, 8]), media: [med([8, 8, 8], 0)] } } })).toThrow(/media read one/);
+    const opts = { integrator: { volumes: vols([8, 8, 8], [16, 8, 4]) } };
+    expect(ptNormalizeVolumeGrids('t', opts)).toBe(opts);
   });
 });

@@ -29,6 +29,11 @@ export interface PtMediumGrid {
   densityScale?: number;
   /** P1.7 (`volumes.gridSource: 'nanovdb'`): the grid's id in the host's `@pmndrs/vdb` `VDBGridPool`. The medium table then carries it in `info.y` (the resolution is not read by a nanovdb kernel). */
   gridId?: number;
+  /**
+   * P5.v11 (`volumes.gridLayout: 'atlas'` only): which of the kernel's several density grids (`volumeGrids[gridIndex]`) this medium reads; default 0. Media with the same index share one grid
+   * (and must share its resolution); different indices may differ in resolution, density and format-compatible content. Every index below the largest must be used by some medium.
+   */
+  gridIndex?: number;
 }
 
 /** V4.5: parameters of an exponential height-fog medium. */
@@ -982,6 +987,96 @@ export function atlasDensityAtIndex(atlas: BrickAtlas, gx: number, gy: number, g
   for (let k = 0; k < 8; k++) {
     const di = k & 1, dj = (k >> 1) & 1, dk = (k >> 2) & 1;
     const v = atlas.data[(org[0] as number) + (loc[0] as number) + di + atlas.dims[0] * ((org[1] as number) + (loc[1] as number) + dj + atlas.dims[1] * ((org[2] as number) + (loc[2] as number) + dk))] as number;
+    acc += v * (di ? (fr[0] as number) : 1 - (fr[0] as number)) * (dj ? (fr[1] as number) : 1 - (fr[1] as number)) * (dk ? (fr[2] as number) : 1 - (fr[2] as number));
+  }
+  return acc;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Several grids in one atlas (P5.v11, `PtMediumGrid.gridIndex`)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** Number of distinct density grids the grid media of a medium list read (largest `grid.gridIndex` + 1; 0 without a grid medium). More than 1 = the multi-grid atlas kernel. */
+export function ptMediaGridCount(media: readonly PtMedium[]): number {
+  let n = 0;
+  for (const m of media) if (m.grid) n = Math.max(n, (m.grid.gridIndex ?? 0) + 1);
+  return n;
+}
+
+/** The resolution of each grid index, from the media that read it (the first one; `ptVolumeValidate` checks that they agree). `undefined` for an unused index. */
+export function ptMediaGridResolutions(media: readonly PtMedium[]): ([number, number, number] | undefined)[] {
+  const out: ([number, number, number] | undefined)[] = Array.from({ length: ptMediaGridCount(media) }, () => undefined);
+  for (const m of media) if (m.grid && !out[m.grid.gridIndex ?? 0]) out[m.grid.gridIndex ?? 0] = [...m.grid.resolution] as [number, number, number];
+  return out;
+}
+
+/** First z layer (in brick cells) of every grid in the stacked indirection texture; the last entry is the total depth. Grid g occupies `[z[g], z[g + 1])`. */
+export function brickAtlasSetOffsets(resolutions: readonly (readonly [number, number, number])[]): number[] {
+  const z = [0];
+  for (const r of resolutions) z.push((z[z.length - 1] as number) + brickDims(r)[2]);
+  return z;
+}
+
+export interface BrickAtlasSet {
+  /** The grids' own atlases (each as `buildBrickAtlas` made it; `data` / `indirection` of the set are their merge). */
+  grids: BrickAtlas[];
+  /** The merged atlas texture: x/y the largest of the grids', z the sum, in texels (`ATLAS_CELL` per brick). */
+  dims: [number, number, number];
+  data: Float32Array;
+  /** The stacked indirection texture: x/y the largest cell grid, z the sum (`brickAtlasSetOffsets`). Entries hold GLOBAL atlas brick coordinates. */
+  indDims: [number, number, number];
+  indirection: Uint32Array;
+  /** First indirection z layer of each grid (`brickAtlasSetOffsets`, without the total). */
+  zOffsets: number[];
+  occupied: number;
+}
+
+/**
+ * Several dense grids in ONE atlas texture and ONE indirection texture. Each grid is packed by `buildBrickAtlas`; the atlases are stacked along z (a brick's coordinates become global), the
+ * indirection layers likewise (`zOffsets[g]` = the first layer of grid g). Densities are exactly each grid's own atlas lookup (`atlasSetDensityAtIndex`).
+ */
+export function buildBrickAtlasSet(grids: readonly { resolution: readonly [number, number, number]; data: ArrayLike<number> }[]): BrickAtlasSet {
+  const parts = grids.map((g) => buildBrickAtlas(g.resolution, g.data));
+  const dims: [number, number, number] = [Math.max(...parts.map((a) => a.dims[0])), Math.max(...parts.map((a) => a.dims[1])), parts.reduce((s, a) => s + a.dims[2], 0)];
+  const zOffsets = brickAtlasSetOffsets(grids.map((g) => g.resolution)).slice(0, -1);
+  const indDims: [number, number, number] = [Math.max(...parts.map((a) => a.cells[0])), Math.max(...parts.map((a) => a.cells[1])), parts.reduce((s, a) => s + a.cells[2], 0)];
+  if (dims[2] / ATLAS_CELL > 1023 || dims[0] / ATLAS_CELL > 1023 || dims[1] / ATLAS_CELL > 1023) throw new RangeError(`buildBrickAtlasSet: the stacked atlas (${dims.join(' x ')} texels) does not fit the 10-bit atlas coordinates`);
+  const data = new Float32Array(dims[0] * dims[1] * dims[2]);
+  const indirection = new Uint32Array(indDims[0] * indDims[1] * indDims[2]).fill(ATLAS_EMPTY);
+  let bzBase = 0; // atlas bricks (z) before this grid
+  let occupied = 0;
+  parts.forEach((a, g) => {
+    for (let k = 0; k < a.dims[2]; k++) for (let j = 0; j < a.dims[1]; j++) {
+      const src = a.dims[0] * (j + a.dims[1] * k);
+      data.set(a.data.subarray(src, src + a.dims[0]), dims[0] * (j + dims[1] * (k + bzBase * ATLAS_CELL)));
+    }
+    for (let ck = 0; ck < a.cells[2]; ck++) for (let cj = 0; cj < a.cells[1]; cj++) for (let ci = 0; ci < a.cells[0]; ci++) {
+      const v = a.indirection[ci + a.cells[0] * (cj + a.cells[1] * ck)] as number;
+      if (v === ATLAS_EMPTY) continue;
+      const bz = ((v >>> 20) & 1023) + bzBase;
+      indirection[ci + indDims[0] * (cj + indDims[1] * (ck + (zOffsets[g] as number)))] = ((v & 0xfffff) | (bz << 20)) >>> 0;
+    }
+    bzBase += a.bricks[2];
+    occupied += a.occupied;
+  });
+  return { grids: parts, dims, data, indDims, indirection, zOffsets, occupied };
+}
+
+/** The twin of the multi-grid atlas `ptVolDensity` in the index space of grid `g`: `atlasDensityAtIndex` read through the stacked indirection and the merged atlas. */
+export function atlasSetDensityAtIndex(set: BrickAtlasSet, g: number, gx: number, gy: number, gz: number): number {
+  const a = set.grids[g] as BrickAtlas;
+  const fl = [Math.floor(gx), Math.floor(gy), Math.floor(gz)];
+  const fr = [gx - (fl[0] as number), gy - (fl[1] as number), gz - (fl[2] as number)];
+  const c = fl.map((f) => (f + 1) >> 3);
+  if (c.some((v, ax) => v < 0 || v >= (a.cells[ax] as number))) return 0;
+  const pk = set.indirection[(c[0] as number) + set.indDims[0] * ((c[1] as number) + set.indDims[1] * ((c[2] as number) + (set.zOffsets[g] as number)))] as number;
+  if (pk === ATLAS_EMPTY) return 0;
+  const org = [(pk & 1023) * ATLAS_CELL, ((pk >> 10) & 1023) * ATLAS_CELL, ((pk >>> 20) & 1023) * ATLAS_CELL];
+  const loc = fl.map((f, ax) => f - ((c[ax] as number) * BRICK - 1));
+  let acc = 0;
+  for (let k = 0; k < 8; k++) {
+    const di = k & 1, dj = (k >> 1) & 1, dk = (k >> 2) & 1;
+    const v = set.data[(org[0] as number) + (loc[0] as number) + di + set.dims[0] * ((org[1] as number) + (loc[1] as number) + dj + set.dims[1] * ((org[2] as number) + (loc[2] as number) + dk))] as number;
     acc += v * (di ? (fr[0] as number) : 1 - (fr[0] as number)) * (dj ? (fr[1] as number) : 1 - (fr[1] as number)) * (dk ? (fr[2] as number) : 1 - (fr[2] as number));
   }
   return acc;

@@ -92,6 +92,14 @@ const CASES: Record<string, Case> = {
   'vol-grid-cloud-stoch': { scene: 'vol-grid-cloud', settings: { volumeDensityFilter: 'stochastic' } },
   'vol-grid-cloud-stoch-brick': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeTrRoulette: true, volumeDensityFilter: 'stochastic' } },
   'vol-grid-cloud-stoch-atlas': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeGridFormat: 'r16float', volumeGridLayout: 'atlas', volumeDensityFilter: 'stochastic' } },
+  // P5.v11: two density grids (48^3 cloud, 32x64x32 smoke) through one brick atlas; the megakernel and the wavefront must read the same stacked atlas
+  'vol-two-grids-atlas': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas' } },
+  // the multi-grid kernel with one grid's medium switched off (`volumeDisable`: its box becomes a plain interface) against the single-grid kernel of the scene without that grid: grid 0 and grid 1 (a non-zero indirection layer and atlas brick offset) each alone
+  'vol-two-grids-cloud-alone': { scene: 'vol-two-grids-cloud', settings: { volumeGridLayout: 'atlas' } },
+  'vol-two-grids-plume-alone': { scene: 'vol-two-grids-plume', settings: { volumeGridLayout: 'atlas' } },
+  'vol-two-grids-only-cloud': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas', volumeDisable: ['plume'] }, vs: 'vol-two-grids-cloud-alone' },
+  'vol-two-grids-only-plume': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas', volumeDisable: ['cloud'] }, vs: 'vol-two-grids-plume-alone' },
+  'vol-two-grids-atlas-stoch': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas', volumeDensityFilter: 'stochastic' } },
   'vol-grid-cloud-atlas': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeGridFormat: 'r16float', volumeGridLayout: 'atlas' } },
   // V5.2: `volumes.outputs` on the wavefront: the three tail planes (orders 0-1 + primary transmittance, standard error, first-scatter distance + fraction) are compared as well as the beauty
   'vol-grid-cloud-outputs': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeOutputs: true } },

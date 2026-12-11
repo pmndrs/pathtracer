@@ -19,7 +19,7 @@
  */
 import { PT_VSPG_DECLS_WGSL, PT_VSPG_STEP_WGSL } from './vspg-wgsl.ts';
 import type { PtMedium, PtVolumeOptions } from './volume.ts';
-import { ptMediumMajorant, ptMediumsEmit } from './volume.ts';
+import { brickAtlasSetOffsets, ptMediaGridCount, ptMediaGridResolutions, ptMediumMajorant, ptMediumsEmit } from './volume.ts';
 import { ptPhaseValidate } from './phase.ts';
 
 export const PT_VOLUME_BINDING = 16;
@@ -46,6 +46,12 @@ export const ptVolumeHasLobes = (v: PtVolumeOptions | null | undefined): boolean
 
 /** True when the options have a grid medium (the kernel needs the 3D texture binding). */
 export const ptVolumeHasGrid = (v: PtVolumeOptions | null | undefined): boolean => !!v && v.media.some((m) => m.grid);
+
+/**
+ * P5.v11: true when the grid media read more than one density grid (`grid.gridIndex` above 0 on some medium) through the brick atlas. Such a kernel stacks the grids' indirection layers
+ * and atlases along z and carries one more row per medium (the first indirection layer of its grid); a kernel with one grid is unchanged.
+ */
+export const ptVolumeMultiGrid = (v: PtVolumeOptions | null | undefined): boolean => !!v && v.gridLayout === 'atlas' && v.gridSource !== 'nanovdb' && ptMediaGridCount(v.media) > 1;
 
 /** Validates the options and returns the grid resolution (all grid media must share one grid texture). */
 export function ptVolumeValidate(v: PtVolumeOptions): void {
@@ -80,11 +86,24 @@ export function ptVolumeValidate(v: PtVolumeOptions): void {
     if (v.gridLayout === 'atlas' || v.densityFilter === 'hardware' || v.densityFilter === 'stochastic') throw new RangeError("integrator.volumes: gridSource 'nanovdb' does not combine with gridLayout 'atlas' or densityFilter 'hardware' / 'stochastic'");
     for (const m of grids) if (!Number.isInteger(m.grid!.gridId) || (m.grid!.gridId as number) < 0) throw new RangeError("integrator.volumes: gridSource 'nanovdb' needs grid.gridId (the pool's grid id) on every grid medium");
     for (const m of grids) if ((m.grid!.densityScale ?? 1) !== 1) throw new RangeError("integrator.volumes: gridSource 'nanovdb' has no densityScale (the pool holds the density itself)");
+    if (grids.some((m) => (m.grid!.gridIndex ?? 0) !== 0)) throw new RangeError("integrator.volumes: gridSource 'nanovdb' selects a grid with grid.gridId, not grid.gridIndex");
   } else if (grids.some((m) => m.grid!.gridId !== undefined)) {
     throw new RangeError("integrator.volumes: grid.gridId is only for gridSource 'nanovdb' (the medium table would carry the id in place of the resolution)");
+  } else if (v.gridLayout === 'atlas' && grids.length > 0) {
+    // P5.v11: several grids through the atlas: media with one `gridIndex` share its resolution, different indices may differ; every index below the largest is used
+    for (const m of grids) {
+      const gi = m.grid!.gridIndex ?? 0;
+      if (!Number.isInteger(gi) || gi < 0 || gi > 255) throw new RangeError(`integrator.volumes: grid.gridIndex must be an integer in 0..255, got ${gi}`);
+    }
+    const res = ptMediaGridResolutions(v.media);
+    res.forEach((r, g) => { if (!r) throw new RangeError(`integrator.volumes: no grid medium reads grid index ${g} (gridIndex must be dense from 0)`); });
+    for (const m of grids) if (m.grid!.resolution.join() !== (res[m.grid!.gridIndex ?? 0] as number[]).join()) throw new RangeError(`integrator.volumes: grid media with gridIndex ${m.grid!.gridIndex ?? 0} must share one resolution`);
+    if (res.length > 1 && v.majorant === 'brick') throw new RangeError("integrator.volumes: several grids (gridIndex) do not combine with majorant 'brick' yet (the majorant texture is one grid's); use the global majorant");
+  } else if (grids.some((m) => (m.grid!.gridIndex ?? 0) !== 0)) {
+    throw new RangeError("integrator.volumes: grid.gridIndex above 0 needs gridLayout 'atlas' (the dense layout is one 3D texture per kernel)");
   } else if (grids.length > 1) {
     const [a] = grids;
-    for (const m of grids) if (m.grid!.resolution.join() !== a!.grid!.resolution.join()) throw new RangeError('integrator.volumes: grid media must share one resolution (one 3D texture per kernel)');
+    for (const m of grids) if (m.grid!.resolution.join() !== a!.grid!.resolution.join()) throw new RangeError('integrator.volumes: grid media must share one resolution (one 3D texture per kernel; gridLayout \'atlas\' + grid.gridIndex lifts it)');
   }
   if (v.outputs && ptMediumsEmit(v.media)) throw new RangeError('integrator.volumes: emission does not combine with volumes.outputs yet (V4.6: the order-0-1 split of the emission term is not defined)');
   const n = v.media.length;
@@ -96,7 +115,7 @@ export function ptVolumeValidate(v: PtVolumeOptions): void {
 }
 
 /** Rows of one medium as numbers (`mediumVec4s` is their text): (sigmaT x scale, mu), (albedo, g), info, world-to-index 3 x vec4, then the lobes row when the table has them. */
-function mediumRows(m: PtMedium, lobes: boolean, emit = false): number[][] {
+function mediumRows(m: PtMedium, lobes: boolean, emit = false, indZ?: number): number[][] {
   const mu = ptMediumMajorant(m);
   const grid = m.grid;
   const k = grid?.densityScale ?? 1;
@@ -109,7 +128,8 @@ function mediumRows(m: PtMedium, lobes: boolean, emit = false): number[][] {
     w.slice(4, 8),
     w.slice(8, 12),
     ...(lobes ? [m.lobes && m.lobes.w > 0 ? [m.lobes.gB, m.lobes.w, m.lobes.alpha, 0] : [0, 0, 0, 0]] : []),
-    ...(emit ? [[...(m.emission ?? [0, 0, 0]), 0]] : []), // V4.6: the emission row comes last (index 6 + lobes)
+    ...(emit ? [[...(m.emission ?? [0, 0, 0]), 0]] : []), // V4.6: the emission row comes next (index 6 + lobes)
+    ...(indZ !== undefined ? [[m.grid ? (indZ as number) : 0, 0, 0, 0]] : []), // P5.v11 (several grids): the first indirection layer of the medium's grid; the LAST row
   ];
 }
 
@@ -118,7 +138,8 @@ export function ptVolumeMediaData(v: PtVolumeOptions): Float32Array<ArrayBuffer>
   ptVolumeValidate(v);
   const lobes = ptVolumeHasLobes(v);
   const emit = ptMediumsEmit(v.media);
-  return new Float32Array(v.media.flatMap((m) => mediumRows(m, lobes, emit).flatMap((r) => r.map((x) => (f32Lit(x), x)))));
+  const zs = ptVolumeMultiGrid(v) ? ptVolumeGridLayers(v) : undefined;
+  return new Float32Array(v.media.flatMap((m) => mediumRows(m, lobes, emit, zs ? (zs[m.grid?.gridIndex ?? 0] as number) : undefined).flatMap((r) => r.map((x) => (f32Lit(x), x)))));
 }
 
 /**
@@ -138,14 +159,20 @@ export function ptVolumeMediaCompatible(prev: PtVolumeOptions, next: PtVolumeOpt
     if (!!(a.lobes && a.lobes.w > 0) !== !!(b.lobes && b.lobes.w > 0)) bad(`medium ${i} phase lobes`);
     if (a.grid && b.grid && (a.grid.resolution.join() !== b.grid.resolution.join() || a.grid.worldToIndex.join() !== b.grid.worldToIndex.join())) bad(`medium ${i} grid geometry`);
     if (a.grid && b.grid && a.grid.gridId !== b.grid.gridId) bad(`medium ${i} grid id`);
+    if (a.grid && b.grid && (a.grid.gridIndex ?? 0) !== (b.grid.gridIndex ?? 0)) bad(`medium ${i} grid index`);
     if (a.grid && b.grid && (a.grid.densityMax !== b.grid.densityMax || (a.grid.densityScale ?? 1) !== (b.grid.densityScale ?? 1))) bad(`medium ${i} grid density max / scale (they belong to the uploaded texture and its majorants)`);
   });
   const strip = (v: PtVolumeOptions): string => JSON.stringify({ ...v, media: undefined, runtimeParams: undefined });
   if (strip(prev) !== strip(next)) bad('a volumes option (materials / cameraMedium / estimator settings)');
 }
 
-function mediumVec4s(m: PtMedium, lobes: boolean, emit = false): string[] {
-  return mediumRows(m, lobes, emit).map((a) => `vec4f(${a.map(f32Lit).join(', ')})`);
+/** P5.v11: the first indirection layer of each grid index (`brickAtlasSetOffsets` of the grids' resolutions): the stacked layers, in brick cells. */
+export function ptVolumeGridLayers(v: PtVolumeOptions): number[] {
+  return brickAtlasSetOffsets(ptMediaGridResolutions(v.media) as [number, number, number][]).slice(0, -1);
+}
+
+function mediumVec4s(m: PtMedium, lobes: boolean, emit = false, indZ?: number): string[] {
+  return mediumRows(m, lobes, emit, indZ).map((a) => `vec4f(${a.map(f32Lit).join(', ')})`);
 }
 
 /**
@@ -197,7 +224,9 @@ export function ptVolumeWgsl(v: PtVolumeOptions, parts: readonly PtVolumePart[] 
   const lobes = ptVolumeHasLobes(v);
   const height = v.media.some((m) => m.height); // V4.5: closed-form exponential fog; the code below is emitted only then
   const emissive = ptMediumsEmit(v.media); // V4.6
-  const stride = 6 + (lobes ? 1 : 0) + (emissive ? 1 : 0);
+  const multi = ptVolumeMultiGrid(v); // P5.v11: several grids in the atlas: one more (last) row per medium, `ind.x` = the medium's first indirection layer
+  const stride = 6 + (lobes ? 1 : 0) + (emissive ? 1 : 0) + (multi ? 1 : 0);
+  const gridLayers = multi ? ptVolumeGridLayers(v) : [];
   const top = (e: string): string => (v.mediumStack ? `ptVolTop(${e})` : e); // V6.2: the current medium id of a medium state (the id itself without the stack)
   const cross = v.mediumStack ? 'ptVolCross(med, mv, dot(ray.direction, hit.normal) < 0.0)' : 'select(mv.y, mv.x, dot(ray.direction, hit.normal) < 0.0)';
   const mats = v.materials.length > 0 ? v.materials : [{ interior: 0, exterior: 0, boundary: false }];
@@ -223,7 +252,7 @@ fn ptVolSeedOf(pixelSeed: u32, sampleIndex: u32) -> u32 {
 ` : ''}`);
   }
   if (has('tables')) chunks.push(/* wgsl */ `
-${v.runtimeParams ? `@group(2) @binding(${PT_VOLUME_MEDIA_BINDING}) var<uniform> ptVolMedia: array<vec4f, ${v.media.length * stride}>;` : `var<private> ptVolMedia: array<vec4f, ${v.media.length * stride}> = array<vec4f, ${v.media.length * stride}>(${v.media.flatMap((m) => mediumVec4s(m, lobes, emissive)).join(', ')});`}
+${v.runtimeParams ? `@group(2) @binding(${PT_VOLUME_MEDIA_BINDING}) var<uniform> ptVolMedia: array<vec4f, ${v.media.length * stride}>;` : `var<private> ptVolMedia: array<vec4f, ${v.media.length * stride}> = array<vec4f, ${v.media.length * stride}>(${v.media.flatMap((m) => mediumVec4s(m, lobes, emissive, multi ? (gridLayers[m.grid?.gridIndex ?? 0] as number) : undefined)).join(', ')});`}
 var<private> ptVolMats: array<vec4u, ${mats.length}> = array<vec4u, ${mats.length}>(${mats.map(matRow).join(', ')});
 var<private> ptVolState: u32;${tele ? `
 var<private> ptVolSampleIdx: u32;` : ''}
@@ -272,7 +301,8 @@ struct PtVolMedium {
     info: vec4f,
     w0: vec4f,
     w1: vec4f,
-    w2: vec4f,
+    w2: vec4f,${multi ? `
+    ind: vec4f,` : ''}
 }
 
 struct PtVolEvent {
@@ -284,7 +314,7 @@ fn ptVolMedium(id: u32) -> PtVolMedium {
     let b = (id - 1u) * ${stride}u;
     let a0 = ptVolMedia[b];
     let a1 = ptVolMedia[b + 1u];
-    return PtVolMedium(a0.xyz, a0.w, a1.xyz, a1.w, ptVolMedia[b + 2u], ptVolMedia[b + 3u], ptVolMedia[b + 4u], ptVolMedia[b + 5u]);
+    return PtVolMedium(a0.xyz, a0.w, a1.xyz, a1.w, ptVolMedia[b + 2u], ptVolMedia[b + 3u], ptVolMedia[b + 4u], ptVolMedia[b + 5u]${multi ? `, ptVolMedia[b + ${stride - 1}u]` : ''});
 }
 
 fn ptVolMat(material: u32) -> vec4u {
@@ -375,7 +405,7 @@ ${seg ? `    if (!(*vaccOn)) {
     if (any(c < vec3i(0)) || any(c >= (dims + vec3i(8)) / vec3i(8))) {
         return 0.0;
     }
-    let pk = textureLoad(ptVolInd, vec3u(c), 0).x;
+    let pk = textureLoad(ptVolInd, ${multi ? 'vec3u(c) + vec3u(0u, 0u, u32(m.ind.x))' : 'vec3u(c)'}, 0).x;
     if (pk == 0xffffffffu) {
         return 0.0;
     }
@@ -694,7 +724,7 @@ fn ptVolSample(id: u32, o: vec3f, d: vec3f, tmax: f32, beta: ptr<function, vec3f
     if (!(m.mu > 0.0)) {
         return PtVolEvent(tmax, 0u);
     }
-${emissive ? `    let le = ptVolMedia[(id - 1u) * ${stride}u + ${stride - 1}u].xyz;
+${emissive ? `    let le = ptVolMedia[(id - 1u) * ${stride}u + ${stride - 1 - (multi ? 1 : 0)}u].xyz;
     let hasLe = ptMax3(le) > 0.0;
 ${grid ? `    if (hasLe && m.info.x == 0.0) {` : `    if (hasLe) {`}
         // homogeneous: the segment integral in closed form, Le (1 - albedo) (1 - exp(-sigma_t L)) at the weight of the segment start

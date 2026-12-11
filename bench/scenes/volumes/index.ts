@@ -310,6 +310,65 @@ export const volGridCloud: SceneDesc = {
 };
 
 /**
+ * A 32 x 64 x 32 smoke column: a Gaussian plume that widens and thins with height, with a slow swirl so the grid is not separable; faded to exactly zero in a 2 voxel border
+ * (pbrt reads zero outside the grid, Mitsuba clamps: they agree on a zero border). Peak 1 near the bottom.
+ */
+export function plumeDensity(nx = 32, ny = 64, nz = 32): Float32Array {
+  const out = new Float32Array(nx * ny * nz);
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = (i + 0.5) / nx - 0.5, y = (j + 0.5) / ny, z = (k + 0.5) / nz - 0.5;
+    const cx = 0.06 * Math.sin(7 * y), cz = 0.05 * Math.cos(5 * y + 1);
+    const r2 = (x - cx) ** 2 + (z - cz) ** 2;
+    const w = 0.06 + 0.18 * y; // plume radius grows with height
+    let d = Math.exp(-r2 / (2 * w * w)) * Math.exp(-1.6 * y) * Math.min(1, 6 * y + 0.4);
+    d *= 0.8 + 0.2 * Math.sin(31 * x + 9 * y) * Math.cos(27 * z - 6 * y);
+    const edge = Math.min(i, j, k, nx - 1 - i, ny - 1 - j, nz - 1 - k);
+    out[i + nx * (j + ny * k)] = edge < 2 ? 0 : Math.min(1, Math.max(0, d / 0.95));
+  }
+  return out;
+}
+
+/**
+ * P5.v11: TWO density grids in one scene (different resolutions and coefficients): the `vol-grid-cloud` cloud (48^3, bright, albedo 0.95) beside a smoke column (32 x 64 x 32, darker,
+ * albedo 0.73, g 0.2), a sun and a uniform sky over a floor. Each grid medium reads its own density grid (`grid.gridIndex`, through the brick atlas); pbrt `uniformgrid` and Mitsuba
+ * `heterogeneous` take any number of grid media, so both render references. The check is that the two-grid image equals each grid rendered alone (`vol-two-grids-cloud`,
+ * `vol-two-grids-plume`: the other medium's mesh removed, same everything else) summed up to their mutual shadows (`vol-multigrid-check`).
+ */
+const twoGridsMedia: Record<string, MediumDesc> = {
+  cloud: { ...cloudGrid },
+  plume: { type: 'grid', resolution: [32, 64, 32], density: plumeDensity(32, 64, 32), bounds: [[-0.3, -0.6, -0.3], [0.3, 0.6, 0.3]], sigmaA: [1.5, 1.5, 1.5], sigmaS: [4, 4, 4], g: 0.2 },
+};
+const twoGridsMeshes: MeshDesc[] = [
+  { name: 'floor', geometry: { type: 'quad', size: [8, 8] }, material: 'floor', transform: translation(0, -0.7, 0) },
+  { name: 'cloud-box', geometry: { type: 'box', size: [1, 1, 1] }, material: 'boundary', transform: translation(-0.75, 0, 0), medium: { interior: 'cloud' } },
+  { name: 'plume-box', geometry: { type: 'box', size: [0.6, 1.2, 0.6] }, material: 'boundary', transform: translation(0.75, -0.05, 0), medium: { interior: 'plume' } },
+];
+export const volTwoGrids: SceneDesc = {
+  version: 1,
+  name: 'vol-two-grids',
+  purpose: 'Two density grids in one scene (48^3 cloud, 32x64x32 smoke column, different coefficients) over a floor, sun + sky: several grids through the brick atlas (P5.v11; references pbrt / Mitsuba).',
+  tier: 2,
+  camera: { type: 'perspective', position: [0, 0.45, 4.4], target: [0, -0.1, 0], up: [0, 1, 0], yFovDeg: 35 },
+  film: { width: 128, height: 128, filter: 'box' },
+  integrator: { maxDepth: 40 },
+  materials: { boundary: { type: 'interface' }, floor: { type: 'diffuse', reflectance: [0.6, 0.6, 0.6] } },
+  media: twoGridsMedia,
+  meshes: twoGridsMeshes,
+  lights: [{ type: 'directional', direction: [-0.5, -1, -0.4], irradiance: [3, 3, 3] }],
+  environment: { type: 'uniform', radiance: [0.4, 0.4, 0.4] },
+};
+/** `vol-two-grids` with one grid medium left out (its mesh removed): the single-grid scene the multi-grid kernel must reproduce where the other grid casts no shadow or glow. */
+const onlyGrid = (name: 'cloud' | 'plume'): SceneDesc => ({
+  ...volTwoGrids,
+  name: `vol-two-grids-${name}`,
+  purpose: `vol-two-grids with only the ${name} (P5.v11 check: the multi-grid kernel against the single-grid one).`,
+  media: { [name]: twoGridsMedia[name]! },
+  meshes: twoGridsMeshes.filter((m) => m.medium?.interior !== (name === 'cloud' ? 'plume' : 'cloud')),
+});
+export const volTwoGridsCloud: SceneDesc = onlyGrid('cloud');
+export const volTwoGridsPlume: SceneDesc = onlyGrid('plume');
+
+/**
  * A real OpenVDB density: WebVDB's `smoke.vdb` (OpenVDB sample model, CC BY-SA 4.0: THIRD_PARTY), converted by `node bench/scenes/volumes/vdb-grid.ts` (2^3 box average, 2 zero cells of border, peak
  * normalised to 1) to `bench/assets/generated/volumes/vdb-smoke.f32` (git-ignored derivative). The plume is 109 m tall in the file; the mesh scales it to 1.6 m.
  */
@@ -555,6 +614,7 @@ export const volLampFogGrid: SceneDesc = {
 };
 
 export const volumeCheckScenes: readonly SceneDesc[] = [volEmitSlab, volEmitGridSlab, volAbsorbSlab, volCameraMedium, volFurnaceSphere, volFurnaceSphereBack, volSlabSingle, volSlabSingleOblique, volGridSlab, volCameraGrid, volCameraGridAuto];
-export const volumeReferenceScenes: readonly SceneDesc[] = [volCornellSmoke, volCornellFog, volCornellFogEmpty, volMilkSphere, volGridCloud, volVdbSmoke, volVdbWdasCloud, volVdbBunnyCloud];
+export const volumeReferenceScenes: readonly SceneDesc[] = [volCornellSmoke, volCornellFog, volCornellFogEmpty, volMilkSphere, volGridCloud, volTwoGrids, volVdbSmoke, volVdbWdasCloud, volVdbBunnyCloud];
+export const volumeMultiGridScenes: readonly SceneDesc[] = [volTwoGridsCloud, volTwoGridsPlume];
 export const volumeStackScenes: readonly SceneDesc[] = [volNestedAbsorb, volNestedOverlap, volNestedCamera, volNestedFurnace];
-export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volLampFogGrid, ...cloudScenes];
+export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volLampFogGrid, ...cloudScenes];

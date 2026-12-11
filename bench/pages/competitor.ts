@@ -81,6 +81,7 @@ try {
     ...(args['pt_vspg'] === '1' ? { volumeGuiding: 'vspg' as const } : {}),
     ...(args['pt_density_filter'] === 'hardware' ? { volumeDensityFilter: 'hardware' as const } : args['pt_density_filter'] === 'stochastic' ? { volumeDensityFilter: 'stochastic' as const } : {}),
     ...(args['pt_grid_layout'] === 'atlas' ? { volumeGridLayout: 'atlas' as const } : {}),
+    ...(args['pt_vol_disable'] ? { volumeDisable: args['pt_vol_disable'].split('+') } : {}),
     ...(args['pt_grid_source'] === 'nanovdb' ? { volumeGridSource: 'nanovdb' as const, ...(args['pt_nvdb'] === 'file' ? { volumeNvdb: 'file' as const } : {}), ...(args['pt_nvdb_cache'] === 'leaf' || args['pt_nvdb_cache'] === 'lower' || args['pt_nvdb_cache'] === 'lowerLeaf' ? { volumeNanovdbCache: args['pt_nvdb_cache'] as 'leaf' | 'lower' | 'lowerLeaf' } : {}), ...(args['pt_nvdb_accessor'] === 'lookup' ? { volumeNanovdbAccessor: 'lookup' as const } : {}) } : {}),
     ...(args['pt_volume_outputs'] === '1' ? { volumeOutputs: true } : {}),
     ...(args['pt_volume_grid'] ? { volumeGridFormat: args['pt_volume_grid'] as 'r32float' | 'r16float' | 'r8unorm' } : {}),

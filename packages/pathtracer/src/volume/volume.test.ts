@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { heightDistance, heightOpticalDepth, PT_VOLUME_OUTPUT_VEC4, f16BitsToF32, f32ToF16Bits, ptDecodeVolumeOutputs, ptF16Bits, ptRoundGridF16, ptQuantizeGridR8, ptR8Bytes, ptTexelBound, ATLAS_CELL, ATLAS_EMPTY, atlasDensityAtIndex, brickAtlasMemory, buildBrickAtlas, brickDims, brickMajorants, ddaSegments, residualTransmittance, telescopingTransmittance, brickTrack, deltaTrack, gridDensityStochastic, gridBoundaryFactor, gridDensity, gridWorldToIndex, hgPhase, hgSampleCos, ptMediumFrom, ptMediumMajorant, slabSingleScatter, slabSingleScatterPhase, slabTransmittance, transmittance, ptMediumEmissionSegment } from './volume.ts';
+import { heightDistance, heightOpticalDepth, PT_VOLUME_OUTPUT_VEC4, f16BitsToF32, f32ToF16Bits, ptDecodeVolumeOutputs, ptF16Bits, ptRoundGridF16, ptQuantizeGridR8, ptR8Bytes, ptTexelBound, ATLAS_CELL, ATLAS_EMPTY, atlasDensityAtIndex, brickAtlasMemory, buildBrickAtlas, buildBrickAtlasSet, atlasSetDensityAtIndex, brickAtlasSetOffsets, ptMediaGridCount, brickDims, brickMajorants, ddaSegments, residualTransmittance, telescopingTransmittance, brickTrack, deltaTrack, gridDensityStochastic, gridBoundaryFactor, gridDensity, gridWorldToIndex, hgPhase, hgSampleCos, ptMediumFrom, ptMediumMajorant, slabSingleScatter, slabSingleScatterPhase, slabTransmittance, transmittance, ptMediumEmissionSegment } from './volume.ts';
 
 /** Small deterministic generator (mulberry32). */
 function rng(seed: number): () => number {
@@ -780,5 +780,69 @@ describe('V4.6 medium emission (TS twin)', () => {
     const r = rng(5), N = 60000, acc = [0, 0, 0];
     for (let n = 0; n < N; n++) { const e: [number, number, number] = [0, 0, 0]; deltaTrack(m, [0, 0, 0], [0, 0, 1], Lz, r, dens, e); for (let c = 0; c < 3; c++) acc[c]! += e[c]!; }
     for (let c = 0; c < 3; c++) expect(acc[c]! / N / ref[c]!).toBeCloseTo(1, 1);
+  });
+});
+
+describe('several grids in one atlas (P5.v11)', () => {
+  // two grids of different resolutions and sparsity (a cloud-ish blob, a plume-ish column), a third that is all zero
+  const mk = (res: [number, number, number], seed: number, f: (i: number, j: number, k: number) => boolean): Float32Array => {
+    const r = rng(seed);
+    const d = new Float32Array(res[0] * res[1] * res[2]);
+    for (let k = 0; k < res[2]; k++) for (let j = 0; j < res[1]; j++) for (let i = 0; i < res[0]; i++) if (f(i, j, k)) d[i + res[0] * (j + res[1] * k)] = Math.fround(0.1 + r());
+    return d;
+  };
+  const resA: [number, number, number] = [37, 21, 29], resB: [number, number, number] = [16, 40, 9], resC: [number, number, number] = [10, 10, 10];
+  const A = mk(resA, 3, (i, j, k) => (i - 18) ** 2 + (j - 10) ** 2 + (k - 14) ** 2 < 70);
+  const B = mk(resB, 5, (i, j) => (i - 8) ** 2 < 12 && j > 3 && j < 33);
+  const C = new Float32Array(1000);
+  const set = buildBrickAtlasSet([{ resolution: resA, data: A }, { resolution: resB, data: B }, { resolution: resC, data: C }]);
+  const w = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+  const dense = [gridDensity({ resolution: resA, worldToIndex: w, densityMax: 2 }, A), gridDensity({ resolution: resB, worldToIndex: w, densityMax: 2 }, B), gridDensity({ resolution: resC, worldToIndex: w, densityMax: 2 }, C)];
+  const res = [resA, resB, resC];
+
+  it('stacks the indirection layers and the atlases; every grid reads its own bricks only', () => {
+    expect(set.zOffsets).toEqual(brickAtlasSetOffsets(res).slice(0, -1));
+    expect(set.zOffsets).toEqual([0, brickDims(resA)[2], brickDims(resA)[2] + brickDims(resB)[2]]);
+    expect(set.indDims[2]).toBe(brickDims(resA)[2] + brickDims(resB)[2] + brickDims(resC)[2]);
+    expect(set.dims.map((d) => d % ATLAS_CELL)).toEqual([0, 0, 0]);
+    expect(set.occupied).toBe(set.grids.reduce((n, a) => n + a.occupied, 0));
+    expect(set.grids[2]!.occupied).toBe(0); // the empty grid has no bricks at all
+    // empty bricks stay ATLAS_EMPTY and no brick of two grids shares an atlas cell
+    const seen = new Set<number>();
+    for (const v of set.indirection) if (v !== ATLAS_EMPTY) { expect(seen.has(v)).toBe(false); seen.add(v); }
+    expect(seen.size).toBe(set.occupied);
+  });
+
+  it('each grid reads exactly its own dense trilinear density (random points, brick faces, outside), bit for bit', () => {
+    const r = rng(23);
+    const nonzero = [0, 0, 0];
+    for (let g = 0; g < 3; g++) for (let n = 0; n < 12000; n++) {
+      const rs = res[g] as [number, number, number];
+      const p = [r() * (rs[0] + 6) - 3, r() * (rs[1] + 6) - 3, r() * (rs[2] + 6) - 3];
+      if (n % 3 === 0) for (let a = 0; a < 3; a++) p[a] = Math.round((p[a] as number) / 8) * 8 + (r() < 0.5 ? -1 : 0) + (r() < 0.5 ? 0 : (r() - 0.5) * 1e-4);
+      const a = atlasSetDensityAtIndex(set, g, p[0] as number, p[1] as number, p[2] as number);
+      const d = (dense[g] as (x: number, y: number, z: number) => number)(p[0] as number, p[1] as number, p[2] as number);
+      expect(a).toBe(d);
+      if (d > 0) nonzero[g]!++;
+    }
+    expect(nonzero[0]).toBeGreaterThan(300);
+    expect(nonzero[1]).toBeGreaterThan(300);
+    expect(nonzero[2]).toBe(0);
+  });
+
+  it("equals the grid's own single atlas (the two-grid scene is each grid alone)", () => {
+    const own = buildBrickAtlas(resB, B);
+    const r = rng(29);
+    for (let n = 0; n < 5000; n++) {
+      const p = [r() * 22 - 3, r() * 46 - 3, r() * 15 - 3];
+      expect(atlasSetDensityAtIndex(set, 1, p[0] as number, p[1] as number, p[2] as number)).toBe(atlasDensityAtIndex(own, p[0] as number, p[1] as number, p[2] as number));
+    }
+  });
+
+  it('counts the grids of a medium list by gridIndex', () => {
+    const m = ptMediumFrom([1, 1, 1], [1, 1, 1], 0, 1, { resolution: resA, worldToIndex: w, densityMax: 1 });
+    expect(ptMediaGridCount([m])).toBe(1);
+    expect(ptMediaGridCount([m, { ...m, grid: { ...m.grid!, gridIndex: 2 } }])).toBe(3);
+    expect(ptMediaGridCount([ptMediumFrom([1, 1, 1], [1, 1, 1], 0, 1)])).toBe(0);
   });
 });

@@ -36,9 +36,9 @@ import { ptApplyMode, ptModePreset, type PtMode } from './modes.ts';
 import { PT_VBUFFER_BINDING, ptVbufferWgsl } from './vbuffer.ts';
 import { ptWarnVolumeCapRisk } from '../volume/cap-risk.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
-import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
+import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMultiGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
-import { PT_VOLUME_OUTPUT_VEC4, brickAtlasMemory, buildBrickAtlas, ptVolumeGridWithMajorant, ptDecodeVolumeOutputs, ptF16Bits, ptR8Bytes, ptTexelBound, type PtVolumeOutputs } from '../volume/volume.ts';
+import { PT_VOLUME_OUTPUT_VEC4, brickAtlasMemory, buildBrickAtlas, buildBrickAtlasSet, ptMediaGridResolutions, ptVolumeGridWithMajorant, ptDecodeVolumeOutputs, ptF16Bits, ptR8Bytes, ptTexelBound, type PtVolumeOutputs } from '../volume/volume.ts';
 import { PT_SPEC_BINDING } from '../spectral/spectral-wgsl.ts';
 import { defaultRgb2SpecTable, rgb2SpecTexture, type Rgb2SpecTable } from '../spectral/rgb2spec.ts';
 import { PtRestirPasses, ptRestirUnsupported } from '../restir/restir.ts';
@@ -96,6 +96,12 @@ export interface PtMegakernelOptions {
   volumeNanovdb?: PtNanovdbPool;
   /** `integrator.volumes` with a grid medium (P5): the density, x fastest then y then z, uploaded as an `r32float` 3D texture at group 2 binding `PT_VOLUME_BINDING`. */
   volumeGrid?: { resolution: readonly [number, number, number]; density: Float32Array; /** P5.v18: `'r16float'` halves the memory (a 504x352x616 cloud: 437 -> 218 MB); `density` must then hold f16-exact values (`ptRoundGridF16`) and `densityMax` / the brick majorants must come from those values. Default `'r32float'`. */ format?: 'r32float' | 'r16float' | 'r8unorm'; /** V3.1: `'r8unorm'` (a quarter of r32float): `scale` is the grid's scale (`ptQuantizeGridR8`), `density` must be its `dequantized` array, `PtMediumGrid.densityScale` the same number; the brick majorants (density units) are divided by it at upload. */ scale?: number; /** `integrator.volumes.majorant: 'brick'`: `brickMajorants(resolution, density)`, an `r32float` 3D texture at group 2 binding `PT_VOLUME_MAJORANT_BINDING`. */ majorant?: { resolution: readonly [number, number, number]; values: Float32Array; /** V2.1 (`volumes.shadowTracking: 'residual'`): the per-cell minorant of `brickMajorants(.., .., { minima: true })`; the majorant texture is then `rg32float` (r = max, g = min). */ minima?: Float32Array } };
+  /**
+   * P5.v11: several density grids (`integrator.volumes.gridLayout: 'atlas'`, media pick one with `grid.gridIndex`). Entry g is the grid of `gridIndex` g: same shape as `volumeGrid` (no `majorant`: the
+   * global majorant only); every entry must have the same `format` (and `scale` for r8unorm), and its resolution must be the one the media of that index declare. Replaces `volumeGrid`
+   * (entry 0 is also read as `volumeGrid` by code that only knows one grid). All grids share one atlas texture and one indirection texture, so the kernel has no extra binding.
+   */
+  volumeGrids?: readonly NonNullable<PtMegakernelOptions['volumeGrid']>[];
   /**
    * `integrator.spectral` only (P5): the RGB -> spectrum table (`buildRgb2SpecTable(res)`, `res` = `integrator.spectral.res`, default 64). Omitted: `defaultRgb2SpecTable(res)`
    * (fitted on first use and kept; res 64 takes ~4 s in Node, res 32 ~0.5 s), so a page builds it once and passes it here.
@@ -247,7 +253,9 @@ export function createVolumeTexture(device: GPUDevice, grid: NonNullable<PtMegak
  * V3.2 (`volumes.gridLayout: 'atlas'`): the sparse brick atlas of the dense `volumeGrid` (binding `PT_VOLUME_BINDING`, same format rules as the dense texture) and its `r32uint`
  * indirection texture (binding `PT_VOLUME_INDIRECTION_BINDING`). `memory` is the atlas against the dense grid (`brickAtlasMemory`).
  */
-export function createVolumeAtlasTextures(device: GPUDevice, grid: NonNullable<PtMegakernelOptions['volumeGrid']>, label: string): { atlas: GPUTexture; indirection: GPUTexture; memory: ReturnType<typeof brickAtlasMemory> } {
+export function createVolumeAtlasTextures(device: GPUDevice, gridOrGrids: NonNullable<PtMegakernelOptions['volumeGrid']> | readonly NonNullable<PtMegakernelOptions['volumeGrid']>[], label: string): { atlas: GPUTexture; indirection: GPUTexture; memory: ReturnType<typeof brickAtlasMemory> } {
+  if (Array.isArray(gridOrGrids) && gridOrGrids.length > 1) return createVolumeAtlasSetTextures(device, gridOrGrids, label);
+  const grid = (Array.isArray(gridOrGrids) ? gridOrGrids[0] : gridOrGrids) as NonNullable<PtMegakernelOptions['volumeGrid']>;
   const [nx, ny, nz] = grid.resolution;
   if (grid.density.length !== nx * ny * nz) throw new RangeError(`volumeGrid: ${grid.density.length} values for a ${nx} x ${ny} x ${nz} grid`);
   const a = buildBrickAtlas(grid.resolution, grid.density);
@@ -256,6 +264,45 @@ export function createVolumeAtlasTextures(device: GPUDevice, grid: NonNullable<P
   const indirection = device.createTexture({ label: `${label} volume brick indirection`, size: [cx, cy, cz], dimension: '3d', format: 'r32uint', usage: 0x04 | 0x02 });
   device.queue.writeTexture({ texture: indirection }, a.indirection as unknown as GPUAllowSharedBufferSource, { bytesPerRow: cx * 4, rowsPerImage: cy }, [cx, cy, cz]);
   return { atlas, indirection, memory: brickAtlasMemory(a, grid.format === 'r16float' ? 2 : grid.format === 'r8unorm' ? 1 : 4) };
+}
+
+/**
+ * P5.v11: the atlas and indirection textures of SEVERAL grids (`buildBrickAtlasSet`): the grids' atlases stacked along z in one texture, their indirection layers likewise.
+ * `memory` sums the grids (`denseBytes` = every grid dense, `ratio` = atlas + indirection against that).
+ */
+export function createVolumeAtlasSetTextures(device: GPUDevice, grids: readonly NonNullable<PtMegakernelOptions['volumeGrid']>[], label: string): { atlas: GPUTexture; indirection: GPUTexture; memory: ReturnType<typeof brickAtlasMemory> } {
+  const first = grids[0] as NonNullable<PtMegakernelOptions['volumeGrid']>;
+  grids.forEach((g, i) => {
+    const [nx, ny, nz] = g.resolution;
+    if (g.density.length !== nx * ny * nz) throw new RangeError(`volumeGrids[${i}]: ${g.density.length} values for a ${nx} x ${ny} x ${nz} grid`);
+    if (g.format !== first.format || (g.scale ?? 0) !== (first.scale ?? 0)) throw new RangeError(`volumeGrids[${i}]: every grid must have the format and scale of grid 0 (one atlas texture)`);
+    if (g.majorant) throw new RangeError(`volumeGrids[${i}]: several grids take no majorant texture (the global majorant only)`);
+  });
+  const set = buildBrickAtlasSet(grids.map((g) => ({ resolution: g.resolution, data: g.density })));
+  const atlas = createVolumeTexture(device, { ...first, resolution: set.dims, density: set.data }, `${label} atlas`);
+  const [cx, cy, cz] = set.indDims;
+  const indirection = device.createTexture({ label: `${label} volume brick indirection`, size: [cx, cy, cz], dimension: '3d', format: 'r32uint', usage: 0x04 | 0x02 });
+  device.queue.writeTexture({ texture: indirection }, set.indirection as unknown as GPUAllowSharedBufferSource, { bytesPerRow: cx * 4, rowsPerImage: cy }, [cx, cy, cz]);
+  const bpt = first.format === 'r16float' ? 2 : first.format === 'r8unorm' ? 1 : 4;
+  const atlasBytes = set.data.length * bpt, indirectionBytes = set.indirection.length * 4;
+  const denseBytes = grids.reduce((n, g) => n + g.resolution[0] * g.resolution[1] * g.resolution[2] * bpt, 0);
+  return { atlas, indirection, memory: { atlasBytes, indirectionBytes, denseBytes, ratio: (atlasBytes + indirectionBytes) / denseBytes, occupied: set.occupied, bricks: set.grids.reduce((n, a) => n + a.indirection.length, 0) } };
+}
+
+/**
+ * P5.v11: the `volumeGrids` option made consistent with the volumes: with several grids (`ptVolumeMultiGrid`) the list must hold one grid per `gridIndex` of the media, each of the declared
+ * resolution; otherwise a one-entry list stands for `volumeGrid` (and entry 0 fills it in). Throws a message that starts with `who`.
+ */
+export function ptNormalizeVolumeGrids<O extends { volumeGrid?: NonNullable<PtMegakernelOptions['volumeGrid']>; volumeGrids?: readonly NonNullable<PtMegakernelOptions['volumeGrid']>[]; integrator?: { volumes?: PtVolumeOptions | null } }>(who: string, options: O): O {
+  const list = options.volumeGrids;
+  if (!list) return options;
+  const v = options.integrator?.volumes;
+  const res = v ? ptMediaGridResolutions(v.media) : [];
+  if (v && ptVolumeMultiGrid(v)) {
+    if (list.length !== res.length) throw new Error(`${who}: the grid media read ${res.length} grids (grid.gridIndex) but \`volumeGrids\` has ${list.length}`);
+    list.forEach((g, i) => { if (g.resolution.join() !== (res[i] as number[]).join()) throw new Error(`${who}: volumeGrids[${i}] is ${g.resolution.join(' x ')} but the media of gridIndex ${i} declare ${(res[i] as number[]).join(' x ')}`); });
+  } else if (list.length > 1) throw new Error(`${who}: \`volumeGrids\` has ${list.length} grids but the media read one (several grids need volumes.gridLayout 'atlas' and grid.gridIndex)`);
+  return options.volumeGrid ? options : ({ ...options, volumeGrid: list[0] } as O);
 }
 
 /** The brick majorant texture (`volumeGrid.majorant`): `r32float` (max), or `rg32float` (max, min; V2.1) when `minima` is given. */
@@ -372,7 +419,7 @@ export class PtMegakernel {
     const withNoise = bn && !moded.blueNoise ? { ...moded, blueNoise: await loadBlueNoise() } : moded;
     // V6.6: `majorant: 'brick'` without a caller's `volumeGrid.majorant` builds the brick majorants here.
     const grid = ptVolumeGridWithMajorant(withNoise.volumeGrid, withNoise.integrator?.volumes);
-    const options = grid === withNoise.volumeGrid ? withNoise : { ...withNoise, volumeGrid: grid };
+    const options = ptNormalizeVolumeGrids('PtMegakernel', (grid === withNoise.volumeGrid ? withNoise : { ...withNoise, volumeGrid: grid }) as typeof withNoise) as typeof withNoise;
     const label = options.label ?? 'pt megakernel';
     if (bn) validateBlueNoise(options.blueNoise);
     if (options.integrator?.restir) {
@@ -443,7 +490,7 @@ export class PtMegakernel {
     if (corrTexture) kernel.corrTexture = ptLayerCorrCreateTexture(device, label);
     if (nano) kernel.nanovdb = new PtNanovdbSync(options.volumeNanovdb as PtNanovdbPool);
     if (volumeGrid && options.integrator?.volumes?.gridLayout === 'atlas') {
-      const at = createVolumeAtlasTextures(device, options.volumeGrid!, label);
+      const at = createVolumeAtlasTextures(device, options.volumeGrids && ptVolumeMultiGrid(options.integrator?.volumes) ? options.volumeGrids : options.volumeGrid!, label);
       kernel.volumeTexture = at.atlas;
       kernel.indirectionTexture = at.indirection;
       kernel.atlasMemory = at.memory;
