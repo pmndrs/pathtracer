@@ -41,7 +41,7 @@ import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, c
 import { PTWF_ARGS_BYTES, PTWF_ARGS_BYTES_PRIMARY, PTWF_ARGS_PRIMARY, PTWF_COUNTERS_PRIMARY, PTWF_PRIMARY_ITER, PTWF_RECORDS_PER_ENCODE_PRIMARY, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan, ptwfSlabAccumOffset, ptwfGatherSlabs, ptwfFoldAovLayers, ptwfFoldCounterLayers } from './layout.ts';
 import { ptwfAutoLayersForFilm } from './auto-policy.ts';
 import { PtwfStageTimer, type PtwfStageTimes } from './stage-timing.ts';
-import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
+import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfForcedNee, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
 
 const STORAGE = 0x80;
 const COPY_DST = 0x8;
@@ -158,6 +158,7 @@ function usesScene(kernel: PtwfKernel, integrator: PtIntegratorOptions | undefin
   if (kernel === 'sortHit' || kernel === 'sortRay' || kernel === 'primary' || kernel === 'voFinish') return false;
   const o = resolveIntegratorOptions({ ...integrator, ...(textures ? { textures: true } : {}) });
   if (o.primary === 'vbuffer' && kernel === 'intersect') return true; // resolves the V-buffer texel through the scene copy's surface table
+  if (kernel === 'intersect' && ptwfForcedNee(o)) return true; // V741: the forced estimate samples lights and traces its shadow ray inline
   return o.alphaMask && (kernel === 'intersect' || (kernel === 'shadow' && ptShadowNeedsScene(o)));
 }
 export type PtwfKernel = PtwfBaseKernel | PtwfExtraKernel;
@@ -228,7 +229,7 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format
   return {
     ...(shadeSecondary ? { shadeSecondary } : {}),
     camera: rtTransformWgsl(px(`${sampler}\n${ptwfCameraWgsl(integratorOptions, wf)}`), { ...t, keep: ['ptwfCamera'] }),
-    intersect: rtTransformWgsl(px(`${usesScene('intersect', integratorOptions, null) ? fullTrace : walk}\n${resolveIntegratorOptions(integratorOptions).primary === 'vbuffer' ? `${ptVbufferWgsl()}\n` : ''}${ptwfIntersectWgsl(integratorOptions, intersectWf)}`), { ...t, keep: ['ptwfIntersect'] }),
+    intersect: rtTransformWgsl(px(`${usesScene('intersect', integratorOptions, null) ? (ptwfForcedNee(ro) ? full : fullTrace) : walk}\n${resolveIntegratorOptions(integratorOptions).primary === 'vbuffer' ? `${ptVbufferWgsl()}\n` : ''}${ptwfForcedNee(ro) ? `${sampler}\n` : ''}${ptwfIntersectWgsl(integratorOptions, intersectWf)}`), { ...t, keep: ['ptwfIntersect'] }),
     shade: rtTransformWgsl(px(`${stripWalkBindings(full)}\n${parts.join('\n')}\n${outputs ? `${outputs}\n` : ''}${ptwfShadeWgsl(integratorOptions, lodOn && wf.refill ? { ...wf, lodGate: { role: 'first' as const, depth: lod.lodDepth } } : wf)}`), { ...t, keep: ['ptwfShade'] }),
     shadow: rtTransformWgsl(px(`${usesScene('shadow', integratorOptions, null) ? fullTrace : walk}\n${ptwfShadowWgsl(integratorOptions, wf)}`), { ...t, keep: ['ptwfShadow'] }),
     args: rtTransformWgsl(ptwfArgsWgsl(wf), { ...t, keep: ['ptwfArgsMain'] }),
@@ -412,7 +413,7 @@ export class PtWavefront {
     const resolved = resolveIntegratorOptions({ ...options.integrator, ...(options.textures ? { textures: true } : {}) });
     const nano = ptVolumeNanovdb(resolved.volumes); // P1.7: the grid media read a @pmndrs/vdb pool, no texture
     const denseGrid = ptVolumeHasGrid(resolved.volumes) && !nano;
-    const extra: PtwfExtraBindings = { ...(resolved.counters && (resolved.alphaMask || resolved.countWalk) ? { kernelCounters: true } : {}), blueNoise: resolved.sampler === 'bluenoise', frame: resolved.frame, restir: resolved.restir, restirGi: resolved.restirGi, ...(denseGrid ? { volumeGrid: true } : {}), ...(nano ? { volumeNanovdb: true } : {}), ...(denseGrid && resolved.volumes?.densityFilter === 'hardware' ? { volumeHw: true } : {}), ...(denseGrid && resolved.volumes?.majorant === 'brick' ? { volumeMajorant: true } : {}), ...(denseGrid && resolved.volumes?.gridLayout === 'atlas' ? { volumeAtlas: true } : {}), ...(resolved.volumes?.outputs || (resolved.volumes && ptMediumsEmit(resolved.volumes.media)) ? { volumeOutputs: true } : {}), ...(resolved.volumes?.runtimeParams ? { volumeMedia: true } : {}), ...(resolved.spectral ? { spectral: true } : {}) };
+    const extra: PtwfExtraBindings = { ...(resolved.counters && (resolved.alphaMask || resolved.countWalk) ? { kernelCounters: true } : {}), blueNoise: resolved.sampler === 'bluenoise', frame: resolved.frame, restir: resolved.restir, restirGi: resolved.restirGi, ...(denseGrid ? { volumeGrid: true } : {}), ...(nano ? { volumeNanovdb: true } : {}), ...(denseGrid && resolved.volumes?.densityFilter === 'hardware' ? { volumeHw: true } : {}), ...(denseGrid && resolved.volumes?.majorant === 'brick' ? { volumeMajorant: true } : {}), ...(denseGrid && resolved.volumes?.gridLayout === 'atlas' ? { volumeAtlas: true } : {}), ...(resolved.volumes?.outputs || (resolved.volumes && ptMediumsEmit(resolved.volumes.media)) || ptwfForcedNee(resolved) ? { volumeOutputs: true } : {}), ...(resolved.volumes?.runtimeParams ? { volumeMedia: true } : {}), ...(resolved.spectral ? { spectral: true } : {}) };
     ptWarnVolumeCapRisk('PtWavefront', resolved.volumes, undefined, resolved.volumes?.majorant === 'brick' ? options.volumeGrid?.majorant?.values : undefined);
     if (nano && !options.volumeNanovdb) throw new Error("PtWavefront: integrator.volumes.gridSource 'nanovdb' needs the `volumeNanovdb` option (a @pmndrs/vdb VDBGridPool)");
     if (extra.volumeGrid && !options.volumeGrid) throw new Error('PtWavefront: integrator.volumes has a grid medium: pass the `volumeGrid` option (resolution + density)');

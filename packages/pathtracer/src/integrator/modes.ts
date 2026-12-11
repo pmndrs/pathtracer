@@ -31,7 +31,7 @@ export interface PtModePreset {
   /** The path limits the mode suggests (`pt.setLimits`; a scene's own depth stays for `reference`, hence null). */
   limits: { maxDepth: number; rrStartDepth: number; textureConeScale?: number; /** V5.3: cap of medium scatter events per path, for a scene with media (needs `volumes.separateDepth`, which the preset turns on); surfaces keep `maxDepth`. */ maxVolumeDepth?: number } | null;
   /** V5.3: media options the mode sets on a scene that has `integrator.volumes` (see `ptApplyMode` for the guards that keep refused combinations out). */
-  volumes: Pick<PtVolumeOptions, 'trRoulette' | 'forcedNee' | 'equiangular' | 'separateDepth' | 'densityFilter'> | null;
+  volumes: Pick<PtVolumeOptions, 'trRoulette' | 'forcedNee' | 'equiangular' | 'forcedGrid' | 'separateDepth' | 'densityFilter'> | null;
   /** The scene copy binding the mode wants. Pass it to `uploadSceneCopy({ packing })` AND to the kernel's `scenePacking`; `create` does not apply it (a mismatch throws in `setScene`). */
   scenePacking: SceneCopyPacking | null;
 }
@@ -49,7 +49,7 @@ export const PT_MODE_NOTES: Readonly<Record<string, string>> = {
   'preview.reducedCorrection': 'match (D37, V710; #118, R1.v): the reduced adapter multiplies its Lambert base by the full albedo layering\'s fitted correction, so reduced secondary vertices stop reading up to +40% bright on a layered material (furnaces within 0.1%); text changes only where a layered table meets `materialLod: \'secondary\'`; the library default outside the presets stays \'none\'',
   'preview.limits': 'maxDepth 4, no Russian roulette: pending A/B (R3)',
   'preview.layered': 'D24 + D32: albedo layering, internal base, albedoCorrection texture (P2.32b: furnace <= 1.003, within 4% of the walk on the Tier 1 class B scenes); these are the library defaults since D32, the preset states them',
-  'preview.volumes': 'V5.3 (media scenes only; every entry is an explicit caller value away from being off): trRoulette (grid media; unbiased, V1.1), forcedNee + equiangular (megakernel, homogeneous media, no `outputs`, `nee` on; unbiased, V305 / V309), densityFilter hardware (grid media only when `volumeGrid.format` is r16float / r8unorm; 8-bit filter weights, not bit-equal to manual), separateDepth (the cap below). Timings are provisional (QUIET-PASS); bias table in volumes.md 5b',
+  'preview.volumes': 'V5.3 (media scenes only; every entry is an explicit caller value away from being off): trRoulette (grid media; unbiased, V1.1), forcedNee + equiangular (megakernel, homogeneous media, no `outputs`, `nee` on; unbiased, V305 / V309), forcedGrid (D40, V744: grid media, only when the scene has point or spot lights (`integrator.punctual`), both schedulers; equal-time A/B in the QUIET-PASS queue; the density proposal stays opt-in), densityFilter hardware (grid media only when `volumeGrid.format` is r16float / r8unorm; 8-bit filter weights, not bit-equal to manual), separateDepth (the cap below). Timings are provisional (QUIET-PASS); bias table in volumes.md 5b',
   'preview.maxVolumeDepth': '256 scatters per path with surfaces at their own `maxDepth` (V303, V5.3 A/B at 256 spp, provisional load 9-12): BIASED dark on thick high-albedo clouds: sphere g 0.85 albedo 0.99 t 50 -0.20% (same as 512), sphere g 0.8 albedo 1 t 200 -2.96% (64: -4.31% / -11.99%, 128: -0.61% / -6.84%); grid cloud and Cornell smoke (scene depth <= 40) unaffected. A caller\'s `setLimits` decides; the preset only names it (`ptModePreset(\'preview\').limits.maxVolumeDepth`; the bench adapter applies it unless `pt_maxvoldepth` is given)',
   'preview.scenePacking': 'packed: P3.11, one storage buffer less in every kernel, per-pixel identical images; the library default since D32 (provisional: Sponza a wash, Cornell megakernel +2%; the optional quiet pass confirms)',
   'realtime.alphaPolicy': 'as preview (D31: exact + transmit; max speed `alphaPolicy: \'opaqueShadow\'`)',
@@ -79,7 +79,7 @@ const PRESETS: Record<PtMode, PtModePreset> = {
     layered: LAYERED,
     reducedCorrection: 'match',
     limits: { maxDepth: 4, rrStartDepth: 0, textureConeScale: 1, maxVolumeDepth: 256 },
-    volumes: { trRoulette: true, forcedNee: true, equiangular: true, separateDepth: true },
+    volumes: { trRoulette: true, forcedNee: true, equiangular: true, forcedGrid: true, separateDepth: true },
     scenePacking: 'packed',
   },
   realtime: {
@@ -153,6 +153,15 @@ export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'meg
     if (scheduler === 'megakernel' && homogeneous && !vol.outputs && merged.nee !== false) {
       if (preset.volumes.forcedNee) setv('forcedNee', true);
       if (preset.volumes.equiangular) setv('equiangular', true);
+    }
+    // D40 (V744): grid media take the forced in-scatter estimate (`forcedGrid`, V4.4, with equiangular distances) in `preview` only when the scene has point or spot lights (`integrator.punctual`): a delta light
+    // is what a free-flight collision samples worst (a lamp over an empty stretch), and what the forced estimate fixes. Both schedulers since V741 (the wavefront runs it in the intersect kernel). Not with
+    // height media, `outputs`, spectral, frame planes, the blue-noise sampler, VSPG or `nee` off (the combinations the kernels refuse); a caller's explicit value wins; `reference` never.
+    const gridForced = hasGrid && !vol.media.some((m) => m.height) && !vol.outputs && !merged.spectral && !merged.frame && merged.sampler !== 'bluenoise' && merged.nee !== false && vol.guiding !== 'vspg' && merged.punctual === true;
+    if (gridForced && preset.volumes.forcedGrid) {
+      setv('forcedNee', true);
+      setv('equiangular', true);
+      setv('forcedGrid', true);
     }
     // Hardware density filtering only with a grid format the device always filters (r32float needs `float32-filterable`: the caller opts in).
     const gridFormat = (options as { volumeGrid?: { format?: string } }).volumeGrid?.format;
