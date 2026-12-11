@@ -107,7 +107,7 @@ try {
   const live: Array<{ ci: number; name: string; est: string; adapter: PtMegakernelAdapter; imgs: Float32Array[]; times: number[] }> = [];
   for (const [ci, c] of cases.entries()) {
     const [name, est] = c.split(':') as [string, string];
-    const settings = SETTINGS[est];
+    const settings = { volumeForcedNee: false, volumeEquiangular: false, ...SETTINGS[est] }; // D38: "plain" and the grid-only variants must not pick up the new homogeneous default
     if (!settings) throw new Error(`unknown estimator ${est}`);
     const adapter = new PtMegakernelAdapter(settings as never);
     await adapter.load(sceneFor(name));

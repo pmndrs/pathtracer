@@ -28,6 +28,9 @@ import { getArgs, numberArg, reportError, reportResult, summarizeAdapter } from 
 import { getScene } from '../scenes/index.ts';
 import { PtMegakernelAdapter, type PtAdapterSettings } from '../adapters/pt-megakernel/index.ts';
 
+/** D38: the library default is forced + equiangular on the megakernel; the wavefront has neither, so the per-pixel parity check pins the megakernel to the plain estimator (a case may still ask for them: it then fails the check by design). */
+const PLAIN_MEDIA: PtAdapterSettings = { volumeForcedNee: false, volumeEquiangular: false };
+
 let adapterSummary: AdapterSummary | null = null;
 const deviceErrors: string[] = [];
 const problems: string[] = [];
@@ -267,7 +270,7 @@ const med = (v: number[]): number => [...v].sort((x, y) => x - y)[Math.floor(v.l
 
 async function runCase(name: string, c: Case, variants: string[], o: { spp: number; tol: number; timing: boolean; rounds: number; packing: 'packed' | 'split'; control: boolean }): Promise<void> {
   const scene = getScene(c.scene);
-  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...(c.settings ?? {}) });
+  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...PLAIN_MEDIA, ...(c.settings ?? {}) });
   await adapter.load(scene);
   const mk = adapter.renderer as PtMegakernel;
   const device = adapter.gpuContext!.device;
@@ -276,7 +279,7 @@ async function runCase(name: string, c: Case, variants: string[], o: { spp: numb
   const ref = (await mk.readImage()).data;
   if (o.control) {
     // control: the SAME megakernel text compiled for the other scene copy packing is mathematically identical code with different compiler contraction; its disagreement with the first is the floor of "per pixel"
-    const other = new PtMegakernelAdapter({ scenePacking: o.packing === 'packed' ? 'split' : 'packed', ...(c.settings ?? {}) });
+    const other = new PtMegakernelAdapter({ scenePacking: o.packing === 'packed' ? 'split' : 'packed', ...PLAIN_MEDIA, ...(c.settings ?? {}) });
     await other.load(scene);
     const mk2 = other.renderer as PtMegakernel;
     await render(other.gpuContext!.device, mk2, o.spp);
@@ -289,7 +292,7 @@ async function runCase(name: string, c: Case, variants: string[], o: { spp: numb
   }
   if (c.vs) {
     const vc = CASES[c.vs] as Case;
-    const other = new PtMegakernelAdapter({ scenePacking: o.packing, ...(vc.settings ?? {}) });
+    const other = new PtMegakernelAdapter({ scenePacking: o.packing, ...PLAIN_MEDIA, ...(vc.settings ?? {}) });
     await other.load(getScene(vc.scene));
     const mk2 = other.renderer as PtMegakernel;
     await render(other.gpuContext!.device, mk2, o.spp);

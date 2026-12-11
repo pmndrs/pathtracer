@@ -117,6 +117,29 @@ export interface PtModeOptions {
  * same object when there is no mode.
  */
 export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T & { integrator?: PtIntegratorOptions } {
+  return ptApplyMediaDefaults(ptApplyModePreset(options, scheduler), scheduler);
+}
+
+/**
+ * D38 (V720, issue #26 option B): forced in-scatter NEE + equiangular distance sampling are ON by default for homogeneous media, in every mode (the `preview` preset already did this).
+ * Only where the kernel accepts them and the pair has been checked: megakernel (the wavefront refuses both: `ptwfUnsupported`), `nee` not off, no height medium, no `volumes.outputs`,
+ * not combined with `frame` (real-time frames), `spectral` or `mediumStack` (unmeasured). A caller's explicit value (even `false`) always wins; an explicit `forcedNee: false` also keeps
+ * `equiangular` off (it implies forced). `marchSamples` stays 1. Returns the same object when nothing changes.
+ */
+export function ptApplyMediaDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T {
+  const integrator = options.integrator;
+  const vol = integrator?.volumes;
+  if (!integrator || !vol || scheduler !== 'megakernel') return options;
+  const homogeneous = vol.media.some((m) => !m.grid && !m.height) && !vol.media.some((m) => m.height);
+  if (!homogeneous || vol.outputs || integrator.nee === false || integrator.frame || integrator.spectral || vol.mediumStack) return options;
+  const forced = vol.forcedNee === undefined;
+  const equi = vol.equiangular === undefined && vol.forcedNee !== false;
+  if (!forced && !equi) return options;
+  const volumes = { ...vol, ...(forced ? { forcedNee: true } : {}), ...(equi ? { equiangular: true } : {}) };
+  return { ...options, integrator: { ...integrator, volumes } };
+}
+
+function ptApplyModePreset<T extends PtModeOptions>(options: T, scheduler: 'megakernel' | 'wavefront'): T & { integrator?: PtIntegratorOptions } {
   if (!options.mode) return options;
   const preset = ptModePreset(options.mode);
   const merged: Record<string, unknown> = { ...(options.integrator ?? {}) };
