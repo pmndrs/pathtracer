@@ -34,6 +34,12 @@ export interface PtwfAutoInput {
    */
   kernelBytes?: number;
   /**
+   * D26 (2026-12-11): the scene's material options (`integrator.materials`, as given to the kernel). A megakernel with a compile-heavy feature (fuzz, thin film, coated metals, the stochastic
+   * layered walk: `ptwfCompileHeavy`) goes to the plain wavefront whatever its size: on D3D12 / DXC (RTX 3060, Chrome 158) those features, not the byte count, set the cold compile time
+   * (megakernel 4.6-18 s against 2.1 s for the plain layered kernel), and the wavefront compiles them 1.2-1.9x faster because the shade kernel is the only one that carries them. Unknown = no such rule.
+   */
+  materials?: PtwfAutoMaterials;
+  /**
    * V650 (opt-in, closes the V451 gap): the device's buffer limits (`device.limits`). With them the policy never answers with a setting the device rejects: `layers` is capped to what every per-path buffer fits
    * (`ptwfAutoLayersForFilm`'s rule), a film whose path state does not fit even one path per pixel gets the plain wavefront in slab mode (`tiles: true`; a frame cannot be tiled: megakernel), and a wavefront
    * whose widest kernel binds more storage buffers than `maxStorageBuffersPerShaderStage` (`storage`) gets the packed scene copy, or the megakernel when even that is too many. Without `limits` nothing here runs and the answer is the old one.
@@ -163,6 +169,28 @@ export function ptwfAutoLayersForFilm(i: PtwfAutoLayersInput): PtwfAutoLayersCho
 export const PTWF_AUTO_FRAME_TRIANGLES = 100_000;
 export const PTWF_AUTO_FRAME_FILM = 1 << 17;
 
+/** D26: the part of `PtMaterialOptions` the compile rule reads (structural, so this module needs nothing from bsdf/). */
+export interface PtwfAutoMaterials {
+  features: { layered?: boolean; fuzz?: boolean; thinFilm?: boolean; coatedMetal?: boolean };
+  layered?: { layering?: string };
+}
+
+/**
+ * D26 (2026-12-11): the material features whose megakernel takes more than ~4 s to compile cold on DXC (RTX 3060, Chrome 158, `--page kernel-compile`, median of 3, ms):
+ * plain layered (albedo) 2100, + fuzz 5400, + thin film 4700, + both 11900, + coated metals 4700-5000, stochastic walk 4600, stochastic + fuzz 18400. Anisotropy (2100) and the albedo
+ * correction (2000) are not heavy. Returns the heavy features by name (empty: none).
+ */
+export function ptwfCompileHeavy(m: PtwfAutoMaterials | undefined): string[] {
+  if (!m) return [];
+  const f = m.features;
+  const out: string[] = [];
+  if (f.fuzz) out.push('fuzz');
+  if (f.thinFilm) out.push('thin film');
+  if (f.coatedMetal) out.push('coated metals');
+  if (f.layered && m.layered?.layering === 'stochastic') out.push('stochastic layering');
+  return out;
+}
+
 /** D26 / D32: a megakernel above this many bytes of WGSL is routed to the wavefront (the ~50 KB DXC class; layered + fuzz + film + coated-metal kernels are 51-55 KB). */
 export const PTWF_AUTO_KERNEL_LIMIT = 50_000;
 
@@ -175,6 +203,10 @@ export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
   const choice = ptwfAutoRules(input);
   if (choice.scheduler === 'megakernel' && input.kernelBytes !== undefined && input.kernelBytes > PTWF_AUTO_KERNEL_LIMIT) {
     return ptwfAutoLimits(input, { scheduler: 'wavefront', refill: false, layers: 1, appends: input.subgroups ? 'subgroup' : 'atomic', sort: 'none', reason: `megakernel is ${input.kernelBytes} bytes of WGSL (> ${PTWF_AUTO_KERNEL_LIMIT}, the DXC class, D26): plain wavefront (${choice.reason})` });
+  }
+  const heavy = ptwfCompileHeavy(input.materials);
+  if (choice.scheduler === 'megakernel' && heavy.length > 0) {
+    return ptwfAutoLimits(input, { scheduler: 'wavefront', refill: false, layers: 1, appends: input.subgroups ? 'subgroup' : 'atomic', sort: 'none', reason: `compile-heavy materials (${heavy.join(', ')}; D26: slow cold compile on DXC): plain wavefront (${choice.reason})` });
   }
   return ptwfAutoLimits(input, choice);
 }

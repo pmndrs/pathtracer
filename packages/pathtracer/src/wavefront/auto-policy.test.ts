@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { PTWF_AUTO_KERNEL_LIMIT, ptwfAutoLayers, ptwfAutoLayersForFilm, ptwfAutoPolicy, ptwfStorageBuffers } from './auto-policy.ts';
+import { PTWF_AUTO_KERNEL_LIMIT, ptwfAutoLayers, ptwfCompileHeavy, ptwfAutoLayersForFilm, ptwfAutoPolicy, ptwfStorageBuffers } from './auto-policy.ts';
+import type { PtMaterialFeatures } from '../bsdf/adapter.ts';
 
 describe('wavefront auto policy (P3.9)', () => {
   it('short paths: megakernel whatever the film', () => {
@@ -31,6 +32,24 @@ describe('wavefront auto policy (P3.9)', () => {
     expect(ptwfAutoPolicy({ width: 256, height: 256, maxDepth: 1, subgroups: false, kernelBytes: 53_000 })).toMatchObject({ scheduler: 'wavefront', appends: 'atomic' });
     // a rule that already picked the wavefront (and its refill) is untouched
     expect(ptwfAutoPolicy({ width: 512, height: 512, maxDepth: 32, subgroups: true, kernelBytes: 53_000 })).toMatchObject({ scheduler: 'wavefront', refill: 'inline' });
+  });
+
+  it('compile-heavy materials (D26): fuzz / thin film / coated metals / stochastic layering go to the plain wavefront whatever the size', () => {
+    const small = { width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, triangles: 40 };
+    const base: PtMaterialFeatures = { mix: true, thin: true, layered: true, medium: true };
+    const fuzzOnly: PtMaterialFeatures = { mix: false, thin: false, layered: false, medium: false, fuzz: true };
+    expect(ptwfCompileHeavy(undefined)).toEqual([]);
+    expect(ptwfCompileHeavy({ features: base, layered: { layering: 'albedo' } })).toEqual([]);
+    const aniso: PtMaterialFeatures = { ...base, aniso: true };
+    expect(ptwfCompileHeavy({ features: aniso, layered: { layering: 'albedo' } })).toEqual([]);
+    expect(ptwfCompileHeavy({ features: { ...base, fuzz: true, thinFilm: true, coatedMetal: true }, layered: { layering: 'stochastic' } })).toEqual(['fuzz', 'thin film', 'coated metals', 'stochastic layering']);
+    expect(ptwfCompileHeavy({ features: { ...base, layered: false }, layered: { layering: 'stochastic' } })).toEqual([]); // no layered material: no walk compiled
+    expect(ptwfAutoPolicy({ ...small, materials: { features: base, layered: { layering: 'albedo' } } }).scheduler).toBe('megakernel');
+    const fuzz = ptwfAutoPolicy({ ...small, kernelBytes: 44_000, materials: { features: fuzzOnly } });
+    expect(fuzz).toMatchObject({ scheduler: 'wavefront', refill: false, layers: 1, appends: 'subgroup', sort: 'none' });
+    expect(fuzz.reason).toMatch(/fuzz.*D26/);
+    // a rule that already picked the wavefront is untouched
+    expect(ptwfAutoPolicy({ width: 512, height: 512, maxDepth: 32, subgroups: true, materials: { features: { ...base, fuzz: true } } })).toMatchObject({ scheduler: 'wavefront', refill: 'inline' });
   });
 
   it('layers: monotone in the film, 1..32', () => {

@@ -739,6 +739,7 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   with `env -u CMAKE_TOOLCHAIN_FILE cmake ...` (VkNRC: `-A x64 -G "Visual Studio 17 2022"`, then `cmake --build build --target VkNRC --config Release -- -m`).
 - Windows: the RTX 3060 Laptop heats to 80-87 °C within minutes of back-to-back full-load runs (VkNRC, a 1024 spp megakernel cell) and the runner then marks
   rows `thermal throttling` although clocks stay at 1.5-2.0 GHz (reason 0x20, software thermal slowdown). Pause between long runs; quote the start temperature.
+- Windows: DXC compile time follows material FEATURES, not kernel bytes (D38): fuzz, thin film, coated metals and the stochastic layered walk each put a megakernel at 4.6-5.4 s cold (plain layered 2.1 s), stochastic + fuzz at 18 s. The wavefront only cuts that 1.2-1.9x (the shade kernel carries the lobes). `ptwfAutoPolicy({ materials })` routes them; time a new lobe with `--page kernel-compile --gpu nvidia` (and `set=wavefront`) before calling it cheap.
 - Windows: Tint (all backends, part of robustness) puts a 64-bit iteration counter into every loop it cannot prove finite; on D3D12 with DXC SM 6.6+ such
   counters on loops nested inside a big kernel can cost 3-4x (P-W1: the BVH walks inside the megakernel; standalone kernels did not pay). Only
   `for (var i = <int>; i <op> <literal constant>; i++)` with the bound test first escapes it (a runtime bound, `while`, or `loop {}` does not). For a new

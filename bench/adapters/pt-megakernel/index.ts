@@ -24,7 +24,7 @@ import type { NanovdbBuild } from '../../scenes/volumes/vdb-nanovdb.ts';
 const NANOVDB_MODULE = '../../scenes/volumes/vdb-nanovdb.ts'; // not a literal inside `new URL(..)`: a bundler would copy the file as an asset
 const loadNanovdb = async (): Promise<typeof import('../../scenes/volumes/vdb-nanovdb.ts')> => import(/* @vite-ignore */ new URL(NANOVDB_MODULE, import.meta.url).href);
 import type { Rgb2SpecTable } from '@pmndrs/pathtracer';
-import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptDefaultWeightBlend, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, ptCounterImageSum, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions } from '@pmndrs/pathtracer';
+import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptDefaultWeightBlend, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, ptCounterImageSum, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions, type PtwfAutoMaterials } from '@pmndrs/pathtracer';
 import type { FeatureSupport, Image, RenderBudget, RenderResult, RendererAdapter, RendererInfo } from '../../src/adapter.ts';
 import type { TriangleMesh } from '../../scenes/geometry.ts';
 import { resolveOpenPbr } from '../../scenes/openpbr.ts';
@@ -604,7 +604,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     // D32: `auto` also routes a megakernel over the ~50 KB DXC class to the wavefront (the kernel text is only known here, after the materials / textures are decided).
     if (this.autoReason !== '' && this.settings.scheduler !== 'wavefront' && !volumes && !integratorSettings.spectral) {
       const kernelBytes = ptMegakernelWgsl(caps, ptApplyMode(kernelOptions as unknown as PtMegakernelOptions)).length;
-      const choice = ptwfAutoPolicy({ width: scene.film.width, height: scene.film.height, maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, subgroups: caps.subgroups, kernelBytes, limits: device.limits });
+      const choice = ptwfAutoPolicy({ width: scene.film.width, height: scene.film.height, maxDepth: this.settings.maxDepth ?? scene.integrator.maxDepth, subgroups: caps.subgroups, kernelBytes, materials: (kernelOptions as { integrator?: { materials?: PtwfAutoMaterials | null } }).integrator?.materials ?? undefined, limits: device.limits });
       if (choice.scheduler === 'wavefront') {
         this.settings = { ...this.settings, scheduler: choice.scheduler, refill: choice.refill, layers: choice.layers, appends: choice.appends, sort: choice.sort, ...(choice.tiles ? { tiles: true } : {}) }; // V650: `tiles` when the film's path state exceeds a storage binding
         this.autoReason = choice.reason;
