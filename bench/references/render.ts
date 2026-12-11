@@ -2,12 +2,14 @@
  * Render cached ground-truth references with native CPU renderers.
  *
  *   node bench/references/render.ts [--scenes a,b] [--renderers pbrt,mitsuba,mitsuba-spectral] [--spp N]
- *                                   [--spp-spectral N] [--spp-<renderer> N] [--force] [--detach] [--coverage]
+ *                                   [--spp-spectral N] [--spp-<renderer> N] [--seed N] [--force] [--detach] [--coverage]
  *
  * For each scene and renderer: export the scene (bench/exporters), run the tool, and write
  *   bench/references/<scene>/<renderer-id>-<spp>spp.pfm   (linear float32 RGB; git-ignored)
  *   bench/references/<scene>/<renderer-id>-<spp>spp.json  (sidecar: versions, command, spp, seconds, settings)
- * Existing outputs are kept unless --force. `--detach` re-launches this script in the background (log in
+ * `--seed N` (P0.27, default 0) renders an independent realisation of the same reference: pbrt `--seed N`, Mitsuba sampler seed N (its chunks use
+ * N x 1,000,003 + chunk). Seed 0 keeps the old names; seed N > 0 writes `<renderer-id>-<spp>spp-seed<N>.pfm` / `.json`. Two seeds give the reference's own noise
+ * (`node bench/references/seed-noise.ts`). Existing outputs are kept unless --force. `--detach` re-launches this script in the background (log in
  * .cache/native/logs/) so long 4096-spp jobs survive the calling shell. After rendering, run
  * `node bench/references/compare.ts` for furnace checks and the pbrt-vs-Mitsuba agreement table.
  *
@@ -51,8 +53,9 @@ export const RENDERERS: Record<string, RendererSpec> = {
   'mitsuba-spectral': { id: 'mitsuba3-scalar_spectral', kind: 'mitsuba', variant: 'scalar_spectral', defaultSpp: 1024 },
 };
 
-export function referencePath(scene: string, rendererId: string, spp: number, ext: 'pfm' | 'json'): string {
-  return join(REFERENCES_DIR, scene, `${rendererId}-${spp}spp.${ext}`);
+/** `seed` 0 (the default reference) has no suffix, so every existing file and reader keeps its name. */
+export function referencePath(scene: string, rendererId: string, spp: number, ext: 'pfm' | 'json', seed = 0): string {
+  return join(REFERENCES_DIR, scene, `${rendererId}-${spp}spp${seed > 0 ? `-seed${seed}` : ''}.${ext}`);
 }
 
 function git(args: string[], cwd: string): string {
@@ -69,11 +72,11 @@ function run(cmd: string, args: string[], cwd: string): { seconds: number; stdou
 
 const sceneText = (e: ExportResult): string => e.files.find((f) => f.path === e.sceneFile)?.data.toString() ?? '';
 
-function renderOne(scene: SceneDesc, spec: RendererSpec, spp: number, force: boolean): void {
-  const pfm = referencePath(scene.name, spec.id, spp, 'pfm');
-  const sidecar = referencePath(scene.name, spec.id, spp, 'json');
+function renderOne(scene: SceneDesc, spec: RendererSpec, spp: number, force: boolean, seed = 0): void {
+  const pfm = referencePath(scene.name, spec.id, spp, 'pfm', seed);
+  const sidecar = referencePath(scene.name, spec.id, spp, 'json', seed);
   if (!force && existsSync(pfm) && existsSync(sidecar)) {
-    console.log(`skip   ${scene.name} ${spec.id} ${spp}spp (cached)`);
+    console.log(`skip   ${scene.name} ${spec.id} ${spp}spp${seed > 0 ? ` seed ${seed}` : ''} (cached)`);
     return;
   }
   mkdirSync(dirname(pfm), { recursive: true });
@@ -90,16 +93,17 @@ function renderOne(scene: SceneDesc, spec: RendererSpec, spp: number, force: boo
       rrStartDepth: scene.integrator.rrStartDepth ?? null,
       film: scene.film,
     };
-    console.log(`render ${scene.name} ${spec.id} ${spp}spp ...`);
+    console.log(`render ${scene.name} ${spec.id} ${spp}spp${seed > 0 ? ` seed ${seed}` : ''} ...`);
     if (spec.kind === 'pbrt') {
-      command = [PBRT, '--quiet', '--outfile', pfm, sceneFile];
-      const r = run(PBRT, ['--quiet', '--outfile', pfm, sceneFile], work);
+      const seedArgs = seed > 0 ? ['--seed', String(seed)] : [];
+      command = [PBRT, '--quiet', ...seedArgs, '--outfile', pfm, sceneFile];
+      const r = run(PBRT, command.slice(1), work);
       if (r.status !== 0) throw new Error(`pbrt failed (${r.status}):\n${r.stderr}\n${r.stdout}`);
       seconds = r.seconds;
       version = `pbrt-v4 ${git(['rev-parse', 'HEAD'], join(NATIVE, 'pbrt-v4'))} (+bench no-RR patch)`;
       Object.assign(settings, { integrator: sceneText(exported).includes('Integrator "volpath"') ? 'volpath' : 'path', rr: scene.integrator.rrStartDepth !== undefined, sampler: 'zsobol', filter: 'box 0.5', sensor: 'cie1931 iso100 (passthrough)', spectral: true });
     } else {
-      command = [PYTHON, MITSUBA_SCRIPT, sceneFile, pfm, spec.variant!, String(spp)];
+      command = [PYTHON, MITSUBA_SCRIPT, sceneFile, pfm, spec.variant!, String(spp), ...(seed > 0 ? [String(seed)] : [])];
       const r = run(PYTHON, command.slice(1), work);
       if (r.status !== 0) throw new Error(`mitsuba failed (${r.status}):\n${r.stderr}\n${r.stdout}`);
       const info = JSON.parse(r.stdout.split('\n').filter((l) => l.startsWith('{')).pop()!) as { mitsuba: string; seconds: number };
@@ -112,7 +116,7 @@ function renderOne(scene: SceneDesc, spec: RendererSpec, spp: number, force: boo
       });
     }
     writeFileSync(sidecar, JSON.stringify({
-      scene: scene.name, renderer: spec.id, version, spp, seconds: Number(seconds.toFixed(2)),
+      scene: scene.name, renderer: spec.id, version, spp, seed, seconds: Number(seconds.toFixed(2)),
       command: command.map((c) => c.replace(REPO + '/', '')).join(' '),
       settings, approximations: exported.approximations,
       host: { hostname: hostname(), platform: `${platform()} ${release()}`, cpus: cpus().length, cpuModel: cpus()[0]?.model },
@@ -156,6 +160,8 @@ function main(): void {
   const rendererKeys = typeof args['renderers'] === 'string' ? args['renderers'].split(',') : ['pbrt', 'mitsuba'];
   const sppOverride = typeof args['spp'] === 'string' ? Number(args['spp']) : undefined;
   const sppSpectral = typeof args['spp-spectral'] === 'string' ? Number(args['spp-spectral']) : undefined;
+  const seed = typeof args['seed'] === 'string' ? Number(args['seed']) : 0;
+  if (!Number.isInteger(seed) || seed < 0) throw new Error('--seed must be a non-negative integer');
   for (const name of sceneNames) {
     const scene = allScenes.find((s) => s.name === name);
     if (!scene) throw new Error(`unknown scene '${name}'`);
@@ -164,7 +170,7 @@ function main(): void {
       if (!spec) throw new Error(`unknown renderer '${key}' (have ${Object.keys(RENDERERS).join(', ')})`);
       const perRenderer = typeof args[`spp-${key}`] === 'string' ? Number(args[`spp-${key}`]) : undefined;
       const spp = perRenderer ?? (key === 'mitsuba-spectral' ? sppSpectral : undefined) ?? sppOverride ?? spec.defaultSpp;
-      renderOne(scene, spec, spp, args['force'] === true);
+      renderOne(scene, spec, spp, args['force'] === true, seed);
     }
   }
   void readFileSync;

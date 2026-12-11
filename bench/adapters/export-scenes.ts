@@ -22,14 +22,19 @@ import type { SceneDesc } from '../scenes/schema.ts';
 
 export const WEB_DIR = join(ASSETS_DIR, 'generated', 'web');
 
-export function exportScene(scene: SceneDesc): string {
+/** The sha256 the page compares (`fetchSceneGlb`): over the SceneDesc's JSON text. `sceneJson` lets the export endpoint hash the exact text the page sent. */
+export function sceneHashOf(sceneJson: string): string {
+  return createHash('sha256').update(sceneJson).digest('hex');
+}
+
+export function exportScene(scene: SceneDesc, sceneJson: string = JSON.stringify(scene)): string {
   // `openpbr` materials are written as core + KHR_materials_* (bench/exporters/gltf-openpbr.ts, P2.31); our own pt-megakernel reads only the triangles.
   const out = toGltf(scene, { assetsDir: ASSETS_DIR, spp: 0 });
   const file = out.files[0];
   if (!file || typeof file.data === 'string') throw new Error(`glTF exporter returned no binary file for ${scene.name}`);
   mkdirSync(WEB_DIR, { recursive: true });
   writeFileSync(join(WEB_DIR, `${scene.name}.glb`), file.data);
-  const sceneHash = createHash('sha256').update(JSON.stringify(scene)).digest('hex');
+  const sceneHash = sceneHashOf(sceneJson);
   // glTF image textures: decoded here (PNG/JPEG, the same decoder the native exporters use) and written as raw RGBA8, so the browser reads exactly the texels the references read
   const textures: { key: string; file: string; width: number; height: number }[] = [];
   for (const desc of Object.values(scene.textures ?? {})) {

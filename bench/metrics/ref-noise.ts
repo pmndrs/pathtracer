@@ -31,6 +31,8 @@ export interface ReferenceNoise {
   share: number;
   /** Pixels used (finite in both). */
   pixels: number;
+  /** Where the second reference came from: another seed of the same renderer (`seeds`, clean, P0.27) or another renderer (`cross-renderer`, an upper bound: their bias is inside it). Absent = unknown. */
+  source?: 'seeds' | 'cross-renderer';
 }
 
 export interface NoiseOptions {
@@ -89,4 +91,49 @@ export interface CorrectedError {
 export function floorCorrected(raw: number, ref: Pick<ReferenceNoise, 'noise' | 'se'>): CorrectedError {
   const diff = raw - ref.noise;
   return { raw, corrected: Math.max(diff, 0), noise: ref.noise, belowFloor: diff < 2 * ref.se };
+}
+
+/** One cell of the reference-noise row of a metric table (P0.33): what a metric reads for a perfect renderer, given a second reference. */
+export interface NoiseRowCell {
+  /** The reference's noise share (`share`) or the raw pair value R2 vs R (`pair`). */
+  value: number;
+  /**
+   * `share`: pair x share, an estimate of the part of the test's number that is the reference's noise (linear metrics MSE, relMSE);
+   * `pair`: the metric of (R2 vs R), an upper bound only (non-linear metric, no clean split); `none`: not meaningful.
+   */
+  kind: 'share' | 'pair' | 'none';
+  /** Test value minus the share (linear metrics only; never below 0). */
+  corrected?: number;
+}
+
+export type NoiseRow = Record<'mse' | 'relMse' | 'smape' | 'psnr' | 'bias' | 'fireflyPct' | 'flip' | 'flipHdr', NoiseRowCell>;
+
+interface RowMetrics {
+  mse: number;
+  relMse: number;
+  smape: number;
+  flip?: number | undefined;
+  flipHdr?: number | undefined;
+}
+
+/**
+ * Reference-noise row next to a test's metrics. `test` is the test-vs-R metrics, `pair` the metrics of a second, independent reference R2 against the same R
+ * (same eps and tonemap). MSE and relMSE are linear in the noise variance, so their noise is `pair x share` (share 0.5 for equal sample counts,
+ * `sppB / (sppA + sppB)` otherwise) and the corrected value is `test - noise`. SMAPE and the FLIPs are not linear: the row shows the pair value itself (R2 vs R)
+ * as an upper bound of what a perfect renderer would read, not a correction. PSNR (taken on a tonemapped image), bias (signed) and firefly % get no cell.
+ */
+export function referenceNoiseRow(test: RowMetrics, pair: RowMetrics, share = 0.5): NoiseRow {
+  const none: NoiseRowCell = { value: NaN, kind: 'none' };
+  const linear = (t: number, p: number): NoiseRowCell => ({ value: p * share, kind: 'share', corrected: Math.max(t - p * share, 0) });
+  const pairOnly = (p: number | undefined): NoiseRowCell => (p === undefined || !Number.isFinite(p) ? none : { value: p, kind: 'pair' });
+  return {
+    mse: linear(test.mse, pair.mse),
+    relMse: linear(test.relMse, pair.relMse),
+    smape: pairOnly(pair.smape),
+    psnr: none,
+    bias: none,
+    fireflyPct: none,
+    flip: pairOnly(pair.flip),
+    flipHdr: pairOnly(pair.flipHdr),
+  };
 }

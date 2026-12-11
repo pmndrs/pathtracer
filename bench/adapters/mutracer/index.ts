@@ -22,6 +22,7 @@ import { loadEnvironment } from '../shared/env.ts';
 import { nowMs, type GpuContext } from '../shared/gpu.ts';
 import { summarizeAdapter } from '../../runner/page-client.ts';
 import { buildThreeScene } from '../shared/three-scene.ts';
+import { conductorF82 } from '../shared/conductor-f82.ts';
 
 export const MUTRACER_PACKAGE = '@meimu/mutracer';
 export const MUTRACER_VERSION = '0.3.1';
@@ -58,6 +59,12 @@ export interface MutracerSettings {
    * misses in. P0.26: this alone was the whole "mutracer stops converging" plateau.
    */
   premultiply?: boolean;
+  /**
+   * Conductors (P0.20). Default (unset) = what the glTF carries: metallic 1, baseColor = F0 from eta/k, so mutracer's metal is plain Schlick between F0 and 1 and
+   * the adapter reports conductors as unsupported. `'f82'` also sets OpenPBR `specularColor` (mutracer's F82 tint) from the exact complex Fresnel at 1/7
+   * (`conductor-f82.ts`): exact at normal incidence and at ~82 degrees, smooth between; conductors then count as supported (approximately, see `features.notes`).
+   */
+  conductor?: 'f0' | 'f82';
   /** Experiment: replace a uniform environment's 4x2 map by a constant map of this many texels across (height half). */
   envWidth?: number;
 }
@@ -79,8 +86,10 @@ export class MutracerAdapter implements RendererAdapter {
         ...(settings.dispersion !== undefined ? { dispersionWavelengths: settings.dispersion } : {}),
         ...(settings.offset !== undefined ? { sampleSequenceOffset: settings.offset } : {}),
         premultiply: settings.premultiply ?? true,
+        ...(settings.conductor ? { conductor: settings.conductor } : {}),
       },
     };
+    if (settings.conductor === 'f82') this.features = { ...this.features, materials: [...this.features.materials, 'conductor'] };
   }
 
   readonly info: RendererInfo = {
@@ -119,6 +128,7 @@ export class MutracerAdapter implements RendererAdapter {
     const env = await loadEnvironment(scene, options?.baseUrl ?? '/bench/assets');
     const three = await buildThreeScene(scene, env);
     this.approximations = three.approximations;
+    if (this.settings.conductor === 'f82') this.approximations.push(...applyConductorF82(three.scene, scene));
     const envWidth = this.settings.envWidth;
     const envTex = three.scene.environment as { image?: { data?: Float32Array } } | null;
     if (envWidth && scene.environment?.type === 'uniform' && envTex?.image?.data) {
@@ -219,6 +229,32 @@ export class MutracerAdapter implements RendererAdapter {
     this.mt = null;
     this.engine = null;
   }
+}
+
+/**
+ * `conductor: 'f82'`: gives every mesh whose material is a conductor mutracer's OpenPBR `specularColor` (the F82 tint) computed from eta/k, through the
+ * `mutracerOpenPBR` userData key its three.js converter reads (documented in its docs/threejs.md; the glTF cannot carry it). Returns approximation notes.
+ */
+export function applyConductorF82(root: { traverse(f: (o: unknown) => void): void }, desc: SceneDesc): string[] {
+  const tints = new Map<string, number[]>();
+  const notes: string[] = [];
+  for (const [name, m] of Object.entries(desc.materials)) {
+    if (m.type !== 'conductor') continue;
+    const ch = [0, 1, 2].map((c) => conductorF82(m.eta[c]!, m.k[c]!));
+    tints.set(name, ch.map((x) => x.tint));
+    notes.push(`mutracer conductor "${name}": OpenPBR F0 + F82 tint (specularColor ${ch.map((x) => x.tint.toFixed(3)).join(', ')}${ch.some((x) => x.clamped) ? ', clamped to [0, 1]' : ''}) from the exact complex Fresnel at cos 1/7; not eta/k.`);
+  }
+  if (tints.size === 0) return notes;
+  root.traverse((o) => {
+    const mesh = o as { isMesh?: boolean; material?: unknown };
+    if (!mesh.isMesh) return;
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      const mat = material as { name?: string; userData?: Record<string, unknown> } | undefined;
+      const tint = mat?.name ? tints.get(mat.name) : undefined;
+      if (mat && tint) mat.userData = { ...mat.userData, mutracerOpenPBR: { ...(mat.userData?.['mutracerOpenPBR'] as object | undefined), specularColor: tint } };
+    }
+  });
+  return notes;
 }
 
 export const createMutracer = (bounces?: number, settings?: MutracerSettings): MutracerAdapter => new MutracerAdapter(bounces, settings);

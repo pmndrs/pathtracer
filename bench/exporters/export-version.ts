@@ -10,4 +10,4 @@
 export const EXPORTER_VERSION = 2;
 
 /** sha256 over the exporter's source files (names + LF-normalised text, in `EXPORTER_SOURCES` order). */
-export const EXPORTER_SOURCES_SHA256 = 'a6fe856aaa570a3a0200efb9a4cc79792f020b46983118b4d4b1219eca90b790';
+export const EXPORTER_SOURCES_SHA256 = '7beeb94c1723199fceb44d402d1830748babe3036b822bca4d2d66c24528e630';
