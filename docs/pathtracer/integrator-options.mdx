@@ -54,6 +54,8 @@ See [Lights](/concepts/lights).
 | `layered` | see below | The layered BSDF settings, for coats and dielectric-over-diffuse. |
 | `layerThickness` | `1e-6` | Layer thickness for the stochastic walk (pbrt's own default is 0.01, which absorbs). |
 | `transmissionTint` | `true` | Tint thin-walled transmission by the transmission colour. |
+| `weightBlend` | `'stochastic'` when a material has a fractional `coatWeight` or `transmissionWeight` (0 < w < 1) and the kernel supports it, else `'threshold'` | How a fractional layer weight acts. `'stochastic'` takes the layer with probability equal to its weight, which is OpenPBR's linear mix on average. `'threshold'` switches the layer on above 0.5 and off below (a coat of 0.3 renders as no coat). `ptSceneOptions` applies the default; it stays `'threshold'` with `restir` and with `materialLod: 'secondary'` (including the `preview` and `realtime` modes), and a hand-built `materials` object keeps whatever you set (`ptMaterialFeatures` must get the same value). An explicit `'stochastic'` with `restir` or `materialLod: 'secondary'` throws. |
+| `reducedCorrection` | `'none'`; `'match'` in the `preview` and `realtime` modes | Only with `materialLod: 'secondary'` and layered materials. `'match'` multiplies the reduced diffuse base by the full albedo layering's fitted correction. |
 
 `layered` (also the `layered` override of `ptSceneOptions`):
 

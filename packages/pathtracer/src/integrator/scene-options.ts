@@ -11,10 +11,11 @@
  */
 import { ALPHA_MODE, createMaterial } from '@pmndrs/raytracer';
 import type { GpuScene, RtMaterialInput, SceneCopyPacking } from '@pmndrs/raytracer';
-import { ptMaterialFeatures } from '../bsdf/adapter.ts';
+import { ptDefaultWeightBlend, ptMaterialFeatures } from '../bsdf/adapter.ts';
 import type { PtLayeredOptions } from '../bsdf/layered.ts';
 import type { PtIntegratorOptions } from './integrator-wgsl.ts';
 import type { PtMegakernelOptions } from './megakernel.ts';
+import { ptApplyMode } from './modes.ts';
 
 export interface PtSceneOptionsOverrides extends Partial<Omit<PtMegakernelOptions, 'format' | 'layout' | 'textures' | 'scenePacking'>> {
   /** Merged over the scene's integrator settings (yours win; `materials` is merged one level deep). */
@@ -35,7 +36,11 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   const { integrator: extra = {}, layered, materialProbes = [], ...rest } = overrides;
   const inputs = scene.input.materials;
   const records = inputs.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m));
-  const features = ptMaterialFeatures([...records, ...materialProbes.map((m) => createMaterial(m))], extra.materials?.weightBlend || extra.materials?.diffTransLayer ? { ...(extra.materials.weightBlend ? { weightBlend: extra.materials.weightBlend } : {}), ...(extra.materials.diffTransLayer ? { diffTransLayer: true } : {}) } : undefined);
+  const probeRecords = materialProbes.map((m) => createMaterial(m));
+  // D37 (V711): weightBlend defaults to 'stochastic' for a table with fractional coat / transmission weights, where the kernel supports it (the mode preset's materialLod counts); an explicit value wins.
+  const effective = ptApplyMode({ mode: rest.mode, integrator: extra }).integrator ?? extra;
+  const weightBlend = extra.materials?.weightBlend ?? ptDefaultWeightBlend([...records, ...probeRecords], effective);
+  const features = ptMaterialFeatures([...records, ...probeRecords], weightBlend || extra.materials?.diffTransLayer ? { ...(weightBlend ? { weightBlend } : {}), ...(extra.materials?.diffTransLayer ? { diffTransLayer: true } : {}) } : undefined);
   // S12: a MASK material is cut out with or without textures (a constant opacity decides then); a BLEND one with opacity below 1 (or any texture, whose alpha may dip) passes stochastically.
   const alphaMask = records.some((m) => m.alphaMode === ALPHA_MODE.mask);
   const alphaBlend = records.some((m) => m.alphaMode === ALPHA_MODE.blend && (m.opacity < 1 || !!scene.copy.textureLayout));
@@ -51,7 +56,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
     ...(scene.copy.lightTree ? { lightTree: true } : {}),
     ...(scene.copy.lightGuide ? { lightGuide: true } : {}),
     ...extra,
-    materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}) },
+    materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}), ...(weightBlend ? { weightBlend } : {}) },
   };
   return { ...rest, format: scene.format, layout: scene.copy.layout, textures: scene.copy.textureLayout ?? null, scenePacking: ptScenePacking(scene.packing), integrator };
 }
