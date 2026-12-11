@@ -1,0 +1,21 @@
+# static camera, split chain, relMSE / relBias / LDR-FLIP vs our own render, mean of 4 hashed seeds (bias sd = spread over seeds). dn= sigmaLuminance (SVGF default 4)
+fog sigL 4 (default)   f  4 svgf-split relMSE 0.00789  relBias -3.08%  (n=4, bias sd 0.05)  flip 0.1024
+fog sigL 4 (default)   f 16 svgf-split relMSE 0.00379  relBias -1.46%  (n=4, bias sd 0.42)  flip 0.0835
+fog sigL 4 (default)   f 64 svgf-split relMSE 0.00364  relBias -0.97%  (n=4, bias sd 0.35)  flip 0.0829
+fog sigL 16            f  4 svgf-split relMSE 0.00821  relBias -1.32%  (n=4, bias sd 0.14)  flip 0.1068
+fog sigL 16            f 16 svgf-split relMSE 0.00478  relBias -0.44%  (n=4, bias sd 0.39)  flip 0.0978
+fog sigL 16            f 64 svgf-split relMSE 0.00464  relBias -0.13%  (n=4, bias sd 0.37)  flip 0.0974
+fog sigL 1e5           f  4 svgf-split relMSE 0.00909  relBias -0.46%  (n=4, bias sd 0.11)  flip 0.1141
+fog sigL 1e5           f 16 svgf-split relMSE 0.00554  relBias +0.03%  (n=4, bias sd 0.39)  flip 0.1065
+fog sigL 1e5           f 64 svgf-split relMSE 0.00570  relBias +0.38%  (n=4, bias sd 0.37)  flip 0.1062
+cloud sigL 4 (default)   f  4 svgf-split relMSE 0.01229  relBias -3.20%  (n=4, bias sd 0.29)  flip 0.0429
+cloud sigL 4 (default)   f 16 svgf-split relMSE 0.01133  relBias -1.91%  (n=4, bias sd 0.17)  flip 0.0400
+cloud sigL 4 (default)   f 64 svgf-split relMSE 0.01129  relBias -2.01%  (n=4, bias sd 0.21)  flip 0.0403
+cloud sigL 16            f  4 svgf-split relMSE 0.02036  relBias -2.45%  (n=4, bias sd 0.27)  flip 0.0646
+cloud sigL 16            f 16 svgf-split relMSE 0.02040  relBias -1.97%  (n=4, bias sd 0.18)  flip 0.0650
+cloud sigL 16            f 64 svgf-split relMSE 0.02000  relBias -2.16%  (n=4, bias sd 0.22)  flip 0.0647
+cloud sigL 1e5           f  4 svgf-split relMSE 0.04424  relBias +0.04%  (n=4, bias sd 0.25)  flip 0.1049
+cloud sigL 1e5           f 16 svgf-split relMSE 0.04336  relBias +0.14%  (n=4, bias sd 0.18)  flip 0.1046
+cloud sigL 1e5           f 64 svgf-split relMSE 0.04264  relBias -0.12%  (n=4, bias sd 0.25)  flip 0.1042
+
+# fixed path (frameMedia off = scatter-point guides, svgf-all arm = the broken path) vs library default, vol-cornell-fog frame 4 seed 3968045779: see auto-vs-explicit in TASKS V7.6
