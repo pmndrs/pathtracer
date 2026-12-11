@@ -16,11 +16,14 @@
  *  4b. Environment map (P2.8a item 5): `rtShade` with `scene.envMap` on env-sphere (no copper): twin for the three env samplers, then the path tracer at maxDepth 1
  *     with the map, and the same shade without the map (the old constant mean) as the size of the error that item removes. `env=0` skips it.
  *
+ *  6. (`tier1=1`) P1.3c: envSampling x BSDF A/B on a Tier 1 plastic + metal scene (see `checkTier1Ab`).
+ *
  * Args: env=1 (0 skips 4b)  rays=4096 (per twin case)  tol=2e-3  mc=262144 (Monte Carlo samples)  spp=1024 (path-tracer comparison)  perf=1 (0 skips section 5)
  */
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type TraceSceneBuffers } from '@pmndrs/bvh';
 import {
   buildSceneCopy,
+  createMaterial,
   detectCaps,
   readMaterial,
   requestDeviceForCaps,
@@ -51,14 +54,18 @@ import {
   type ShadeHooks,
   type ShadePoint,
 } from '@pmndrs/raytracer';
-import { PtMegakernel, ptShadeBsdfHook, ptBsdfAdapterWgsl, ptBsdfEval, ptBsdfFromMaterial, ptBsdfWgsl, ptCameraBasis, ptFrameFromNormal, type PtLookAtCamera } from '@pmndrs/pathtracer';
+import { PtMegakernel, ptMaterialFeatures, ptShadeBsdfHook, ptBsdfAdapterWgsl, ptBsdfEval, ptBsdfFromMaterial, ptBsdfWgsl, ptCameraBasis, ptFrameFromNormal, type PtLookAtCamera } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import { sceneDescToCopyInput } from '../scenes/to-scene-copy.ts';
 import { cornell, envSphere, quadLight } from '../scenes/tier0/index.ts';
 import { readPFM } from '../metrics/pfm.ts';
 import { QUAD_LIGHT } from '../scenes/tier0/quad-light.ts';
-import type { SceneDesc } from '../scenes/schema.ts';
+import type { MeshDesc, SceneDesc } from '../scenes/schema.ts';
+import type { TriangleMesh } from '../scenes/geometry.ts';
+import { getScene } from '../scenes/index.ts';
+import { fetchSceneGlb, readGlbMeshes } from '../adapters/shared/glb.ts';
+import { benchAssets } from '../site-paths.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
@@ -854,6 +861,176 @@ async function checkEnvMap(device: GPUDevice, caps: Caps, count: number, tol: nu
   off.destroy();
 }
 
+// ---- 6. P1.3c: envSampling and BSDF A/B on a Tier 1 plastic + metal scene -------------------------------------------------
+
+/**
+ * P1.3c. `rtShade` (L2, one light sample + one shadow ray, no indirect) on `MetalRoughSpheresNoTextures` (dielectric rows = "plastic", metalness 1 rows =
+ * "metal", under the sky map) in six arms: BSDF {builtin Lambert + GGX, the path tracer's legacy adapter as the `external` hook} x envSampling {uniform, cosine, importance}.
+ * Per region (primary-hit material: plastic, metal) and arm: the mean luminance against the path tracer at maxDepth 1 (OpenPBR mode, the stochastic walk = reference
+ * mode, and the library's albedo + internal layering; and legacy mode, the same BSDF as the external hook) and the noise at `abSpp` samples per pixel, estimated from the
+ * accumulator's own per-pixel standard error (region sum of se^2 over region sum of mean^2: a relative variance, no reference image, camera jitter included). Quality
+ * only: a ratio of two arms at equal spp, never a timing. Page args: `tier1=1` to run it, `tier1scene=<name>`, `abSpp=256`, `abSize=192`, `abPtSpp=2048`, `abSeeds=4` (hashed seeds; the region mean's standard error over seeds is `_mean_se`).
+ */
+async function checkTier1Ab(device: GPUDevice, caps: Caps, sceneName: string, size: number, spp: number, ptSpp: number, seedCount: number): Promise<void> {
+  const scene = getScene(sceneName);
+  const { glb } = await fetchSceneGlb(scene);
+  const prims = readGlbMeshes(glb);
+  if (prims.length !== scene.meshes.length) throw new Error(`tier1 A/B: '${sceneName}' has ${scene.meshes.length} meshes but its web export ${prims.length} nodes`);
+  const byMesh = new Map<MeshDesc, TriangleMesh>(scene.meshes.map((mesh, i) => [mesh, prims[i] as TriangleMesh]));
+  let hdriMap: ReturnType<typeof readPFM> | undefined;
+  if (scene.environment?.type === 'hdri') {
+    const response = await fetch(`${benchAssets}/${scene.environment.path}`);
+    if (!response.ok) throw new Error(`environment ${scene.environment.path}: HTTP ${response.status}. Run: node bench/scenes/tier0/generate-assets.ts`);
+    hdriMap = readPFM(await response.arrayBuffer());
+  }
+  const input = sceneDescToCopyInput(scene, { resolveFile: ((_g: unknown, mesh: MeshDesc) => byMesh.get(mesh) as TriangleMesh) as never, ...(hdriMap ? { hdriMap } : {}) });
+  for (let i = 0; i < scene.meshes.length; i++) input.instances[i]!.objectToWorld = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const camera = scene.camera as unknown as PtLookAtCamera;
+  const width = size;
+  const height = size;
+  const pixels = width * height;
+  const decoded = input.materials.map((m) => createMaterial(m));
+  // regions: dielectric (metalness < 0.5) or metal, x roughness bin (< 0.15 near-mirror, 0.15-0.5 mid, > 0.5 rough)
+  const regionOf = (id: number): number => {
+    const m = decoded[id];
+    if (!m) return 0;
+    const bin = m.specularRoughness < 0.15 ? 0 : m.specularRoughness <= 0.5 ? 1 : 2;
+    return 1 + (m.metalness >= 0.5 ? 3 : 0) + bin;
+  };
+  const luma = (a: ArrayLike<number>, i: number) => 0.2126 * (a[i * 4] as number) + 0.7152 * (a[i * 4 + 1] as number) + 0.0722 * (a[i * 4 + 2] as number);
+
+  const arms: { key: string; bsdf: 'builtin' | 'pt'; envSampling: 'uniform' | 'cosine' | 'importance' }[] = [];
+  for (const bsdf of ['builtin', 'pt'] as const) for (const envSampling of ['uniform', 'cosine', 'importance'] as const) arms.push({ key: `${bsdf}_${envSampling}`, bsdf, envSampling });
+
+  // region mask from the primary hit of pixel-centre rays (shade-check's own harness, first arm)
+  let region: Uint8Array | null = null; // 0 = miss, 1-3 = plastic by roughness bin, 4-6 = metal
+  let first: Harness | null = null;
+  // per arm and seed: the accumulated mean image and the per-pixel variance of that mean
+  const means = new Map<string, Float32Array[]>();
+  const variances = new Map<string, Float32Array[]>();
+  const hashSeed = (n: number): number => {
+    let x = (n + 0x9e3779b9) >>> 0;
+    x ^= x >>> 16;
+    x = Math.imul(x, 0x21f0aaad) >>> 0;
+    x ^= x >>> 15;
+    x = Math.imul(x, 0x735a2d97) >>> 0;
+    x ^= x >>> 15;
+    return x >>> 0;
+  };
+  for (const arm of arms) {
+    const shade: RtShadeOptions = { envSampling: arm.envSampling, envMap: true, ...(arm.bsdf === 'pt' ? { bsdf: 'external' as const } : {}) };
+    const h = await Harness.create(device, caps, input, { name: `tier1 ${arm.key}`, shade, envMap: true, ...(arm.bsdf === 'pt' ? { extraWgsl: PT_BSDF_HOOK } : {}) });
+    if (!region) {
+      const basis = ptCameraBasis(camera, width, height);
+      const rays = new Float32Array(pixels * 8);
+      const u = new Float32Array(pixels * 4);
+      for (let i = 0; i < pixels; i++) {
+        const nx = (((i % width) + 0.5) / width) * 2 - 1;
+        const ny = 1 - ((Math.floor(i / width) + 0.5) / height) * 2;
+        const d = [0, 1, 2].map((c) => basis.forward[c]! + basis.right[c]! * nx + basis.up[c]! * ny);
+        const len = Math.hypot(d[0]!, d[1]!, d[2]!);
+        rays.set([...basis.origin, 0, d[0]! / len, d[1]! / len, d[2]! / len, 1e30], i * 8);
+      }
+      const out = await h.shadeRays(rays, u, 'flat');
+      region = new Uint8Array(pixels);
+      for (let i = 0; i < pixels; i++) {
+        if ((out[i * OUT + 11] as number) < 0) continue;
+        region[i] = regionOf(out[i * OUT + 12] as number);
+      }
+    }
+    means.set(arm.key, []);
+    variances.set(arm.key, []);
+    for (let k = 0; k < seedCount; k++) {
+      const image = await h.accumulate(camera, width, height, 'full', spp, hashSeed(500 + k));
+      means.get(arm.key)!.push(image.mean);
+      const variance = new Float32Array(pixels);
+      for (let i = 0; i < pixels; i++) variance[i] = (image.stdError[i] as number) ** 2;
+      variances.get(arm.key)!.push(variance);
+    }
+    if (!first) first = h;
+    else h.destroy();
+  }
+  // path tracer references over the first harness's buffers (same scene copy, same trace scene)
+  const h0 = first!;
+  const renderPt = async (mode: 'legacy' | 'albedo' | 'stochastic') => {
+    const materials =
+      mode === 'legacy'
+        ? undefined
+        : {
+            features: ptMaterialFeatures(input.materials.map((m) => createMaterial(m))),
+            layered: mode === 'albedo' ? { layering: 'albedo' as const, albedoBase: 'internal' as const } : { layering: 'stochastic' as const, maxDepth: 64, nSamples: 1 },
+            layerThickness: 1e-6,
+            transmissionTint: true,
+          };
+    const pt = await PtMegakernel.create(device, caps, { format: sceneFormatOf(h0.trace), layout: h0.copy.layout, scenePacking: PACKING, integrator: { envMap: true, envSampling: 'importance', ...(materials ? { materials } : {}) }, label: `tier1 pt ${mode}` });
+    pt.setScene(h0.trace, h0.buffers);
+    pt.setFilm(width, height);
+    pt.setCamera(camera);
+    pt.setLimits({ maxDepth: 1 });
+    pt.setSeed(11);
+    {
+      const encoder = device.createCommandEncoder();
+      pt.reset(encoder);
+      device.queue.submit([encoder.finish()]);
+    }
+    for (let done = 0; done < ptSpp; ) {
+      const n = Math.min(64, ptSpp - done);
+      const encoder = device.createCommandEncoder();
+      pt.encode(encoder, n);
+      device.queue.submit([encoder.finish()]);
+      done += n;
+      await device.queue.onSubmittedWorkDone();
+    }
+    const image = await pt.readImage();
+    pt.destroy();
+    return image.data;
+  };
+  const refs = new Map<string, ArrayLike<number>>();
+  for (const mode of ['stochastic', 'albedo', 'legacy'] as const) refs.set(mode, await renderPt(mode));
+
+  const regionMean = (data: ArrayLike<number>, r: number): number => {
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < pixels; i++)
+      if (inRegion(i, r)) {
+        sum += luma(data, i);
+        n++;
+      }
+    return sum / Math.max(1, n);
+  };
+  const names = ['miss', 'plastic_smooth', 'plastic_mid', 'plastic_rough', 'metal_smooth', 'metal_mid', 'metal_rough', 'plastic', 'metal'];
+  const inRegion = (i: number, r: number): boolean => (r === 7 ? region![i]! >= 1 && region![i]! <= 3 : r === 8 ? region![i]! >= 4 : region![i] === r);
+  for (const r of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const rn = names[r]!;
+    metrics[`t1_${rn}_pixels`] = region!.reduce((a, _v, i) => a + (inRegion(i, r) ? 1 : 0), 0);
+    if (metrics[`t1_${rn}_pixels`] === 0) continue;
+    for (const mode of ['stochastic', 'albedo', 'legacy']) metrics[`t1_${rn}_pt_${mode}_mean`] = regionMean(refs.get(mode)!, r);
+    for (const arm of arms) {
+      // mean over seeds of the region mean (with its standard error over seeds); relvar pooled over seeds
+      const perSeed = means.get(arm.key)!.map((m) => regionMean(m, r));
+      let num = 0;
+      let den = 0;
+      means.get(arm.key)!.forEach((m, k) => {
+        const v = variances.get(arm.key)![k]!;
+        for (let i = 0; i < pixels; i++)
+          if (inRegion(i, r)) {
+            num += v[i] as number;
+            const y = luma(m, i);
+            den += y * y;
+          }
+      });
+      const mean = perSeed.reduce((a, b) => a + b, 0) / seedCount;
+      metrics[`t1_${rn}_${arm.key}_mean_se`] = Math.sqrt(perSeed.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, seedCount - 1) / seedCount);
+      metrics[`t1_${rn}_${arm.key}_mean`] = mean;
+      for (const mode of ['stochastic', 'albedo', 'legacy']) metrics[`t1_${rn}_${arm.key}_ratio_pt_${mode}`] = mean / (metrics[`t1_${rn}_pt_${mode}_mean`] as number);
+      metrics[`t1_${rn}_${arm.key}_relvar`] = num / Math.max(den, 1e-30);
+    }
+    for (const bsdf of ['builtin', 'pt']) for (const e of ['cosine', 'importance']) metrics[`t1_${rn}_${bsdf}_${e}_relvar_over_uniform`] = (metrics[`t1_${rn}_${bsdf}_${e}_relvar`] as number) / (metrics[`t1_${rn}_${bsdf}_uniform_relvar`] as number);
+  }
+  notes.tier1 = { scene: sceneName, size, spp, ptSpp, seedCount, regions: 'plastic = primary-hit metalness < 0.5, metal >= 0.5; smooth / mid / rough = specular roughness < 0.15 / <= 0.5 / > 0.5; relvar = region sum se^2 / sum mean^2 at spp samples' };
+  h0.destroy();
+}
+
 // ---- 5. throughput --------------------------------------------------------------------------------------------------
 
 async function throughput(device: GPUDevice, caps: Caps): Promise<void> {
@@ -904,6 +1081,7 @@ try {
   await abBsdf(device, caps, Math.max(count, 16384));
   await checkAgainstPathTracer(device, caps, spp);
   if (numberArg(args, 'env', 1) !== 0) await checkEnvMap(device, caps, count, tol, spp);
+  if (numberArg(args, 'tier1', 0) !== 0) await checkTier1Ab(device, caps, (args.tier1scene as string | undefined) ?? 'MetalRoughSpheresNoTextures', numberArg(args, 'abSize', 192), numberArg(args, 'abSpp', 256), numberArg(args, 'abPtSpp', 2048), numberArg(args, 'abSeeds', 4));
   if (numberArg(args, 'perf', 1) !== 0) await throughput(device, caps);
   await drainDevice(device);
 
