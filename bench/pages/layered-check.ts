@@ -55,6 +55,24 @@ fn loadParams(b: u32) -> PtLayeredParams {
 fn loadWo(b: u32) -> vec3f { return vec3f(inp[b + 12u], inp[b + 13u], inp[b + 14u]); }
 `;
 
+/** P2.29b: the diffuse-transmitting base (`diffTransBase`): the transmittance sits at b + 16..18. */
+const DT_PARAMS = `
+fn loadParams(b: u32) -> PtLayeredParams {
+  var p: PtLayeredParams;
+  p.ior = inp[b];
+  p.alpha = vec2f(inp[b + 1u], inp[b + 2u]);
+  p.specularWeight = inp[b + 3u];
+  p.baseColor = vec3f(inp[b + 4u], inp[b + 5u], inp[b + 6u]);
+  p.specularColor = vec3f(inp[b + 7u], inp[b + 8u], inp[b + 9u]);
+  p.thickness = inp[b + 10u];
+  p.internalReflectance = inp[b + 11u];
+  p.baseT = vec3f(inp[b + 16u], inp[b + 17u], inp[b + 18u]);
+  p.isDt = true;
+  return p;
+}
+fn loadWo(b: u32) -> vec3f { return vec3f(inp[b + 12u], inp[b + 13u], inp[b + 14u]); }
+`;
+
 const COND_PARAMS = `
 fn loadParams(b: u32) -> PtLayeredParams {
   var p: PtLayeredParams;
@@ -75,14 +93,14 @@ fn loadWo(b: u32) -> vec3f { return vec3f(inp[b + 12u], inp[b + 13u], inp[b + 14
 `;
 
 /** Per-case eval and sample, compare against the CPU. Input: params(16) wi(3) u(3) pad(2) = 24 floats. */
-function deterministicShader(options: PtLayeredOptions, cond = false): string {
-  const S = cond ? 32 : 24; // floats per case
-  const W = cond ? 24 : 16; // offset of wi, then u
+function deterministicShader(options: PtLayeredOptions, cond = false, dt = false): string {
+  const S = cond || dt ? 32 : 24; // floats per case
+  const W = cond || dt ? 24 : 16; // offset of wi, then u
   return `${ptBsdfWgsl(options)}
-${ptLayeredWgsl(cond ? { ...options, conductorBase: true } : options)}
+${ptLayeredWgsl(cond ? { ...options, conductorBase: true } : dt ? { ...options, diffTransBase: true } : options)}
 @group(0) @binding(0) var<storage, read> inp: array<f32>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f32>;
-${cond ? COND_PARAMS : WGSL_PARAMS}
+${cond ? COND_PARAMS : dt ? DT_PARAMS : WGSL_PARAMS}
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
@@ -280,21 +298,33 @@ try {
     ['albedo_openpbr', { layering: 'albedo' }],
     ['albedo_internal', { layering: 'albedo', albedoBase: 'internal' }],
     ['albedo_internal_corr_lut', { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'lut' }],
+    ['albedo_dt_openpbr', { layering: 'albedo', albedoBase: 'openpbr' }],
+    ['albedo_dt_internal', { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'none' }],
   ] as [string, PtLayeredOptions][]) {
-    const rand = rng(name === 'albedo_openpbr' ? 7001 : name === 'albedo_internal' ? 7002 : 7003);
+    const dt = name.startsWith('albedo_dt');
+    const rand = rng(name === 'albedo_openpbr' ? 7001 : name === 'albedo_internal' ? 7002 : name === 'albedo_internal_corr_lut' ? 7003 : name === 'albedo_dt_openpbr' ? 7004 : 7005);
     const cases: Case[] = [];
     const roughs = [0, 0.05, 0.1, 0.25, 0.5, 1];
     for (let i = 0; i < count; i++) {
       const p = makeParams(rand, rand() < 0.5 ? 1.5 : 1.33, roughs[Math.floor(rand() * roughs.length)] as number, rand() < 0.4);
       const w0 = unit(rand);
       const wo: PtVec3 = rand() < 0.15 ? [w0[0], w0[1], f32(-w0[2])] : w0; // 15% below the surface: two-sided
-      cases.push({ p, wo, wi: unit(rand), u: [f32(rand()), f32(rand()), f32(rand())] });
+      let wi = unit(rand);
+      if (dt) {
+        // P2.29b: R + T <= 1 per channel, wi on either side of the sheet
+        const T: PtVec3 = [0, 1, 2].map((k) => f32((1 - (p.baseColor[k] as number)) * rand())) as unknown as PtVec3;
+        p.baseTransmit = T;
+        if (rand() < 0.5) wi = [wi[0], wi[1], f32(-wi[2])];
+      }
+      cases.push({ p, wo, wi, u: [f32(rand()), f32(rand()), f32(rand())] });
     }
-    const input = new Float32Array(new ArrayBuffer(count * 24 * 4));
+    const stride = dt ? 32 : 24;
+    const input = new Float32Array(new ArrayBuffer(count * stride * 4));
     cases.forEach((c, i) => {
-      input.set([...pack(c.p, c.wo).slice(0, 15), 0, ...c.wi, ...c.u, 0, 0], i * 24);
+      if (dt) input.set([...pack(c.p, c.wo).slice(0, 15), 0, ...(c.p.baseTransmit as PtVec3), 0, 0, 0, 0, 0, ...c.wi, ...c.u, 0, 0], i * stride);
+      else input.set([...pack(c.p, c.wo).slice(0, 15), 0, ...c.wi, ...c.u, 0, 0], i * 24);
     });
-    const out = await runKernel(device, deterministicShader(options), name, [input], count * 16, Math.ceil(count / 64));
+    const out = await runKernel(device, deterministicShader(options, false, dt), name, [input], count * 16, Math.ceil(count / 64));
     let bad = 0;
     let maxRel = 0;
     let sBad = 0;

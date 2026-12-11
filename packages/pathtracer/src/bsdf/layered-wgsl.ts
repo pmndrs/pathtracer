@@ -89,6 +89,8 @@ function ptLayeredWgslBase(options: PtLayeredOptions): string {
   const internal = ptAlbedoBaseInternal(options);
   const n = PT_LAYERED_LUT_N;
   const cond = options.conductorBase === true;
+  const dt = options.diffTransBase === true;
+  if (dt && stochastic) throw new Error("ptLayeredWgsl: diffTransBase (P2.29b) needs layering 'albedo'");
   return /* wgsl */ `
 const PT_FLAG_PROPORTIONAL: u32 = 8u;
 const PT_LAYER_REFLECTION: u32 = 1u;
@@ -111,7 +113,9 @@ struct PtLayeredParams {
   cEta: vec3f,
   cK: vec3f,
   cAlpha: f32,
-  isCond: bool,` : ''}
+  isCond: bool,` : ''}${dt ? `
+  baseT: vec3f,
+  isDt: bool,` : ''}
 }
 struct PtTop { ior: f32, alpha: vec2f, s: vec3f }
 
@@ -149,7 +153,7 @@ ${cond ? `fn ptLayerSmoothBase(p: PtLayeredParams) -> bool { return p.isCond && 
 }
 fn ptLayerFail() -> PtBsdfSample { return PtBsdfSample(vec3f(0.0), vec3f(0.0), 0.0, 0u, 1.0); }
 
-${stochastic ? stochasticWgsl(cond) : albedoWgsl(n, cond, ptAlbedoCorrectionKind(options))}
+${stochastic ? stochasticWgsl(cond) : albedoWgsl(n, cond, dt, ptAlbedoCorrectionKind(options))}
 `;
 }
 
@@ -463,7 +467,7 @@ fn ptLayeredEval(p: PtLayeredParams, wo: vec3f, wi: vec3f, seed: u32) -> PtBsdfE
 `;
 }
 
-function albedoWgsl(n: number, cond: boolean, corr?: 'lut' | 'texture'): string {
+function albedoWgsl(n: number, cond: boolean, dt: boolean, corr?: 'lut' | 'texture'): string {
   const lut = ptLayeredLut();
   const text = /* wgsl */ `
 // The interface's reflection lobe only (what the albedo layering needs; the walk's restricted-sampling pair is not emitted).
@@ -568,7 +572,8 @@ fn ptLayeredSample(p: PtLayeredParams, wo0: vec3f, u: vec3f, seed: u32) -> PtBsd
   return s;
 }
 `;
-  return cond ? condAlbedoWgsl(text) : text;
+  const withCond = cond ? condAlbedoWgsl(text) : text;
+  return dt ? dtAlbedoWgsl(withCond) : withCond;
 }
 
 /**
@@ -648,6 +653,98 @@ fn ptLayeredSample(p: PtLayeredParams, wo0: vec3f, u: vec3f, seed: u32) -> PtBsd
   if (flip && s.flags != 0u) { s.wi = -s.wi; }
   if (s.flags == 0u || s.pdf == 0.0 || s.wi.z == 0.0 || ptIsBlack(s.f)) { return ptLayerFail(); }
   return s;
+}
+`;
+}
+
+/**
+ * P2.29b: albedo layering over a diffuse-reflecting and transmitting base (layered.ts `dtEval` / `dtSample`, maths in the comment above `dtLobes`). The functions of the opaque base are renamed
+ * `...B` and wrapped by dispatchers on `p.isDt`. `ptLayerKeep`, `ptTopReflEval` and `ptTopReflSample` are the plain ones.
+ */
+function dtAlbedoWgsl(text: string): string {
+  const renamed = text.replace(/ptLayeredEval\(/g, 'ptLayeredEvalB(').replace(/ptLayeredPdf\(/g, 'ptLayeredPdfB(').replace(/ptLayeredSample\(/g, 'ptLayeredSampleB(');
+  return /* wgsl */ `${renamed}
+struct PtDtLobes { r: vec3f, t: vec3f }
+fn ptDtLobes(p: PtLayeredParams) -> PtDtLobes {
+  if (!PT_LAYER_BASE_INTERNAL) { return PtDtLobes(p.baseColor, p.baseT); }
+  let a = p.baseColor + p.baseT;
+  let b = p.baseColor - p.baseT;
+  let ga = a / (vec3f(1.0) - min(a * p.internalReflectance, vec3f(0.9999)));
+  let gb = b / (vec3f(1.0) - min(b * p.internalReflectance, vec3f(0.9999)));
+  return PtDtLobes(0.5 * (ga + gb), 0.5 * (ga - gb));
+}
+struct PtDtMix { keep: vec3f, pS: f32, qT: f32 }
+fn ptDtMix(p: PtLayeredParams, mu: f32) -> PtDtMix {
+  let keep = ptLayerKeep(p, mu);
+  let eS = ptAvg(vec3f(1.0) - keep);
+  let l = ptDtLobes(p);
+  var k = 1.0;
+  if (PT_LAYER_BASE_INTERNAL) { k = 1.0 - p.internalReflectance; }
+  let eR = ptAvg(l.r * keep) * k;
+  let eT = ptAvg(l.t * keep) * k;
+  var pS = 0.0;
+  if (eS + eR + eT > 0.0) { pS = eS / (eS + eR + eT); }
+  var qT = 0.0;
+  if (eR + eT > 0.0) { qT = eT / (eR + eT); }
+  return PtDtMix(keep, pS, qT);
+}
+fn ptDtEval(p: PtLayeredParams, wo0: vec3f, wi0: vec3f) -> PtBsdfEval {
+  var wo = wo0;
+  var wi = wi0;
+  if (wo.z < 0.0) { wo = -wo; wi = -wi; }
+  if (wo.z == 0.0 || wi.z == 0.0) { return PtBsdfEval(vec3f(0.0), 0.0); }
+  let m = ptDtMix(p, wo.z);
+  let l = ptDtLobes(p);
+  let front = wi.z > 0.0;
+  var fb = select(l.t, l.r, front) * m.keep / PT_PI;
+  if (PT_LAYER_BASE_INTERNAL) { fb = fb * ptLayerKeep(p, abs(wi.z)) / (p.ior * p.ior); }
+  if (!front) { return PtBsdfEval(fb, (1.0 - m.pS) * m.qT * (abs(wi.z) / PT_PI)); }
+  let spec = ptTopReflEval(ptLayerTop(p), wo, wi);
+  return PtBsdfEval(fb + spec.f, m.pS * spec.pdf + (1.0 - m.pS) * (1.0 - m.qT) * (wi.z / PT_PI));
+}
+fn ptDtSample(p: PtLayeredParams, wo0: vec3f, u: vec3f) -> PtBsdfSample {
+  let fail = ptLayerFail();
+  var wo = wo0;
+  var flip = false;
+  if (wo.z < 0.0) { wo = -wo; flip = true; }
+  if (wo.z == 0.0) { return fail; }
+  let m = ptDtMix(p, wo.z);
+  let top = ptLayerTop(p);
+  var s = fail;
+  if (u.x < m.pS) {
+    if (ptTopIsSpecular(top)) {
+      let F = ptFrDielectric(wo.z, p.ior);
+      let sc = p.specularColor * p.specularWeight;
+      s = PtBsdfSample(vec3f(-wo.x, -wo.y, wo.z), sc * F / wo.z, m.pS, PT_FLAG_REFLECTION | PT_FLAG_DELTA, 1.0);
+    } else {
+      let t = ptTopReflSample(top, wo, u.y, u.z);
+      if (t.flags == 0u) { return fail; }
+      let e = ptDtEval(p, wo, t.wi);
+      if (e.pdf == 0.0) { return fail; }
+      s = PtBsdfSample(t.wi, e.f, e.pdf, PT_FLAG_REFLECTION, 1.0);
+    }
+  } else {
+    let v = (u.x - m.pS) / (1.0 - m.pS);
+    let trans = v < m.qT;
+    let d = ptBsdfSample(ptLayerBase(p), wo, vec3f(0.0, u.y, u.z));
+    if (d.flags == 0u) { return fail; }
+    let wi = vec3f(d.wi.x, d.wi.y, select(d.wi.z, -d.wi.z, trans));
+    let e = ptDtEval(p, wo, wi);
+    if (e.pdf == 0.0 || ptIsBlack(e.f)) { return fail; }
+    s = PtBsdfSample(wi, e.f, e.pdf, select(PT_FLAG_REFLECTION, PT_FLAG_TRANSMISSION, trans), 1.0);
+  }
+  if (flip) { s.wi = -s.wi; }
+  if (s.flags == 0u || s.pdf == 0.0 || s.wi.z == 0.0 || ptIsBlack(s.f)) { return fail; }
+  return s;
+}
+fn ptLayeredEval(p: PtLayeredParams, wo: vec3f, wi: vec3f, seed: u32) -> PtBsdfEval {
+  if (p.isDt) { return ptDtEval(p, wo, wi); }
+  return ptLayeredEvalB(p, wo, wi, seed);
+}
+fn ptLayeredPdf(p: PtLayeredParams, wo: vec3f, wi: vec3f, seed: u32) -> f32 { return ptLayeredEval(p, wo, wi, seed).pdf; }
+fn ptLayeredSample(p: PtLayeredParams, wo: vec3f, u: vec3f, seed: u32) -> PtBsdfSample {
+  if (p.isDt) { return ptDtSample(p, wo, u); }
+  return ptLayeredSampleB(p, wo, u, seed);
 }
 `;
 }

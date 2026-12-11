@@ -70,4 +70,45 @@ export const diffTransLampSheet: SceneDesc = {
   ],
 };
 
-export const diffTransScenes: readonly SceneDesc[] = [diffTransFurnaceSheet, diffTransFurnaceSphere, diffTransLampSheet];
+/**
+ * P2.29b (V640): the specular layer kept over the diffuse reflection + transmission. These scenes only mean something with `pt_dt_layer=1` (matrix `--extra pt_dt_layer=1`):
+ * without it the layer is dropped (V495). No renderer has this BSDF, so the references are limits:
+ *  - furnaces: R + T = 1 under a unit sky reads exactly 1 from both sides (closed form; the sphere compounds the energy over hundreds of bounces, so its interface is smooth);
+ *  - `difftrans-layered-lamp-sheet-ior1`: interface IOR 1.0001 (F ~ 1e-9, no refraction gain), so the lobe is pbrt's `diffusetransmission` and the pbrt render of this scene is a
+ *    reference for the integrator wiring (NEE, MIS and the sampler through a layered kind with a transmission lobe);
+ *  - `difftrans-layered-lamp-sheet`: IOR 1.5, no reference (compare to `difftrans-lamp-sheet`, which drops the layer).
+ */
+const layeredSheet = (ior: number, roughness: number) => ({ ...sheetMaterial, specularWeight: 1, specularIor: ior, specularRoughness: roughness });
+
+export const diffTransLayeredFurnaceSheet: SceneDesc = {
+  ...diffTransFurnaceSheet,
+  name: 'difftrans-layered-furnace-sheet',
+  purpose: 'Diffuse-transmitting sheet under a dielectric interface (IOR 1.5, roughness 0.3) in a unit sky, R + T = 1: pixel = 1 (P2.29b, needs pt_dt_layer=1).',
+  materials: { sheet: { type: 'openpbr', baseColor: [1, 1, 1], subsurfaceWeight: 0.35, subsurfaceColor: [1, 1, 1], geometryThinWalled: true, specularWeight: 1, specularIor: 1.5, specularRoughness: 0.3 } },
+  // the interface table E(mu, r) and the lobe's own albedo differ by ~1% on the rough lobe at some angles (twin check: 1.0117 at mu 0.7)
+  expected: { type: 'mean', value: [1, 1, 1], tolerance: 1.5e-2, pixelwise: false },
+};
+
+export const diffTransLayeredFurnaceSphere: SceneDesc = {
+  ...diffTransFurnaceSphere,
+  name: 'difftrans-layered-furnace-sphere',
+  purpose: 'Closed sphere with a smooth dielectric interface (IOR 1.5) over reflectance 0.65 + transmittance 0.35 in a unit sky: every pixel is 1 (P2.29b, needs pt_dt_layer=1).',
+  materials: { ball: { type: 'openpbr', baseColor: [1, 1, 1], subsurfaceWeight: 0.35, subsurfaceColor: [1, 1, 1], geometryThinWalled: true, specularWeight: 1, specularIor: 1.5, specularRoughness: 0 } },
+  expected: { type: 'mean', value: [1, 1, 1], tolerance: 1e-2, pixelwise: false },
+};
+
+export const diffTransLayeredLampSheetIor1: SceneDesc = {
+  ...diffTransLampSheet,
+  name: 'difftrans-layered-lamp-sheet-ior1',
+  purpose: 'difftrans-lamp-sheet with a specular layer of IOR 1.0001 over the sheet: the layer vanishes, so pbrt diffusetransmission is the reference for the layered code path (P2.29b, needs pt_dt_layer=1).',
+  materials: { ...diffTransLampSheet.materials, sheet: layeredSheet(1.0001, 0.5) },
+};
+
+export const diffTransLayeredLampSheet: SceneDesc = {
+  ...diffTransLampSheet,
+  name: 'difftrans-layered-lamp-sheet',
+  purpose: 'difftrans-lamp-sheet with a dielectric interface (IOR 1.5, roughness 0.3) over the diffuse reflection + transmission (P2.29b, needs pt_dt_layer=1; no reference).',
+  materials: { ...diffTransLampSheet.materials, sheet: layeredSheet(1.5, 0.3) },
+};
+
+export const diffTransScenes: readonly SceneDesc[] = [diffTransFurnaceSheet, diffTransFurnaceSphere, diffTransLampSheet, diffTransLayeredFurnaceSheet, diffTransLayeredFurnaceSphere, diffTransLayeredLampSheetIor1, diffTransLayeredLampSheet];

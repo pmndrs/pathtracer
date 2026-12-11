@@ -89,6 +89,12 @@ export interface PtLayeredParams {
   baseConductor?: { eta: PtVec3; k: PtVec3; alpha: number };
   /** P2.27: thin film on the dielectric interface (the film sits between the ambient medium and the dielectric of IOR `ior`). Albedo layering only in the kernel. */
   film?: PtThinFilm;
+  /**
+   * P2.29b: the base is a diffuse reflector AND transmitter (glTF `KHR_materials_diffuse_transmission`): `baseColor` is its reflectance R, `baseTransmit` its transmittance T
+   * (R + T <= 1 per channel; light that enters through the interface and leaves on the other side of the sheet through the same kind of interface). The dielectric interface
+   * (and a coat, which replaces it as in the plain layered lobe) sits on BOTH faces. Albedo layering only; `wi` may be on either side of the sheet. DIVERGES V640.
+   */
+  baseTransmit?: PtVec3;
 }
 
 /** D24: albedo layering defaults to the `'internal'` base; an explicit `albedoBase` wins; the stochastic walk has no albedo base (default `'openpbr'`, so its kernel text is unchanged). */
@@ -130,6 +136,11 @@ export interface PtLayeredOptions extends PtBsdfOptions {
    * Default false: a scene without coated metals keeps the kernel text and size.
    */
   conductorBase?: boolean;
+  /**
+   * WGSL only (the CPU twin follows `PtLayeredParams.baseTransmit`): compile the diffuse-reflecting and transmitting base (P2.29b, V640) into the kernel; the transmittance is read from the private `ptDt`
+   * by `ptLayeredOf` (the adapter's `ptDt`, `ptDiffTransWgsl`). Albedo layering only. Default false: a scene without it keeps the kernel text and size.
+   */
+  diffTransBase?: boolean;
   /** Stochastic: 32-bit seed mixed into the hash that drives every walk (the caller varies it per pixel/frame). */
   seed?: number;
 }
@@ -686,7 +697,99 @@ function condSample(p: PtLayeredParams, wo: PtVec3, u: PtVec3, o: PtLayeredOptio
   return e.pdf === 0 || isBlack(e.f) ? FAIL : { wi: d.wi, f: e.f, pdf: e.pdf, flags: PT_FLAG_REFLECTION, etap: 1 };
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// P2.29b: albedo layering over a diffuse-reflecting AND diffuse-transmitting base (DIVERGES V640).
+//
+// 'openpbr' base: f = (R / pi) keep(mu_o) on the side of wo, (T / pi) keep(mu_o) on the other. This is glTF's `fresnel_mix(base = mix(diffuse_brdf, diffuse_btdf), layer = specular_brdf)`
+// with the interface albedo E(mu_o) in place of the Fresnel term, and it is exactly energy conserving for R + T = 1: E + (1 - E)(R + T) = 1.
+// 'internal' base (D24 default): the light that enters through one face and scatters at the sheet leaves through either face; the faces return a fraction Ri of it
+// (the cosine-weighted internal reflectance), so the sheet is a two-state chain. With a = (R + T) / (1 - Ri (R + T)) and b = (R - T) / (1 - Ri (R - T)):
+//   f_R = (a + b) / 2 * keep(mu_o) keep(mu_i) / (pi eta^2),   f_T = (a - b) / 2 * keep(mu_o) keep(mu_i) / (pi eta^2)
+// (T = 0 gives the plain internal base R / (1 - Ri R); R + T = 1 gives total albedo 1). The fitted `albedoCorrection` is for an opaque base and is not applied.
+
+function dtLobes(p: PtLayeredParams, internal: boolean): { r: PtVec3; t: PtVec3 } {
+  const T = p.baseTransmit as PtVec3;
+  if (!internal) return { r: p.baseColor, t: T };
+  const g = (x: number): number => x / (1 - Math.min(0.9999, x * p.internalReflectance));
+  const one = (i: number): [number, number] => {
+    const a = g((p.baseColor[i] as number) + (T[i] as number));
+    const b = g((p.baseColor[i] as number) - (T[i] as number));
+    return [0.5 * (a + b), 0.5 * (a - b)];
+  };
+  const c = [one(0), one(1), one(2)];
+  return { r: [c[0]![0], c[1]![0], c[2]![0]], t: [c[0]![1], c[1]![1], c[2]![1]] };
+}
+
+interface DtMix extends Mix {
+  /** probability of the transmission lobe among the base lobes */
+  qT: number;
+}
+
+function dtMix(p: PtLayeredParams, mu: number, internal: boolean): DtMix {
+  const keep = albedoKeep(p, mu);
+  const eS = avg([1 - keep[0], 1 - keep[1], 1 - keep[2]]);
+  const l = dtLobes(p, internal);
+  const k = internal ? 1 - p.internalReflectance : 1;
+  const eR = avg(mul3(l.r, keep)) * k;
+  const eT = avg(mul3(l.t, keep)) * k;
+  return { keep, pS: eS + eR + eT > 0 ? eS / (eS + eR + eT) : 0, qT: eR + eT > 0 ? eT / (eR + eT) : 0 };
+}
+
+function dtEval(p: PtLayeredParams, wo0: PtVec3, wi0: PtVec3, o: PtLayeredOptions): PtBsdfEval {
+  let wo = wo0;
+  let wi = wi0;
+  if (wo[2] < 0) {
+    wo = neg(wo);
+    wi = neg(wi);
+  }
+  if (wo[2] === 0 || wi[2] === 0) return { f: ZERO3, pdf: 0 };
+  const internal = ptAlbedoBaseInternal(o);
+  const m = dtMix(p, wo[2], internal);
+  const l = dtLobes(p, internal);
+  const front = wi[2] > 0;
+  let fb = scale3(mul3(front ? l.r : l.t, m.keep), 1 / PI);
+  if (internal) fb = scale3(mul3(fb, albedoKeep(p, Math.abs(wi[2]))), 1 / (p.ior * p.ior));
+  if (!front) return { f: fb, pdf: (1 - m.pS) * m.qT * (Math.abs(wi[2]) / PI) };
+  const spec = topEval(topOf(p), wo, wi, (o.transport ?? 'radiance') === 'radiance', PT_LAYER_REFLECTION);
+  return { f: [fb[0] + spec.f[0], fb[1] + spec.f[1], fb[2] + spec.f[2]], pdf: m.pS * spec.pdf + (1 - m.pS) * (1 - m.qT) * (wi[2] / PI) };
+}
+
+function dtSample(p: PtLayeredParams, wo0: PtVec3, u: PtVec3, o: PtLayeredOptions): PtBsdfSample {
+  let wo = wo0;
+  let flip = false;
+  if (wo[2] < 0) {
+    wo = neg(wo);
+    flip = true;
+  }
+  if (wo[2] === 0) return FAIL;
+  const m = dtMix(p, wo[2], ptAlbedoBaseInternal(o));
+  const top = topOf(p);
+  const fix = (s: PtBsdfSample): PtBsdfSample => (flip && s.flags !== 0 ? { ...s, wi: neg(s.wi) } : s);
+  if (u[0] < m.pS) {
+    if (topIsSpecular(top)) {
+      const Fv = topFresnel(top, wo[2]);
+      const sc = specScale(p);
+      return fix({ wi: [-wo[0], -wo[1], wo[2]], f: scale3([sc[0] * Fv[0], sc[1] * Fv[1], sc[2] * Fv[2]], 1 / wo[2]), pdf: m.pS, flags: PT_FLAG_REFLECTION | PT_FLAG_DELTA, etap: 1 });
+    }
+    const s = topSample(top, wo, 0, u[1], u[2], (o.transport ?? 'radiance') === 'radiance', PT_LAYER_REFLECTION, o.vndf ?? 'standard');
+    if (s.flags === 0) return FAIL;
+    const e = dtEval(p, wo, s.wi, o);
+    if (e.pdf === 0) return FAIL;
+    return fix({ wi: s.wi, f: e.f, pdf: e.pdf, flags: PT_FLAG_REFLECTION, etap: 1 });
+  }
+  // The uniform that chose the base is rescaled to pick the lobe (reflection or transmission); the direction is cosine-distributed on the lobe's side.
+  const v = (u[0] - m.pS) / (1 - m.pS);
+  const trans = v < m.qT;
+  const d = ptBsdfSample(baseParams(p), wo, [0, u[1], u[2]]);
+  if (d.flags === 0) return FAIL;
+  const wi: PtVec3 = trans ? [d.wi[0], d.wi[1], -d.wi[2]] : d.wi;
+  const e = dtEval(p, wo, wi, o);
+  if (e.pdf === 0 || isBlack(e.f)) return FAIL;
+  return fix({ wi, f: e.f, pdf: e.pdf, flags: trans ? PT_FLAG_TRANSMISSION : PT_FLAG_REFLECTION, etap: 1 });
+}
+
 function albedoEval(p: PtLayeredParams, wo0: PtVec3, wi0: PtVec3, o: PtLayeredOptions): PtBsdfEval {
+  if (p.baseTransmit) return dtEval(p, wo0, wi0, o);
   if (p.baseConductor) {
     return wo0[2] < 0 ? condEval(p, neg(wo0), neg(wi0), o) : condEval(p, wo0, wi0, o);
   }
@@ -709,6 +812,7 @@ function albedoEval(p: PtLayeredParams, wo0: PtVec3, wi0: PtVec3, o: PtLayeredOp
 }
 
 function albedoSample(p: PtLayeredParams, wo0: PtVec3, u: PtVec3, o: PtLayeredOptions): PtBsdfSample {
+  if (p.baseTransmit) return dtSample(p, wo0, u, o);
   let wo = wo0;
   let flip = false;
   if (wo[2] < 0) {
@@ -744,6 +848,10 @@ function albedoSample(p: PtLayeredParams, wo0: PtVec3, u: PtVec3, o: PtLayeredOp
   return fix({ wi: d.wi, f: e.f, pdf: e.pdf, flags: PT_FLAG_REFLECTION, etap: 1 });
 }
 
+function dtNeedsAlbedo(p: PtLayeredParams, o: PtLayeredOptions): void {
+  if (p.baseTransmit && (o.layering ?? 'albedo') !== 'albedo') throw new Error("layered: a diffuse-transmitting base (baseTransmit, P2.29b) needs layering 'albedo' (the stochastic walk has no transmitting base)");
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Public entry points (same shapes as `ptBsdfEval` / `ptBsdfSample` / `ptBsdfPdf`).
 
@@ -752,17 +860,20 @@ function albedoSample(p: PtLayeredParams, wo0: PtVec3, u: PtVec3, o: PtLayeredOp
  * `options.seed` and the directions), `pdf` pbrt's blended estimate; a delta top interface contributes only through sampling.
  */
 export function ptLayeredEval(p: PtLayeredParams, wo: PtVec3, wi: PtVec3, options: PtLayeredOptions = {}): PtBsdfEval {
+  dtNeedsAlbedo(p, options);
   if ((options.layering ?? 'albedo') === 'albedo') return albedoEval(p, wo, wi, options);
   return { f: stochasticF(p, wo, wi, options), pdf: stochasticPdf(p, wo, wi, options) };
 }
 
 export function ptLayeredPdf(p: PtLayeredParams, wo: PtVec3, wi: PtVec3, options: PtLayeredOptions = {}): number {
+  dtNeedsAlbedo(p, options);
   if ((options.layering ?? 'albedo') === 'albedo') return albedoEval(p, wo, wi, options).pdf;
   return stochasticPdf(p, wo, wi, options);
 }
 
 /** `u = [uc, u0, u1]`. A stochastic sample has `PT_FLAG_PROPORTIONAL`: weight `f |wi.z| / pdf`, MIS with `ptLayeredPdf`. */
 export function ptLayeredSample(p: PtLayeredParams, wo: PtVec3, u: PtVec3, options: PtLayeredOptions = {}): PtBsdfSample {
+  dtNeedsAlbedo(p, options);
   const s = (options.layering ?? 'albedo') === 'albedo' ? albedoSample(p, wo, u, options) : stochasticSample(p, wo, u, options);
   if (s.flags === 0 || s.pdf === 0 || s.wi[2] === 0 || isBlack(s.f)) return FAIL;
   return s;
