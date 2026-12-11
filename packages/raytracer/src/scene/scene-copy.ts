@@ -14,7 +14,7 @@
  * Provenance: the table-with-header + fixed-size records design, the "none" sentinel, and the content fingerprint follow
  * webgpu-ddgi's platform scene copy (`packages/ddgi-core/src/platform/scene/`, MIT, same author); `ContentHasher` is adapted
  * from its `scene-fingerprint.ts`. The records themselves are new (OpenPBR subset, emissive-triangle lights with alias
- * sampling); ddgi's change log, GPU mesh packing and texture store are not taken (full rebuild only, see TASKS follow-ups).
+ * sampling); ddgi's GPU mesh packing and texture store are not taken; its change-log idea is `updateSceneCopy` (scene-update.ts, P1.4b).
  *
  * Everything is CPU code run in Node: the unit tests read the packed words back with the same twins the GPU check uses.
  */
@@ -60,7 +60,7 @@ import {
   type SunInput,
   type UnpackedLight,
 } from './lights.ts';
-import { buildEnvMapTable, envMapMean, type EnvSampler } from './env-map.ts';
+import { buildEnvMapTable, envMapMean, type EnvMapTable, type EnvSampler } from './env-map.ts';
 import { TEXTURED_EMITTER_DEFAULT_GRID, type TexturedEmitters } from './textured-emitter.ts';
 import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialExt, packMaterialTable, unpackMaterial, unpackMaterialExt, usesExtTextures, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { buildSceneTextures, textureRecordVec4s, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureSlot, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
@@ -216,6 +216,14 @@ export interface SceneCopyInstanceState {
   envPowerScale: number;
   lightSelection: LightSelection;
   dedupeEmitters: boolean;
+  /** The meshes the copy was built from (identity is what `updateSceneCopy` compares to know the surface data can be reused). */
+  meshes: readonly SceneCopyMesh[];
+  /** The texture inputs it was built from (compared by identity, like the meshes). */
+  textureInputs: readonly TextureInput[];
+  /** Pieces a rebuild after a light-set change takes over unchanged (views into `data` and the built textures; see `SceneCopyBuildReuse`). */
+  reuse: SceneCopyBuildReuse;
+  /** Whether any material reads an extension texture (the ext records exist in the table). */
+  extUsed: boolean;
 }
 export interface SceneCopyInstanceEntry {
   meshIndex: number;
@@ -316,7 +324,7 @@ export function boundsOfBoxes(boxes: Iterable<Float64Array | null>): SceneBounds
 }
 
 /** Every texture slot a material names must exist, and its colour space must match what the field means (colour fields are sRGB, data fields linear). */
-function checkMaterialTextures(materials: readonly RtMaterial[], textures: readonly TextureInput[]): void {
+export function checkMaterialTextures(materials: readonly RtMaterial[], textures: readonly TextureInput[]): void {
   const fields: Array<[keyof RtMaterial, TextureColorSpace]> = [
     ['baseColorTexture', 'srgb'],
     ['emissionTexture', 'srgb'],
@@ -354,7 +362,7 @@ export function sceneCopyFingerprint(table: Uint32Array, data: Uint32Array, text
  * shader (`normalMapFrameMatrix`, `uvFrameMatrix`); the same texture read as anything else would be rotated too, so that mix is refused (give the second
  * use its own input).
  */
-function markNormalMaps(materials: readonly RtMaterial[], textures: SceneTextures): void {
+export function markNormalMaps(materials: readonly RtMaterial[], textures: SceneTextures): void {
   if (!textures.transforms && !textures.uvSets) return;
   const asNormal = new Set<number>();
   const asOther = new Set<number>();
@@ -372,7 +380,17 @@ function markNormalMaps(materials: readonly RtMaterial[], textures: SceneTexture
 
 
 /** Builds the scene copy. A full rebuild; moving instances need no rebuild: `updateSceneCopyInstances` (scene-update.ts) rewrites the instance records in place. */
-export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
+/**
+ * What `buildSceneCopy` may take from an earlier build over the SAME meshes, options, textures and environment map instead of recomputing it (P1.4b, `updateSceneCopy`):
+ * the packed indices / vertices (O(vertices)), the built texture arrays and the environment map's sampling table. `buildSceneCopy` fills `instanceState.reuse` for the next call.
+ */
+export interface SceneCopyBuildReuse {
+  surface?: { indices: Uint32Array; vertices: Float32Array };
+  textures?: SceneTextures | null;
+  envMap?: { map: object; table: EnvMapTable; mean: [number, number, number] };
+}
+
+export function buildSceneCopy(input: SceneCopyInput, reuse: SceneCopyBuildReuse = {}): SceneCopy {
   const { meshes, instances } = input;
   const options = input.options ?? {};
   if (input.materials.length > BVH_MAX_MATERIAL + 1) throw new RangeError(`scene copy: ${input.materials.length} materials; bvh's 16-bit id allows ${BVH_MAX_MATERIAL + 1}`);
@@ -393,12 +411,12 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
 
   // Textures: built first because they change the surface layout (positions) and are checked against the materials.
   const textureInputs = input.textures ?? [];
-  const textures = textureInputs.length > 0 ? buildSceneTextures(textureInputs, options.textures) : null;
+  const textures = reuse.textures !== undefined ? reuse.textures : textureInputs.length > 0 ? buildSceneTextures(textureInputs, options.textures) : null;
   checkMaterialTextures(materials, textureInputs);
   if (textures) markNormalMaps(materials, textures);
 
   // Surface section: the slice-1 builder, re-laid under the bigger header.
-  const surface = buildSurfaceTable(meshes, instances, textures ? { ...options.surface, positions: true } : options.surface);
+  const surface = buildSurfaceTable(meshes, instances, { ...(textures ? { ...options.surface, positions: true } : options.surface), ...(reuse.surface ? { reuse: reuse.surface } : {}) });
   const boxes = instances.map((instance) => (instance.visible === false ? null : instanceBox(meshes[instance.meshIndex] as SceneCopyMesh, instance)));
   const bounds = boundsOfBoxes(boxes);
 
@@ -416,8 +434,9 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
   }
   // Environment map: its words go after the light maps in `data`; the base is known once the light maps are laid out.
   if (options.envCompensated && (options.envSampler ?? 'cdf') !== 'cdf') throw new RangeError("SceneCopyOptions.envCompensated needs envSampler 'cdf' (the alias tables are built on the uncompensated weights)");
-  const envMapTable = input.environment?.map ? buildEnvMapTable(input.environment.map, options.envSampler ?? 'cdf', options.envCompensated ? { compensated: true } : {}) : null;
-  const envMapMeanRadiance = input.environment?.map ? envMapMean(input.environment.map) : null;
+  const sameMap = !!input.environment?.map && reuse.envMap?.map === input.environment.map;
+  const envMapTable = input.environment?.map ? (sameMap ? (reuse.envMap as NonNullable<SceneCopyBuildReuse['envMap']>).table : buildEnvMapTable(input.environment.map, options.envSampler ?? 'cdf', options.envCompensated ? { compensated: true } : {})) : null;
+  const envMapMeanRadiance = input.environment?.map ? (sameMap ? (reuse.envMap as NonNullable<SceneCopyBuildReuse['envMap']>).mean : envMapMean(input.environment.map)) : null;
   const envLightAt = lights.length;
   if (input.environment) {
     environmentLight = lights.length;
@@ -582,6 +601,10 @@ export function buildSceneCopy(input: SceneCopyInput): SceneCopy {
       envPowerScale: options.envPowerScale ?? 1,
       lightSelection: options.lightSelection ?? DEFAULT_LIGHT_SELECTION,
       dedupeEmitters: options.dedupeEmitters ?? false,
+      meshes: [...meshes],
+      textureInputs: [...textureInputs],
+      reuse: { surface: { indices: data.subarray(0, indexWords), vertices: new Float32Array(data.buffer, indexWords * 4, vertexWords) }, textures, ...(envMapTable && envMapMeanRadiance && input.environment?.map ? { envMap: { map: input.environment.map, table: envMapTable, mean: envMapMeanRadiance } } : {}) },
+      extUsed,
     },
     envSampler: envMapTable ? (options.envSampler ?? 'cdf') : 'cdf',
   };

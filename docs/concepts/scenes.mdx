@@ -101,7 +101,7 @@ A kernel compiles one BVH walk for one node format. `scene.format` (from `sceneF
 
 ## Changing a scene
 
-Moving instances is incremental (see [Moving instances](/raytracer/scene-copy#moving-instances)): `updateSceneCopyInstances` and `writeSceneCopyUpdate` rewrite only the instance records. Every other change rebuilds the copy as a whole. When only materials, the sun or the environment change, the trees stay, and the new copy can be written into the old buffers:
+Moving instances is incremental (see [Moving instances](/raytracer/scene-copy#moving-instances)): `updateSceneCopyInstances` and `writeSceneCopyUpdate` rewrite only the instance records. `updateSceneCopy` takes a change list (instances, materials, lights) for the rest; see [the change list](/raytracer/scene-copy#other-changes-the-change-list). When only materials, the sun or the environment change, the trees stay, and the new copy can be written into the old buffers:
 
 ```ts
 import { buildSceneCopy, writeSceneCopy } from '@pmndrs/raytracer';

@@ -50,7 +50,22 @@ writeSceneCopyUpdate(device, buffers, copy, update);
 
 What it keeps consistent, so that the result equals `buildSceneCopy` of the moved scene word for word: the transform and normal matrix of the instance, the scene bounds (they set the sun's and the environment's power and the header's scene radius), the world-space records of an emissive instance, and the light selection (alias table, total power). The data buffer, which is most of the bytes, is never touched. The bounding trees are separate: `SceneTrees` refits or rebuilds them as before.
 
-It throws, leaving the copy as it was, when the change is not instance-only: another mesh on an instance, an instance that was not in the copy, or a different set of emissive triangles (an emissive instance shown or hidden, or squashed flat). Rebuild and `writeSceneCopy` for those. Hiding or showing a non-emissive instance is fine.
+`updateSceneCopyInstances` throws, leaving the copy as it was, when the change is not instance-only: another mesh on an instance, an instance that was not in the copy, a different set of emissive triangles (an emissive instance shown or hidden, or squashed flat), or an emitter moved under a light grid, tree or guide. Hiding or showing a non-emissive instance is fine. For everything else use the change list below.
+
+## Other changes: the change list
+
+`updateSceneCopy(copy, input, changes)` takes the whole new `SceneCopyInput` and a short list of what changed, and leaves `copy` word for word equal to `buildSceneCopy(input)`:
+
+```ts
+const update = updateSceneCopy(copy, newInput, { instances: [movedIndex], materials: [wallId], lights: false });
+if (!writeSceneCopyUpdate(device, buffers, copy, update)) buffers = uploadSceneCopy(device, copy, { packing }); // a bigger light set, or rebuilt textures
+```
+
+- `instances`: transforms and visibility (the in-place path above).
+- `materials`: the material's record (and its extension-texture record) is rewritten in place. When the material emits, the lights of the emissive instances are re-derived (radiance, power, alias table, total power).
+- `lights: true`: the sun, the environment or the punctual lights changed.
+
+When the change alters the shape of the copy (an emissive instance shown or hidden, a material that starts or stops emitting, an instance added or removed, a different material count, new texture inputs, or the light grid, tree or guide affected), `update.path` is `'rebuilt'`: `buildSceneCopy` runs with the packed indices and vertices, the texture arrays and the environment-map table of the old copy taken over, and the words that differ are listed (`update.reason` says why). That is cheaper than a full rebuild, but it is a rebuild, not a patch. The meshes must be the same objects as before (a different mesh object rebuilds everything). `writeSceneCopyUpdate` uploads the table words and, after a rebuild, the changed data words, for split, packed and chunked buffers. It returns `false` and writes nothing when the new copy needs more room than the buffers have or the texture arrays were rebuilt: upload again. Buffers keep their size, so a light set that shrinks and grows back fits.
 
 The fingerprint is recomputed by default, which hashes the whole data buffer (about 6 ms for Sponza, nearly all of the update). Pass `{ fingerprint: false }` when you do not read it; it then keeps its old value and no longer names the content.
 
