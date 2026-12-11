@@ -5,7 +5,7 @@ import { ptwfUnsupported } from '../wavefront/wavefront-wgsl.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
 import { resolveIntegratorOptions } from './integrator-wgsl.ts';
 import { ptMegakernelBuild } from './megakernel.ts';
-import { ptApplyMediaDefaults, ptApplyMode, ptModePreset } from './modes.ts';
+import { PT_PREVIEW_WHITE_MEDIUM_CAP, ptApplyMediaDefaults, ptApplyMode, ptModeMaxVolumeDepth, ptModePreset } from './modes.ts';
 
 // V5.3: what `mode: 'preview'` switches on for a scene with media, and that it never yields a refused combination.
 const caps = buildCaps({ features: new Set(['subgroups', 'shader-f16', 'timestamp-query']), limits: {} }, new Set());
@@ -186,5 +186,24 @@ describe('homogeneous media default (D38)', () => {
     expect(ptApplyMediaDefaults(o)).toBe(o);
     const plain = { integrator: { nee: true } };
     expect(ptApplyMode(plain)).toBe(plain);
+  });
+});
+
+// D38 / #15: white media (every channel albedo >= 0.999) take PT_PREVIEW_WHITE_MEDIUM_CAP (256 until the quiet pass times 1024).
+describe('preview scatter cap by albedo (D38)', () => {
+  const sep = (albedo: [number, number, number]): PtVolumeOptions => ({ media: [{ ...med, albedo }], materials: mats, separateDepth: true });
+  it('256 by default, PT_PREVIEW_WHITE_MEDIUM_CAP when every medium is white', () => {
+    expect(ptModeMaxVolumeDepth('preview', sep([0.9, 0.9, 0.9]))).toBe(256);
+    expect(ptModeMaxVolumeDepth('preview', sep([0.99, 0.99, 0.99]))).toBe(256);
+    expect(ptModeMaxVolumeDepth('preview', sep([1, 1, 1]))).toBe(PT_PREVIEW_WHITE_MEDIUM_CAP);
+    expect(ptModeMaxVolumeDepth('preview', sep([0.999, 1, 1]))).toBe(PT_PREVIEW_WHITE_MEDIUM_CAP);
+    expect(ptModeMaxVolumeDepth('preview', sep([1, 1, 0.99]))).toBe(256);
+    expect(ptModeMaxVolumeDepth('preview', { ...sep([1, 1, 1]), media: [{ ...med, albedo: [1, 1, 1] }, { ...med, albedo: [0.5, 1, 1] }] })).toBe(256);
+  });
+  it('no cap outside preview or without separateDepth', () => {
+    expect(ptModeMaxVolumeDepth('reference', sep([1, 1, 1]))).toBeUndefined();
+    expect(ptModeMaxVolumeDepth('realtime', sep([1, 1, 1]))).toBeUndefined();
+    expect(ptModeMaxVolumeDepth(undefined, sep([1, 1, 1]))).toBeUndefined();
+    expect(ptModeMaxVolumeDepth('preview', { ...sep([1, 1, 1]), separateDepth: false })).toBe(256);
   });
 });
