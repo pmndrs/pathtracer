@@ -160,7 +160,7 @@ multiples in the table above were taken against pbrt only and are not redone.
 A 4 x 0.5 x 4 m slab (sigma_t 2.2/m, albedo 0.9, g 0.3, grey) in vacuum, a 5 cm one-sided lamp (radiance 10, facing down, black back) `h` above its top face, black sky, camera outside looking down
 from the side. `-d1` = `maxDepth` 1 (one scattering event, NEE to the lamp), no suffix = `maxDepth` 32, `-ray0/1` = one view direction (0.1 degree field of view) with the closed form
 `lampSlabSingle` (HG phase x lamp radiance x cos / r^2 x transmittance, midpoint grid on the lamp x Gauss-Legendre on the depth; 400^2 x 192 and 800^2 x 384 agree to 2e-6). 4096 spp in pbrt-v4 and
-Mitsuba 3.9.1 (`llvm_ad_rgb`, with the V755 export), ours = `pt-megakernel` defaults at 4096 spp with the V756 shadow trim, mean of the green channel (all scenes are grey). Seen from the ray0 /
+Mitsuba 3.9.1 (`llvm_ad_rgb`, with the V755 export), ours = `pt-megakernel` defaults at 4096 spp with the V756 re-aim (the wavefront gives the same numbers to every digit shown), mean of the green channel (all scenes are grey). Seen from the ray0 /
 ray1 targets at 3 and 20 cm lateral distance from the lamp.
 
 | scene (h = lamp height) | closed form | pbrt | Mitsuba | ours | Mitsuba / pbrt | ours / pbrt |
@@ -187,8 +187,10 @@ What the A/B found, in order:
   medium handling and the emitter sampling are right; with a real BSDF (`diffuse` 0, `twosided`, or none) 67% of the shadow rays are lost. A second, absorbing copy of the lamp behind a null emitter
   brings it back unless it sits at 1e-4 m (0.0010614, 39% of the light back; 2e-5 / 5e-5 and 2e-4 .. 1e-2 m all fine): the shadow rays overshoot the emitter point by about that much after the
   boundary crossing. `volpath` and `volpathmis` read alike (8.94e-4 / 8.98e-4). It is Mitsuba's behaviour, not our export: the fix is a workaround in the exporter (1 mm).
-- **Ours** (V756): `pt_nee=0` (phase sampling only) read right, the solid-block control read right, and a 100x larger light end-point offset fixed it: after a boundary skip our shadow ray
-  (`ptVolTr`) ended inside the lamp's own error. The skipped segment is now stopped 1e-3 of the ray length short (1e-4 left 8% of the 5 cm case blocked, 3e-4 was enough).
+- **Ours** (V756): `pt_nee=0` (phase sampling only) read right, the solid-block control read right, and a 100x larger light end-point offset fixed it. Mechanism: after a boundary skip `ptVolTr` offset the
+  origin along the surface normal (~1.5e-5 m for a point near the origin) but kept the old direction and subtracted the old distance, so the segment's end sat up to ~1e-5 m past the lamp's plane while the end
+  point's own offset is only ~2e-6 m at 10 cm: the shadow ray hit the lamp itself (half of them at 10 cm, 8% at 5 cm; at <= 2 cm the same error is below the lamp's own tolerance). The shadow ray is now
+  re-aimed at the light end point after each skip (`ptVolTr`, both schedulers: the wavefront shadow kernel calls the same function; per-pixel identical to the megakernel). The earlier stop-short trim (1e-3 of the length) was an empirical stand-in.
 - **Coplanar lamp (h 0)** is not a well-posed test: the lamp's quad and the slab's top face are the same surface, so which of them a ray end point "hits" is a tie-break of each renderer's epsilon (all
   three differ near the lamp edge: ray0 -13% pbrt, -32% Mitsuba, -7.5% ours against the closed form, which has the lamp end on the face). Away from the lamp (ray1) all agree to 0.2%.
 
