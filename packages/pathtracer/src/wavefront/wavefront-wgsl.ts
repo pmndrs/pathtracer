@@ -561,7 +561,7 @@ function ptwfIntersectMaskWgsl(o: ResolvedIntegratorOptions, wf: PtwfConfig): st
   const tex = o.textures;
   const blend = o.alphaBlend;
   // BLEND random: pixel + sample + seed + (depth, ordinal of the skip on this ray) as in the megakernel. Refill modes do not know the sample here: the ray's own bits stand in.
-  const blendRand = `ptBlendRand(vec2u(path % ptParams.dims.x, path / ptParams.dims.x), ${wf.refill ? 'bitcast<u32>(st.origin.x) ^ (bitcast<u32>(st.dir.y) * 0x85ebca6bu) ^ (bitcast<u32>(st.origin.z) * 0xc2b2ae35u)' : 'ptParams.dims.z'}, ptParams.dims.w, st.depth * 65u + skips)`;
+  const blendRand = `ptBlendRand(vec2u(path % ptParams.dims.x, ${fyOf(wf, 'path / ptParams.dims.x')}), ${wf.refill ? 'bitcast<u32>(st.origin.x) ^ (bitcast<u32>(st.dir.y) * 0x85ebca6bu) ^ (bitcast<u32>(st.origin.z) * 0xc2b2ae35u)' : 'ptParams.dims.z'}, ptParams.dims.w, st.depth * 65u + skips)`;
   const walkFlush = o.countWalk ? '    ptCountWalk(path);\n' : '';
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
@@ -855,13 +855,17 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
   const hooks = o.hooks;
   // The optional radiance callback (`ptOnRadiance`): call sites only when the hook text defines it (every other kernel keeps its exact text).
   const onRadiance = ptHookWantsRadiance(o.hooks);
+  // P3.5 (V650): the pixel a hook sees is the FILM pixel: with `layers > 1` a slot's pixel is `path % pixels` (several slots of one pixel run concurrently), with tile mode the slab's first row is added. Otherwise it is the path itself (text unchanged).
+  const hookPixel = wf.layers > 1 ? 'pixel' : wf.tile ? '(path + u32(ptParams.origin.w) * dims.x)' : 'path';
+  const hookX = wf.layers > 1 ? 'pixel % dims.x' : 'path % dims.x';
+  const hookY = wf.layers > 1 ? 'pixel / dims.x' : fyOf(wf, 'path / dims.x');
   // P2.16: with a non-finite policy or a clamp every contribution goes through `ptTame(value, vertex depth, path)` (the megakernel's sites; the shadow queue tames before the visibility test, equal to its
   // after-test clamp whenever visibility is 0 / 1, i.e. every shadow mode but the weighted ones)
   const policy = o.nonFinite === 'zero' || o.sampleClamp !== 'none';
   const tame = (value: string, d: string): string => (policy ? `ptTame(${value}, ${d}, path)` : value);
   const addRadiance = (value0: string, index: string, indent: string, d = 'depth'): string => {
     const value = tame(value0, d);
-    return onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(path, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
+    return onRadiance ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    radiance += ptAdded;\n${indent}    ptOnRadiance(${hookPixel}, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n` : `${indent}radiance += ${value};\n`;
   };
   const counters = o.counters;
   const aovs = o.aovs;
@@ -878,7 +882,7 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
     return !emitMode
       ? addRadiance(value0, index, indent)
       : onRadiance
-        ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    if (${pureCond}) {\n${indent}        fEmit += ptAdded;\n${indent}    } else {\n${indent}        radiance += ptAdded;\n${indent}    }\n${indent}    ptOnRadiance(path, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n`
+        ? `${indent}{\n${indent}    let ptAdded = ${value};\n${indent}    if (${pureCond}) {\n${indent}        fEmit += ptAdded;\n${indent}    } else {\n${indent}        radiance += ptAdded;\n${indent}    }\n${indent}    ptOnRadiance(${hookPixel}, sampleIndex, ${index}, ptHookFlags, ptAdded);\n${indent}}\n`
         : `${indent}if (${pureCond}) {\n${indent}    fEmit += ${value};\n${indent}} else {\n${indent}    radiance += ${value};\n${indent}}\n`;
   };
   const bn = o.sampler === 'bluenoise';
@@ -902,7 +906,7 @@ export function ptwfShadeWgsl(options: PtIntegratorOptions = {}, wf: PtwfConfig 
 ${ind}ptwfShadowRay[n + path] = vec4u(bitcast<vec3u>(ld.ray.direction), bitcast<u32>(ld.ray.tMax));
 ${ind}ptwfShadowRay[2u * n + path] = vec4u(bitcast<vec3u>(${spec ? `ptSpecToRgb(${tame('beta * ld.contrib', 'vertex')})` : tame('beta * ld.contrib', 'vertex')}), 0u);
 ${vol ? `${ind}ptwfShadowRay[3u * n + path] = vec4u(ld.med, ${volRatio ? 'ptVolFork()' : '0u'}, ${o.volumes?.shadowTracking === 'telescoping' ? 'sampleIndex' : '0u'}, ${vo ? 'select(0u, 1u, vertex == 0u)' : '0u'});
-` : ''}${onRadiance ? `${ind}ptwfShadowRay[3u * n + path] = vec4u(vertex, ptHookFlags, sampleIndex, path);
+` : ''}${onRadiance ? `${ind}ptwfShadowRay[3u * n + path] = vec4u(vertex, ptHookFlags, sampleIndex, ${hookPixel});
 ` : ''}${wf.subgroup ? `${ind}ptwfWantShadow = true;
 ` : `${ind}let ss = atomicAdd(&ptwfCount[2u + (iter & 1u)], 1u);
 ${ind}ptwfQueue[2u * n + ss] = path;
@@ -1240,7 +1244,7 @@ ${emitMode ? `    var fEmit = vec3f(0.0);
     if (depth == 0u) {
         fPrior = ptAccum[ptFrameBase(n) + 6u * n + path].xyz; // flight emission before the first vertex (intersect kernel)
     }
-` : ''}${onRadiance ? `    let ptHookFlags = ptHookUpdateFlag(path % dims.x, path / dims.x, sampleIndex);
+` : ''}${onRadiance ? `    let ptHookFlags = ptHookUpdateFlag(${hookX}, ${hookY}, sampleIndex);
 ` : ''}
     let h0 = ptwfHit[path];
     let h1 = ptwfHit[n + path];
@@ -1370,7 +1374,7 @@ ${frameOut ? `        ptFrameBounce(path, n, ptGiDist);
 ` : ''}        ${addOut};
 ${end(7)}        return;
     }
-` : ''}${hooks ? `    let hv = ${ptHookVertexExpr({ x: 'path % dims.x', y: 'path / dims.x', pixel: 'path', sampleIndex: 'sampleIndex' }, hooks)};
+` : ''}${hooks ? `    let hv = ${ptHookVertexExpr({ x: hookX, y: hookY, pixel: hookPixel, sampleIndex: 'sampleIndex' }, hooks)};
     if (ptOnVertex(hv) == PT_HOOK_TERMINATE) {
 ${addRadiance('beta * ptTerminate(hv)', 'vertex + 1u', '        ', 'vertex')}        ${addOut};
 ${counters ? `        ptCountEnd(path, depth, 4u);

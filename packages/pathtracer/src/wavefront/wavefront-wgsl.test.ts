@@ -79,10 +79,25 @@ describe('wavefront WGSL (P3.1)', () => {
   it('tile mode refuses what is indexed by the film pixel or lives in the accumulator tail, and refill / layers', () => {
     const tiled = { ...variants.plain!, tiles: true };
     expect(() => ptWavefrontBuild(caps, { ...tiled, refill: true })).toThrow(/tiles needs the plain scheduler/);
-    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { aovs: true } })).toThrow(/tiles does not support integrator.aovs/);
-    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { counters: true } })).toThrow(/integrator.counters/);
+    // V650: aovs / counters / hooks are slab-aware now (the accumulator is slab-major, the counters bind their rows, a hook gets the film pixel)
+    expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { aovs: true, counters: true } })).not.toThrow();
     expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { frame: true } })).toThrow(/integrator.frame/);
     expect(() => ptWavefrontBuild(caps, { ...tiled, integrator: { primary: 'vbuffer' } })).toThrow(/vbuffer/);
+  });
+
+  it('hooks see the FILM pixel with layers > 1 and in slab mode (V650); without either the text is the old one', () => {
+    const hooks = { wgsl: 'fn ptOnVertex(v: PtPathVertex) -> u32 { return PT_HOOK_CONTINUE; }' };
+    const raw = { prune: false, shortenNames: false, minify: false };
+    const base = { ...variants.plain!, integrator: { ...variants.plain!.integrator, hooks }, ...raw };
+    const plain = ptWavefrontBuild(caps, base).shade.code;
+    const layered = ptWavefrontBuild(caps, { ...base, refill: 'inline', layers: 4 }).shade.code;
+    const slab = ptWavefrontBuild(caps, { ...base, tiles: true }).shade.code;
+    const refill1 = ptWavefrontBuild(caps, { ...base, refill: 'inline' }).shade.code;
+    expect(layered).toContain('ptHookUpdateFlag(pixel % dims.x, pixel / dims.x, sampleIndex)');
+    expect(slab).toContain('(path + u32(ptParams.origin.w) * dims.x)');
+    expect(slab).toContain('(path / dims.x + u32(ptParams.origin.w))');
+    expect(plain).toContain('ptHookUpdateFlag(path % dims.x, path / dims.x, sampleIndex)');
+    expect(refill1).toContain('ptHookUpdateFlag(path % dims.x, path / dims.x, sampleIndex)'); // one layer: slot = pixel, text unchanged
   });
 
   it('the shade kernel is smaller than the megakernel (no walk code), intersect and shadow are walk only', () => {

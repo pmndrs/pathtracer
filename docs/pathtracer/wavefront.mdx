@@ -74,7 +74,7 @@ const image = await pt.readImage();
 | --- | --- |
 | `integrator.frame` or `integrator.restir` with `refill` or `layers` | A real-time frame is one sample per pixel, aligned with the ReSTIR G-buffer. Use the plain scheduler. |
 | `integrator.primary: 'vbuffer'` with `refill` or `layers` | A V-buffer is one frame. |
-| `layers > 1` with `aovs`, `counters` or `hooks` | Those buffers are indexed per pixel, not per slot. |
+| `tiles` with `refill`, `layers`, `integrator.frame`, `restir`, `primary: 'vbuffer'` or `volumes.outputs` | Slab mode is the plain scheduler; those buffers are indexed by the film pixel. `aovs`, `counters` and `hooks` do work in slabs and with `layers`. |
 | `integrator.frame` with `integrator.aovs` | Both live in the tail of the accumulation buffer. |
 | `integrator.restir` with alpha mask, with `hooks`, or with `restir.sharedHit` | Not ported yet. |
 | `integrator.counters` with alpha mask | The cutout loop runs in the intersect kernel, which has no counter buffer. |
@@ -113,8 +113,9 @@ const pt = scheduler === 'wavefront'
 | `frame` | `true` for real-time frames (one sample per pixel per encode): the choice is then the megakernel or the plain wavefront. |
 | `triangles` | Scene size, used with `frame`. |
 | `kernelBytes` | The megakernel's WGSL size. Above about 50 KB the policy picks the wavefront whatever the other rules say. |
+| `limits` | `device.limits` (optional). With it the answer fits the device: `layers` is capped to what every per-path buffer fits in one storage binding, a film that does not fit even one path per pixel gets `tiles: true` (slab mode), and, with `storage` (what the kernels bind) and `maxStorageBuffersPerShaderStage`, a split scene copy becomes `scenePacking: 'packed'` or the choice falls back to the megakernel. Also read: `state`, `shadowVec4`, `accumVec4PerPath`. |
 
-The result has `scheduler`, `refill`, `layers`, `appends`, `sort` and a one-line `reason`. In short: short paths (`maxDepth` 2 or less) and small real-time scenes go to the megakernel; big films go to the plain wavefront; mid and small films to the wavefront with inline refill, with layers on small films. Sorting and ordered refill are never picked. Spread the result, then your own overrides.
+The result has `scheduler`, `refill`, `layers`, `appends`, `sort` and a one-line `reason` (and, with `limits`, `tiles` / `scenePacking` when they are needed). In short: short paths (`maxDepth` 2 or less) and small real-time scenes go to the megakernel; big films go to the plain wavefront; mid and small films to the wavefront with inline refill, with layers on small films. Sorting and ordered refill are never picked. Spread the result, then your own overrides.
 
 > [!NOTE]
 > The rules come from measurements on one machine and are provisional. Every field stays an explicit setting: override any of them.

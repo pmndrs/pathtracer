@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PTWF_AUTO_KERNEL_LIMIT, ptwfAutoLayers, ptwfAutoLayersForFilm, ptwfAutoPolicy } from './auto-policy.ts';
+import { PTWF_AUTO_KERNEL_LIMIT, ptwfAutoLayers, ptwfAutoLayersForFilm, ptwfAutoPolicy, ptwfStorageBuffers } from './auto-policy.ts';
 
 describe('wavefront auto policy (P3.9)', () => {
   it('short paths: megakernel whatever the film', () => {
@@ -94,6 +94,76 @@ describe('wavefront auto policy (P3.9)', () => {
       expect(ptwfAutoLayersForFilm({ ...base, width: 511, height: 512 }).layers).toBe(ptwfAutoLayers(511 * 512)); // just under the mid-film threshold: the small-film rule (8)
       expect(ptwfAutoLayersForFilm({ ...base, width: 1920, height: 1080 })).toMatchObject({ layers: 1, limitedBy: 'useful' });
       expect(() => ptwfAutoLayersForFilm({ ...base, width: 0, height: 4 })).toThrow(RangeError);
+    });
+  });
+
+  describe('device limits (V650, closes the V451 gap)', () => {
+    const MiB = 2 ** 20;
+    const lim = { maxStorageBufferBindingSize: 128 * MiB, maxBufferSize: 256 * MiB, maxStorageBuffersPerShaderStage: 10 };
+
+    it('without `limits` the answer is the old one (every input field is optional)', () => {
+      const a = ptwfAutoPolicy({ width: 384, height: 256, maxDepth: 16, subgroups: true });
+      const b = ptwfAutoPolicy({ width: 384, height: 256, maxDepth: 16, subgroups: true, state: { medium: true, textures: true }, storage: { counters: true } });
+      expect(b).toEqual(a);
+      expect(a).not.toHaveProperty('tiles');
+    });
+
+    it('a device that fits the choice leaves it alone', () => {
+      const base = { width: 384, height: 256, maxDepth: 16, subgroups: true };
+      expect(ptwfAutoPolicy({ ...base, limits: lim })).toEqual(ptwfAutoPolicy(base));
+    });
+
+    it('layers are capped to what the biggest per-path buffer fits (64 B x pixels x layers in a small binding)', () => {
+      const base = { width: 384, height: 256, maxDepth: 16, subgroups: true };
+      expect(ptwfAutoPolicy(base).layers).toBe(16);
+      // 98304 px x 64 B = 6 MiB per layer: a 24 MiB binding fits 4 layers
+      const capped = ptwfAutoPolicy({ ...base, limits: { maxStorageBufferBindingSize: 24 * MiB } });
+      expect(capped).toMatchObject({ scheduler: 'wavefront', refill: 'inline', layers: 4 });
+      expect(capped.reason).toMatch(/capped to 4/);
+      // a medium / texture state (80 B) and aovs in the accumulator (48 B) change the bytes per path
+      expect(ptwfAutoPolicy({ ...base, limits: { maxStorageBufferBindingSize: 24 * MiB }, state: { medium: true, textures: false } }).layers).toBe(2);
+      expect(ptwfAutoPolicy({ ...base, limits: { maxStorageBufferBindingSize: 24 * MiB }, accumVec4PerPath: 5 }).layers).toBe(2);
+    });
+
+    it('a film whose path state does not fit one binding goes to slab mode (4K: 8.3 M x 64 B in 128 MiB)', () => {
+      const c = ptwfAutoPolicy({ width: 3840, height: 2160, maxDepth: 8, subgroups: true, limits: lim });
+      expect(c).toMatchObject({ scheduler: 'wavefront', refill: false, layers: 1, tiles: true });
+      expect(c.reason).toMatch(/slab/);
+      // inline refill is not slab-capable: a mid film that does not fit gets the plain scheduler too
+      expect(ptwfAutoPolicy({ width: 1024, height: 512, maxDepth: 8, subgroups: true, limits: { maxStorageBufferBindingSize: 16 * MiB } })).toMatchObject({ refill: false, tiles: true });
+      // the same film on a big binding: no tiles
+      expect(ptwfAutoPolicy({ width: 3840, height: 2160, maxDepth: 8, subgroups: true, limits: { maxStorageBufferBindingSize: 1024 * MiB, maxBufferSize: 2048 * MiB } })).not.toHaveProperty('tiles');
+    });
+
+    it('maxBufferSize counts as well, and a frame cannot be slabbed (megakernel)', () => {
+      expect(ptwfAutoPolicy({ width: 3840, height: 2160, maxDepth: 8, subgroups: true, limits: { maxStorageBufferBindingSize: 1024 * MiB, maxBufferSize: 256 * MiB } })).toMatchObject({ tiles: true });
+      const f = ptwfAutoPolicy({ width: 3840, height: 2160, maxDepth: 2, subgroups: true, frame: true, triangles: 262_000, limits: lim });
+      expect(f.scheduler).toBe('megakernel');
+      expect(f.reason).toMatch(/cannot be slabbed/);
+    });
+
+    it('the storage-buffer count: the packed scene copy saves one, and a kernel that still does not fit stays a megakernel', () => {
+      // shade binds 6 + scene + counters + hook buffers; intersect 7 (+ scene with cutouts, + counters)
+      expect(ptwfStorageBuffers({ scenePacking: 'split' })).toBe(8);
+      expect(ptwfStorageBuffers({ scenePacking: 'packed' })).toBe(7);
+      expect(ptwfStorageBuffers({ scenePacking: 'split', alphaMask: true })).toBe(9);
+      expect(ptwfStorageBuffers({ scenePacking: 'packed', alphaMask: true })).toBe(8);
+      expect(ptwfStorageBuffers({ scenePacking: 'split', counters: true, alphaMask: true })).toBe(10);
+      expect(ptwfStorageBuffers({ scenePacking: 'packed', hookBuffers: 2 })).toBe(9);
+      const base = { width: 1280, height: 720, maxDepth: 8, subgroups: true };
+      // 8 per stage (the WebGPU default): the split kernel (8) fits exactly, split + cutouts (9) is packed
+      const l8 = { ...lim, maxStorageBuffersPerShaderStage: 8 };
+      expect(ptwfAutoPolicy({ ...base, limits: l8, storage: { scenePacking: 'split' } })).not.toHaveProperty('scenePacking');
+      const p = ptwfAutoPolicy({ ...base, limits: l8, storage: { scenePacking: 'split', alphaMask: true } });
+      expect(p).toMatchObject({ scheduler: 'wavefront', scenePacking: 'packed' });
+      // packed + cutouts + counters + a hook buffer = 9 > 8: megakernel
+      const m = ptwfAutoPolicy({ ...base, limits: l8, storage: { scenePacking: 'packed', alphaMask: true, counters: true, hookBuffers: 1 } });
+      expect(m.scheduler).toBe('megakernel');
+      expect(m.reason).toMatch(/storage buffers/);
+    });
+
+    it('limits never touch a megakernel answer', () => {
+      expect(ptwfAutoPolicy({ width: 256, height: 256, maxDepth: 1, subgroups: true, limits: { maxStorageBufferBindingSize: 1 * MiB } }).scheduler).toBe('megakernel');
     });
   });
 });

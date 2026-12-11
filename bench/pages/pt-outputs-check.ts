@@ -18,6 +18,12 @@
  *     per pixel; shadow-ray steps = k x the shadow rays traced (the sun direction crosses every card); a mirror ground sends the bounce straight back up: bounce steps = k per
  *     sample. Megakernel = wavefront word for word; a scene without alpha MASK counts 0 (the three words).
  *
+ *  6. Layers and slabs (V650, `check=layers` / `check=slabs`): aovs, counters and hooks on the wavefront with `layers > 1` (inline / batch / ordered refill) and in slab mode (`tiles`), against the plain
+ *     untiled wavefront on the same scene: counters word for word, AOVs per pixel (layers: float sum order, <= 1e-5; slabs: exact), images, and hooks that count their calls per FILM pixel with atomics
+ *     (every pixel is seen spp times by the vertex hook, spp x (M + 1) times by the radiance hook, whose fixed-point sums reproduce the closed-form pixel).
+ *  7. BLEND steps in the counters (`check=blend`): k stochastic-opacity cards over a ground, camera straight down. Camera pass-throughs per sample = sum_j (1 - a)^j (the ray ends at the first kept card);
+ *     megakernel = wavefront word for word, and the refill / layered / slab variants agree with the closed form within its statistical error.
+ *
  * Args: spp=16 (hooks, counters), tol=1e-4
  */
 import { PT_COUNTER, PT_COUNTER_WORDS, PT_TERM_NAMES, PT_VERTEX_UPDATE, type PtAovs, type PtCounters } from '@pmndrs/pathtracer';
@@ -604,6 +610,212 @@ async function checkCornell(): Promise<void> {
   }
 }
 
+/** k horizontal BLEND cards of constant opacity `a` over a diffuse ground, seen from above through a narrow field of view (no textures: the opacity is the material's). */
+function blendCardsScene(k: number, a: number): SceneDesc {
+  const lift = (h: number): number[] => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, h, 0, 1];
+  return {
+    version: 1,
+    name: `blend-cards-${k}-${a}`,
+    purpose: 'BLEND alpha-step counter check: k constant-opacity blend cards over a ground.',
+    tier: 0,
+    camera: { type: 'perspective', position: [0, 4, 0], target: [0, 0, 0], up: [0, 0, -1], yFovDeg: 10 },
+    film: { width: 16, height: 16, filter: 'box' },
+    integrator: { maxDepth: 2 },
+    materials: {
+      ground: { type: 'diffuse', reflectance: [0.5, 0.5, 0.5] },
+      card: { type: 'openpbr', baseColor: [1, 1, 1], baseMetalness: 0, specularWeight: 0, alphaMode: 'blend', geometryOpacity: a, doubleSided: true },
+    },
+    meshes: [
+      { name: 'ground', geometry: { type: 'quad', size: [40, 40] }, material: 'ground' },
+      ...Array.from({ length: k }, (_, i) => ({ name: `card${i}`, geometry: { type: 'quad' as const, size: [40, 40] as [number, number] }, material: 'card', transform: lift(0.5 + 0.5 * i) as never })),
+    ],
+    lights: [{ type: 'directional', direction: [-0.35, -0.8, -0.3], irradiance: [3, 3, 3] }],
+  };
+}
+
+const LAYER_VARIANTS: { name: string; s: PtAdapterSettings }[] = [
+  { name: 'inline4', s: { refill: 'inline', layers: 4 } },
+  { name: 'batch2', s: { refill: 'batch', layers: 2 } },
+  { name: 'ordered2', s: { refill: 'ordered', layers: 2 } },
+  { name: 'inline1', s: { refill: 'inline', layers: 1 } },
+];
+// 7 rows does not divide the film (the last slab is short); maxPaths 300 gives 6 rows of the 48-wide film; `true` is one slab (the control)
+const SLAB_VARIANTS: { name: string; s: PtAdapterSettings }[] = [
+  { name: 'rows7', s: { tiles: { rows: 7 } } },
+  { name: 'maxpaths300', s: { tiles: { maxPaths: 300 } } },
+  { name: 'auto', s: { tiles: true } },
+];
+
+const PIXEL_HOOK = `
+@group(3) @binding(0) var<storage, read_write> giSeen: array<atomic<u32>>;
+fn ptOnVertex(v: PtPathVertex) -> u32 {
+    if (v.depth == 0u) {
+        atomicAdd(&giSeen[v.pixel], 1u);
+    }
+    return PT_HOOK_CONTINUE;
+}`;
+
+/** Radiance callback with atomics: count and fixed-point (2^16) sum per FILM pixel (a layered slot / slab path must report its pixel, not its slot). */
+const RADIANCE_PIXEL_HOOK = `
+@group(3) @binding(0) var<storage, read_write> giCount: array<atomic<u32>>;
+fn ptOnRadiance(pixel: u32, sampleIndex: u32, index: u32, flags: u32, value: vec3f) {
+    atomicAdd(&giCount[pixel * 2u], 1u);
+    atomicAdd(&giCount[pixel * 2u + 1u], u32(value.x * 65536.0 + 0.5));
+}
+fn ptOnVertex(v: PtPathVertex) -> u32 {
+    return PT_HOOK_CONTINUE;
+}
+fn ptTerminate(v: PtPathVertex) -> vec3f {
+    return vec3f(0.0);
+}`;
+
+async function readWords(device: GPUDevice, buffer: GPUBuffer): Promise<Uint32Array> {
+  const staging = device.createBuffer({ size: buffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = device.createCommandEncoder();
+  enc.copyBufferToBuffer(buffer, 0, staging, 0, buffer.size);
+  device.queue.submit([enc.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const v = new Uint32Array(staging.getMappedRange().slice(0));
+  staging.unmap();
+  staging.destroy();
+  return v;
+}
+
+/** A render whose hook has one storage buffer of `words` u32 (group 3 binding 0, also the radiance hook's); the buffer is read back after the render. */
+async function renderWithHookWords(scene: SceneDesc, settings: PtAdapterSettings, spp: number, words: number): Promise<Run & { words: Uint32Array }> {
+  const adapter = new PtMegakernelAdapter({ nee: false, rrStartDepth: 0, passesPerSubmit: 4, ...settings });
+  await adapter.load(scene);
+  const device = adapter.gpuContext!.device;
+  const kernel = adapter.renderer!;
+  const buffer = device.createBuffer({ size: words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  kernel.setHookBindGroup(device.createBindGroup({ layout: kernel.hookBindGroupLayout!, entries: [{ binding: 0, resource: { buffer } }] }));
+  if ('setHookRadianceBindGroup' in kernel && kernel.hookRadianceBindGroupLayout) kernel.setHookRadianceBindGroup(device.createBindGroup({ layout: kernel.hookRadianceBindGroupLayout, entries: [{ binding: 0, resource: { buffer } }] }));
+  const result = await adapter.render({ spp });
+  const out = await readWords(device, buffer);
+  buffer.destroy();
+  return { data: result.image.data, aovs: adapter.lastAovs, counters: adapter.lastCounters, adapter, words: out };
+}
+
+/**
+ * V650: aovs / counters / hooks with layers > 1 (`mode` 'layers') and in slab mode ('slabs'), against the plain untiled wavefront. Sample sets are identical per pixel, so integer outputs
+ * agree exactly; the layered image / AOV sums differ only in float addition order.
+ */
+async function checkLayersSlabs(mode: 'layers' | 'slabs', spp: number): Promise<void> {
+  const variants = mode === 'layers' ? LAYER_VARIANTS : SLAB_VARIANTS;
+  const wf = { scheduler: 'wavefront' } as const;
+  const tolImage = mode === 'layers' ? 1e-5 : 0;
+  const scenes: { name: string; scene: SceneDesc; settings: PtAdapterSettings }[] = [
+    { name: 'sky', scene: skySphere(), settings: { counters: true, nee: true } },
+    { name: 'plane', scene: planeScene(), settings: { counters: true, aovs: true, nee: true } },
+    { name: 'cards', scene: cardsScene(2, false), settings: { counters: true, nee: true } },
+  ];
+  const keyOf = (v: string, sc: string) => `outputs_${mode}_${v}_${sc}`;
+  for (const sc of scenes) {
+    const ref = await render(sc.scene, { ...wf, ...sc.settings }, spp);
+    for (const v of variants) {
+      const run = await render(sc.scene, { ...wf, ...sc.settings, ...v.s }, spp);
+      const bad: string[] = [];
+      let imageDiff = 0;
+      for (let i = 0; i < ref.data.length; i++) imageDiff = Math.max(imageDiff, Math.abs((ref.data[i] as number) - (run.data[i] as number)));
+      if (imageDiff > tolImage) bad.push(`image max abs diff ${imageDiff}`);
+      let words = 0;
+      const a = ref.counters!.raw;
+      const b = run.counters!.raw;
+      if (a.length !== b.length) bad.push(`counter length ${b.length} != ${a.length}`);
+      else for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) words++;
+      if (words) bad.push(`${words} differing counter words`);
+      metrics[`${keyOf(v.name, sc.name)}_counter_differing_words`] = words;
+      metrics[`${keyOf(v.name, sc.name)}_image_max_abs_diff`] = imageDiff;
+      if (sc.settings.aovs) {
+        const ra = ref.aovs!;
+        const rb = run.aovs!;
+        let d = 0;
+        for (const key of ['albedo', 'normal', 'viewZ', 'coverage'] as const) for (let i = 0; i < ra[key].length; i++) d = Math.max(d, Math.abs((ra[key][i] as number) - (rb[key][i] as number)));
+        metrics[`${keyOf(v.name, sc.name)}_aov_max_abs_diff`] = d;
+        if (d > (mode === 'layers' ? 1e-5 : 0)) bad.push(`aov max abs diff ${d}`);
+      }
+      metrics[`${keyOf(v.name, sc.name)}_mismatch`] = bad.length ? 1 : 0;
+      if (bad.length) note(`${mode} ${v.name} ${sc.name}: ${bad.join('; ')}`);
+      run.adapter.dispose();
+    }
+    ref.adapter.dispose();
+  }
+  // hooks: every film pixel is seen spp times by the vertex hook, and the radiance hook's per-pixel sums are the pixel (closed room: E (1 - rho^(M+1)) / (1 - rho))
+  const M = 6;
+  const pixels = 32 * 32;
+  for (const v of variants) {
+    const vertex = await renderWithHookWords(room(M), { ...wf, hooks: { wgsl: PIXEL_HOOK, bindings: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }] }, ...v.s }, spp, pixels);
+    const bad: string[] = [];
+    let wrong = 0;
+    for (let p = 0; p < pixels; p++) if (vertex.words[p] !== spp) wrong++;
+    if (wrong) bad.push(`${wrong} of ${pixels} pixels not seen ${spp} times by the vertex hook`);
+    metrics[`${keyOf(v.name, 'hook_vertex')}_wrong_pixels`] = wrong;
+    vertex.adapter.dispose();
+    const rad = await renderWithHookWords(room(M), { ...wf, nee: false, hooks: { wgsl: RADIANCE_PIXEL_HOOK, bindings: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }] }, ...v.s }, spp, pixels * 2);
+    let wrongRad = 0;
+    let worst = 0;
+    const want = geometricSum(M + 1);
+    for (let p = 0; p < pixels; p++) {
+      if (rad.words[p * 2] !== spp * (M + 1)) wrongRad++;
+      worst = Math.max(worst, Math.abs((rad.words[p * 2 + 1] as number) / 65536 / spp - want) / want);
+    }
+    if (wrongRad) bad.push(`${wrongRad} pixels with a wrong number of radiance reports`);
+    if (worst > 1e-3) bad.push(`radiance hook sums off by ${worst}`);
+    metrics[`${keyOf(v.name, 'hook_radiance')}_wrong_pixels`] = wrongRad;
+    metrics[`${keyOf(v.name, 'hook_radiance')}_max_rel_dev`] = worst;
+    metrics[`${keyOf(v.name, 'hooks')}_mismatch`] = bad.length ? 1 : 0;
+    if (bad.length) note(`${mode} ${v.name} hooks: ${bad.join('; ')}`);
+    rad.adapter.dispose();
+  }
+}
+
+/** R4 BLEND steps: closed form of the camera pass-throughs, megakernel = wavefront word for word, every wavefront variant within the statistical error. */
+async function checkBlend(spp: number): Promise<void> {
+  const bigSpp = Math.max(spp, 128);
+  for (const [k, a] of [[1, 0.5], [3, 0.3], [3, 0.7]] as const) {
+    let expected = 0;
+    for (let j = 1; j <= k; j++) expected += (1 - a) ** j;
+    const scene = blendCardsScene(k, a);
+    const raws: Record<string, Uint32Array> = {};
+    const variants: { name: string; settings: PtAdapterSettings }[] = [
+      { name: 'megakernel', settings: { scheduler: 'megakernel' } },
+      { name: 'wavefront', settings: { scheduler: 'wavefront' } },
+      ...LAYER_VARIANTS.slice(0, 3).map((v) => ({ name: `wavefront_${v.name}`, settings: { scheduler: 'wavefront', ...v.s } as PtAdapterSettings })),
+      ...SLAB_VARIANTS.slice(0, 2).map((v) => ({ name: `wavefront_${v.name}`, settings: { scheduler: 'wavefront', ...v.s } as PtAdapterSettings })),
+    ];
+    for (const v of variants) {
+      const label = `${v.name}_k${k}_a${a}`;
+      const run = await render(scene, { ...v.settings, counters: true, nee: true }, bigSpp);
+      const c = run.counters!;
+      const perSample = c.summary.alphaCamera;
+      const n = c.width * c.height * bigSpp;
+      // each sample's step count is a sum of at most k Bernoulli events: its standard deviation is below sqrt(k) / 2
+      const tol = (6 * Math.sqrt(k) * 0.5) / Math.sqrt(n);
+      const bad = Math.abs(perSample - expected) > tol;
+      metrics[`blend_${label}_camera_steps_per_sample`] = perSample;
+      metrics[`blend_${label}_camera_steps_expected`] = expected;
+      metrics[`blend_${label}_mismatch`] = bad ? 1 : 0;
+      if (bad) note(`blend camera steps ${label}: ${perSample} vs ${expected} (tol ${tol})`);
+      if (c.summary.alphaSteps <= 0) {
+        metrics[`blend_${label}_mismatch`] = 1;
+        note(`blend ${label}: no alpha steps counted`);
+      }
+      raws[v.name] = c.raw;
+      run.adapter.dispose();
+    }
+    // the megakernel and the plain / slab wavefront share the sample numbering (a refill slot's blend random uses ray bits instead, so refill variants are only statistical)
+    for (const other of ['wavefront', 'wavefront_rows7', 'wavefront_maxpaths300']) {
+      const x = raws.megakernel!;
+      const y = raws[other]!;
+      let diff = 0;
+      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) diff++;
+      metrics[`blend_agreement_${other}_k${k}_a${a}_differing_words`] = diff;
+      metrics[`blend_agreement_${other}_k${k}_a${a}_mismatch`] = diff === 0 ? 0 : 1;
+      if (diff) note(`blend counters megakernel vs ${other} k${k} a${a}: ${diff} differing words`);
+    }
+  }
+}
+
 /** Informational: how many storage buffers a hook can add before the device refuses (the 10 per stage of Apple GPUs; see PtHooksOptions.bindings). */
 async function checkBudget(): Promise<void> {
   const adapter = await navigator.gpu.requestAdapter();
@@ -656,6 +868,9 @@ try {
   if (only.includes('counters')) await checkCounters(spp);
   if (only.includes('alpha')) await checkAlpha(spp);
   if (only.includes('walk')) await checkWalk(spp);
+  if (only.includes('layers')) await checkLayersSlabs('layers', spp);
+  if (only.includes('slabs')) await checkLayersSlabs('slabs', spp);
+  if (only.includes('blend')) await checkBlend(spp);
   if (only.includes('aovs')) await checkAovs();
   if (only.includes('aovs')) await checkCornell();
   if (only.includes('budget')) await checkBudget();
