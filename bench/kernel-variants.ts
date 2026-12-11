@@ -98,6 +98,7 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['vol-grid-equi-march4'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, equiangular: true, marchSamples: 4 } } } as never);
   variants['vol-grid-forced-fgrid'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, forcedNee: true, forcedGrid: true } } } as never);
   variants['vol-grid-equi-fgrid'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, equiangular: true, forcedGrid: true } } } as never);
+  variants['vol-grid-equi-fgrid-density'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, equiangular: true, forcedGrid: true, gridProposal: 'density' } } } as never); // V740
   variants['vol-grid-equi-march4-fgrid'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, equiangular: true, marchSamples: 4, forcedGrid: true } } } as never);
   variants['vol-homogeneous-equi-fgrid'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volHomog, equiangular: true, forcedGrid: true } } } as never); // no grid: ignored, = vol-homogeneous-equi
   // Optional integrator outputs (R10 hooks, R4 counters, AOVs): only compiled when asked; the variants above stay byte-identical.
@@ -241,6 +242,11 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'vol-grid-atlas': { format: {}, layout, integrator: { volumes: { ...volGrid, gridLayout: 'atlas' } } },
     'vol-grid-atlas-two': { format: {}, layout, integrator: { volumes: { ...volGrid2, gridLayout: 'atlas' } } },
     'vol-grid-stoch': { format: {}, layout, integrator: { volumes: { ...volGrid, densityFilter: 'stochastic' } } },
+    // V741: the forced / equiangular in-scatter estimate in the intersect kernel
+    'vol-forced': { format: {}, layout, integrator: { volumes: { ...volHomog, forcedNee: true } } },
+    'vol-equi-march4': { format: {}, layout, integrator: { volumes: { ...volHomog, equiangular: true, marchSamples: 4 } } },
+    'vol-grid-forced-fgrid': { format: {}, layout, integrator: { volumes: { ...volGrid, forcedNee: true, forcedGrid: true } } },
+    'vol-grid-equi-fgrid-density': { format: {}, layout, integrator: { volumes: { ...volGrid, equiangular: true, forcedGrid: true, gridProposal: 'density' } } },
     'vol-grid-brick-decomp': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', freeFlight: 'decomposition' } } },
     'vol-tex': { format: {}, layout: texLayout, textures, integrator: { volumes: volHomog } },
     // P3.10 / V660: ordered restart and the separate primary-ray queue (the `primary` kernel is written below; the other kernels carry the iteration's queue selection)

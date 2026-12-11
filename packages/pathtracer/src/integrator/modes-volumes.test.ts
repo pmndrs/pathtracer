@@ -62,6 +62,28 @@ describe('preview preset for media (V5.3)', () => {
     expect(ptwfUnsupported(wf as never)).toBeNull();
     expect(() => ptWavefrontBuild(caps, { format: {}, layout, integrator: wf as never } as never)).not.toThrow();
   });
+  // D40 / V744: grid media take forcedGrid (with forcedNee + equiangular) in preview only when the scene has point or spot lights.
+  it('grid medium + point / spot lights: forcedGrid, forcedNee, equiangular on both schedulers; otherwise not', () => {
+    const lit = (volumes: PtVolumeOptions, extra: object = {}, scheduler: 'megakernel' | 'wavefront' = 'megakernel') => preview(volumes, { integrator: { volumes, punctual: true }, ...extra }, scheduler);
+    for (const sched of ['megakernel', 'wavefront'] as const) {
+      const v = lit(gridded, {}, sched).volumes;
+      expect(v, sched).toMatchObject({ forcedNee: true, equiangular: true, forcedGrid: true, trRoulette: true });
+      expect(v.gridProposal).toBeUndefined();
+      expect(ptwfUnsupported(lit(gridded, {}, sched) as never)).toBeNull();
+    }
+    expect(() => ptMegakernelBuild(caps, { format: {}, layout, integrator: lit(gridded) as never })).not.toThrow();
+    expect(() => ptWavefrontBuild(caps, { format: {}, layout, integrator: lit(gridded, {}, 'wavefront') as never } as never)).not.toThrow();
+    // no point / spot light: unchanged
+    expect(preview(gridded).volumes.forcedGrid).toBeUndefined();
+    expect(preview(gridded, { integrator: { volumes: gridded, punctual: false } }).volumes.forcedGrid).toBeUndefined();
+    // reference mode never; height media, outputs, nee off, a caller's explicit value
+    const ref = ptApplyMode({ mode: 'reference' as const, integrator: { volumes: gridded, punctual: true } }).integrator as { volumes: PtVolumeOptions };
+    expect(ref.volumes.forcedGrid).toBeUndefined();
+    expect(lit(height).volumes.forcedGrid).toBeUndefined();
+    expect(lit({ ...gridded, outputs: true }).volumes.forcedGrid).toBeUndefined();
+    expect(ptApplyMode({ mode: 'preview' as const, integrator: { volumes: gridded, punctual: true, nee: false } }).integrator).not.toMatchObject({ volumes: { forcedGrid: true } });
+    expect(lit({ ...gridded, forcedGrid: false }).volumes.forcedGrid).toBe(false);
+  });
   it('explicit caller values win, a scene without media and other modes are untouched', () => {
     expect(preview({ ...homog, forcedNee: false }).volumes.forcedNee).toBe(false);
     expect(preview({ ...homog, equiangular: false }).volumes.equiangular).toBe(false);

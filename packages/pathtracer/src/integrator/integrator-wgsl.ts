@@ -18,7 +18,7 @@ import type { PtBsdfOptions } from '../bsdf/bsdf.ts';
 import type { PtBlueNoiseOptions, PtBlueNoiseShift, PtSamplerKind } from './dimensions.ts';
 import { PT_COUNTER, ptHookVertexExpr, ptHookWantsRadiance, type PtHooksOptions } from './outputs-wgsl.ts';
 import { ptForcedNeeWgsl, ptMarchCount } from '../volume/forced-wgsl.ts';
-import { ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
+import { PT_DENSITY_BINS, ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
 import { ptVolPhaseSampleWgsl, ptVolumeHasGrid, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
 import { ptMediumStackPack, ptMediumsEmit, type PtVolumeOptions } from '../volume/volume.ts';
 import { ptSpectralWgsl, resolveSpectralOptions, type PtSpectralOptions, type ResolvedSpectralOptions } from '../spectral/spectral-wgsl.ts';
@@ -448,6 +448,12 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
     const marchN = ptMarchCount(o.volumes ?? undefined);
     if ((o.volumes.forcedNee || o.volumes.equiangular || marchN > 1) && o.nee === false) throw new Error('integrator.volumes.forcedNee / equiangular needs integrator.nee');
     if (o.volumes.forcedGrid && !(o.volumes.forcedNee || o.volumes.equiangular || marchN > 1)) throw new Error('integrator.volumes.forcedGrid needs forcedNee, equiangular or marchSamples (it extends their forced estimate to grid media, V4.4)');
+    if (o.volumes.gridProposal === 'density') {
+      if (!o.volumes.forcedGrid || !o.volumes.equiangular) throw new Error("integrator.volumes.gridProposal 'density' needs forcedGrid and equiangular (it replaces the equiangular half of the forced estimate on grid segments, V740)");
+      if (marchN > 1) throw new Error("integrator.volumes.gridProposal 'density' cannot be combined with marchSamples > 1");
+      const bins = o.volumes.gridProposalBins ?? PT_DENSITY_BINS;
+      if (!Number.isInteger(bins) || bins < 2 || bins > 32) throw new RangeError(`integrator.volumes.gridProposalBins must be an integer in [2, 32], got ${bins}`);
+    }
     if (o.volumes.guiding === 'vspg') {
       if (o.volumes.outputs) throw new Error("integrator.volumes.guiding 'vspg' cannot be combined with integrator.volumes.outputs (both live in the accumulator tail)");
       if (o.aovs) throw new Error("integrator.volumes.guiding 'vspg' cannot be combined with integrator.aovs (both live in the accumulator tail)");
@@ -1107,7 +1113,7 @@ ${restir ? `@group(2) @binding(${PT_RESTIR_SHADE_BINDING}) var<storage, read> pt
 ` : ''}
 ${spec ? `${ptSpectralWgsl(spec)}\n` : ''}${ptCommonHeadWgsl(o)}
 
-${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(counters && mask ? { ...o, alphaCounters: true } : o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
+${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(counters && mask ? { ...o, alphaCounters: true } : o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid, fgrid && o.volumes!.gridProposal === 'density' ? (o.volumes!.gridProposalBins ?? PT_DENSITY_BINS) : 0) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
 ${restir ? `
 ${PT_RESTIR_UNPACK_WGSL}
 

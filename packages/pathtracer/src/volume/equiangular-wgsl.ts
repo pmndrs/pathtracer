@@ -75,9 +75,175 @@ export function gridForcedEstimate(u: number, sigmaT: (t: number) => number, alb
   return (albedo * st * ratioTrackTr(sigmaT, mu, m.t, rnd) * ld(m.t)) / m.pdf;
 }
 
-export function ptEquiangularWgsl(march = 1, grid = false): string {
-  if (march > 1) return ptEquiangularMarchWgsl(march, grid);
-  return /* wgsl */ `${grid ? PT_VOL_GRID_SSTR_WGSL : ''}
+/**
+ * V740 (`volumes.gridProposal: 'density'`): the density-aware distance strategy for GRID segments. Target g(t) ~ ext(t) T(t) / r(t)^2 (extinction x transmittance x the lamp's 1/r^2 falloff; r^2 = h^2 + (t - t0)^2),
+ * tabulated on K equal bins of the warped coordinate s in [0, 1]: the equiangular angle theta = thetaA + s (thetaB - thetaA) (a triangle light: g dt = ext T / h dtheta, so the mass of bin j is ext_j T_j)
+ * or t = s L (no light point: the mass is ext_j T_j too, equal widths). ext_j is the density at the bin's middle (times the extinction scale), T_j = exp(-(optical depth up to the bin's start + half the bin)).
+ * A floor of `floor` x the mean mass keeps bins the K samples missed reachable; zero total mass (an empty stretch) falls back to equal masses. The strategy is piecewise constant in s, so its pdf is exact
+ * and closed form: p_d(t) = K p_j / (dt / ds). It replaces the plain equiangular density in the one-sample MIS (balance heuristic with the majorant exponential, probabilities `PT_DENSITY_EXP_WEIGHT` / the rest): an equiangular density is the
+ * special case of constant ext T. Unbiased for any table: the mixture is positive wherever the exponential is, and the table depends on the ray and the light point, never on u.
+ */
+export interface DensityProposal {
+  K: number;
+  /** Normalised bin probabilities. */
+  p: number[];
+  /** Cumulative probabilities (cum[j] = sum of p[0..j]). */
+  cum: number[];
+  seg: EquiangularSegment | null;
+  L: number;
+}
+
+/** The distance at s in [0, 1] of the proposal's warp. */
+export function densityWarpT(s: number, seg: EquiangularSegment | null, L: number): number {
+  if (!seg) return s * L;
+  return Math.min(Math.max(seg.t0 + seg.h * Math.tan(seg.thetaA + s * (seg.thetaB - seg.thetaA)), 0), L);
+}
+
+export function densityProposal(ext: (t: number) => number, K: number, seg: EquiangularSegment | null, L: number, floor = PT_DENSITY_FLOOR): DensityProposal {
+  const mass = new Array<number>(K);
+  let tau = 0;
+  let sum = 0;
+  let t0 = densityWarpT(0, seg, L);
+  for (let j = 0; j < K; j++) {
+    const t1 = densityWarpT((j + 1) / K, seg, L);
+    const e = Math.max(ext(densityWarpT((j + 0.5) / K, seg, L)), 0);
+    const w = t1 - t0;
+    mass[j] = e * Math.exp(-(tau + 0.5 * e * w));
+    tau += e * w;
+    sum += mass[j]!;
+    t0 = t1;
+  }
+  if (!(sum > 0)) {
+    mass.fill(1);
+    sum = K;
+  }
+  const fl = (floor * sum) / K;
+  const total = sum + fl * K;
+  const p = mass.map((m) => (m + fl) / total);
+  const cum: number[] = [];
+  let c = 0;
+  for (const x of p) cum.push((c += x));
+  return { K, p, cum, seg, L };
+}
+
+/** TS twin: the proposal's sample for a uniform u (inverse CDF over the bins, the remainder places the point inside the bin). */
+export function densitySample(u: number, d: DensityProposal): number {
+  let j = 0;
+  while (j < d.K - 1 && u >= d.cum[j]!) j++;
+  const lo = j > 0 ? d.cum[j - 1]! : 0;
+  const frac = Math.min(Math.max((u - lo) / d.p[j]!, 0), 1);
+  return densityWarpT((j + frac) / d.K, d.seg, d.L);
+}
+
+/** TS twin: the proposal's density at t. */
+export function densityPdf(t: number, d: DensityProposal): number {
+  const s = d.seg ? (Math.atan2(t - d.seg.t0, d.seg.h) - d.seg.thetaA) / (d.seg.thetaB - d.seg.thetaA) : t / d.L;
+  const j = Math.min(d.K - 1, Math.max(0, Math.floor(s * d.K)));
+  const q = d.K * d.p[j]!;
+  const dtds = d.seg ? ((d.seg.thetaB - d.seg.thetaA) * (d.seg.h * d.seg.h + (t - d.seg.t0) * (t - d.seg.t0))) / d.seg.h : d.L;
+  return q / dtds;
+}
+
+/** Probability of the majorant exponential in the V740 mixture (the density proposal takes the rest). A sweep over 5 segment / lamp placements on the twin (K 8-32, 0.1-0.5): 0.25 is the best compromise (variance 1.3-1.7x below the equiangular mixture everywhere; 0.5 is best only for a lamp over an empty stretch). */
+export const PT_DENSITY_EXP_WEIGHT = 0.25;
+/** Floor of the V740 table, as a fraction of the mean bin mass. */
+export const PT_DENSITY_FLOOR = 0.0625;
+/** Default bin count of the V740 table (`volumes.gridProposalBins`). */
+export const PT_DENSITY_BINS = 8;
+
+/** TS twin: one-sample MIS of the majorant exponential (u < alpha) and the density proposal (balance heuristic, probabilities alpha / 1 - alpha; each half of u is rescaled to [0, 1)). */
+export function densityMixSample(u: number, mu: number, L: number, d: DensityProposal, alpha = PT_DENSITY_EXP_WEIGHT): { t: number; pdf: number } {
+  const useD = u >= alpha;
+  const t = useD ? densitySample((u - alpha) / (1 - alpha), d) : Math.min(-Math.log(1 - (u / alpha) * forcedOneMinusExp(mu * L)) / mu, L);
+  return { t, pdf: alpha * expPdf(t, mu, L) + (1 - alpha) * densityPdf(t, d) };
+}
+
+/** TS twin of the V740 grid estimate: `gridForcedEstimate` with the density proposal in place of the equiangular one. `seg` null = no light point (equal bins in t). */
+export function gridDensityEstimate(u: number, sigmaT: (t: number) => number, albedo: number, mu: number, L: number, seg: EquiangularSegment | null, K: number, ld: (t: number) => number, rnd: () => number): number {
+  const m = densityMixSample(u, mu, L, densityProposal(sigmaT, K, seg, L));
+  const st = sigmaT(m.t);
+  if (!(st > 0)) return 0;
+  return (albedo * st * ratioTrackTr(sigmaT, mu, m.t, rnd) * ld(m.t)) / m.pdf;
+}
+
+/** WGSL helper of the V740 table: the distance at s in [0, 1] of the warp (equiangular angle with a light point, h > 0; else equal widths in t). */
+const PT_DENSITY_WARP_WGSL = /* wgsl */ `
+// V740: the density proposal's warp s in [0, 1] -> distance on the segment (volume/equiangular-wgsl.ts).
+fn ptVolDensWarp(s: f32, t0: f32, h: f32, thA: f32, thB: f32, segMax: f32) -> f32 {
+    if (h > 0.0) {
+        return clamp(t0 + h * tan(thA + s * (thB - thA)), 0.0, segMax);
+    }
+    return s * segMax;
+}
+`;
+
+function wgslF(x: number): string {
+  const r = String(x);
+  return /[.e]/.test(r) ? r : `${r}.0`;
+}
+
+/** The V740 branch of `ptVolEquiNee` for a grid segment (`bins` > 0): fills the table, draws t, sets `pdf`. Emitted as `if (m.info.x != 0.0) { ... } else ` before the equiangular branch. */
+function ptDensityBranchWgsl(bins: number): string {
+  const K = `${bins}u`;
+  const Kf = wgslF(bins);
+  const A = wgslF(PT_DENSITY_EXP_WEIGHT);
+  return /* wgsl */ `if (m.info.x != 0.0) {
+        var pm: array<f32, ${bins}>;
+        let eqOn = h > 0.0;
+        let ext = ptMax3(m.sigmaT);
+        var tau = 0.0;
+        var tp = 0.0;
+        var sum = 0.0;
+        for (var j = 0u; j < ${K}; j++) {
+            let t1 = ptVolDensWarp((f32(j) + 1.0) / ${Kf}, t0, h, thA, thB, segMax);
+            let e = max(ext * ptVolDensity(m, vo + d * ptVolDensWarp((f32(j) + 0.5) / ${Kf}, t0, h, thA, thB, segMax)), 0.0);
+            let w = t1 - tp;
+            let ms = e * exp(-(tau + 0.5 * e * w));
+            pm[j] = ms;
+            tau += e * w;
+            sum += ms;
+            tp = t1;
+        }
+        let zero = !(sum > 0.0);
+        let sm = select(sum, ${Kf}, zero);
+        let fl = ${wgslF(PT_DENSITY_FLOOR)} * sm / ${Kf};
+        let tot = sm + fl * ${Kf};
+        for (var j = 0u; j < ${K}; j++) {
+            pm[j] = (select(pm[j], 1.0, zero) + fl) / tot;
+        }
+        if (u < ${A}) {
+            t = min(-log(1.0 - (u / ${A}) * a) / m.mu, segMax);
+        } else {
+            let ud = (u - ${A}) / ${wgslF(1 - PT_DENSITY_EXP_WEIGHT)};
+            var jj = 0u;
+            var lo = 0.0;
+            var c = pm[0];
+            for (var j = 1u; j < ${K}; j++) {
+                if (ud >= c) {
+                    lo = c;
+                    jj = j;
+                    c += pm[j];
+                }
+            }
+            t = ptVolDensWarp((f32(jj) + clamp((ud - lo) / pm[jj], 0.0, 1.0)) / ${Kf}, t0, h, thA, thB, segMax);
+        }
+        let sd = select(t / segMax, (atan2(t - t0, h) - thA) / (thB - thA), eqOn);
+        let jd = min(u32(max(sd * ${Kf}, 0.0)), ${bins - 1}u);
+        let dtds = select(segMax, (thB - thA) * (h * h + (t - t0) * (t - t0)) / h, eqOn);
+        pdf = ${A} * pe * exp(-m.mu * t) + ${wgslF(1 - PT_DENSITY_EXP_WEIGHT)} * ${Kf} * pm[jd] / dtds;
+    } else `;
+}
+
+/**
+ * Equiangular + exponential one-sample MIS (V4.1); 'grid' adds grid segments (V4.4); 'density' > 0 (V740, 'volumes.gridProposal: 'density'') replaces the equiangular half on grid segments by the
+ * K-bin density proposal (see 'DensityProposal'; homogeneous segments keep the V4.1 text). Not combined with 'march' > 1.
+ */
+export function ptEquiangularWgsl(march = 1, grid = false, density = 0): string {
+  if (march > 1) {
+    if (density > 0) throw new RangeError("integrator.volumes.gridProposal 'density' cannot be combined with marchSamples > 1");
+    return ptEquiangularMarchWgsl(march, grid);
+  }
+  return /* wgsl */ `${grid ? PT_VOL_GRID_SSTR_WGSL : ''}${grid && density > 0 ? PT_DENSITY_WARP_WGSL : ''}
 // V4.1 equiangular + exponential one-sample MIS for one free-flight segment [0, segMax) in a homogeneous medium (see volume/equiangular-wgsl.ts). The caller multiplies by beta.
 fn ptVolEquiNee(id: u32, vo: vec3f, d: vec3f, segMax: f32, pixelSeed: u32, sampleIndex: u32, depth: u32) -> vec3f {
     let m = ptVolMedium(id);
@@ -113,7 +279,7 @@ fn ptVolEquiNee(id: u32, vo: vec3f, d: vec3f, segMax: f32, pixelSeed: u32, sampl
     var t: f32;
     var pdf: f32;
     let pe = m.mu / a;
-    if (h > 0.0) {
+    ${grid && density > 0 ? ptDensityBranchWgsl(density) : ''}if (h > 0.0) {
         let useEq = u >= 0.5;
         u = select(2.0 * u, 2.0 * u - 1.0, useEq);
         t = select(-log(1.0 - u * a) / m.mu, t0 + h * tan(thA + u * (thB - thA)), useEq);

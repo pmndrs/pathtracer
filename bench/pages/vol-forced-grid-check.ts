@@ -3,7 +3,7 @@
  * Each case = scene + estimator; K seeds x spp each. Per case: image mean (mean of the K seed means) with its standard error over the seeds, and the per-pixel variance of a single
  * seed's image (mean over pixels, optionally outside a mask of pixels brighter than `maskX` x the median: the lamp and its silhouette). Pairs (A, B): mean difference in SEs, and
  * chi = mean over pixels of (mean_A - mean_B)^2 / (se_A^2 + se_B^2) (about 1 when the images agree; heavy tails read below 1).
- * Args: cases=<scene>:<est>,...  (est: plain | vspg | forced | equi | forced-g | equi-g)  seeds=8  spp=128  pairs=0-1,2-3  maskX=20  indep=1 (0: every case uses the same seeds)
+ * Args: cases=<scene>:<est>,...  (est: plain | vspg | forced | equi | forced-g | equi-g | equi-gd | equi-gd16)  seeds=8  spp=128  pairs=0-1,2-3  maskX=20  indep=1 (0: every case uses the same seeds)
  * V7.6 density filters (est: stoch | brick | brick-stoch | r16 | r16-stoch | r16-hw | brick16 | brick16-stoch | brick16-hw): the cases are rendered INTERLEAVED, one seed of
  * every case per round with the order reversed every round (A B, B A, ...), so a pair's time ratio (`_time_ratio` = B / A, median of the per-round ratios, with min / max) is
  * paired. The time is the GPU work of one seed's render (submit to `onSubmittedWorkDone`; the read-back is outside it). Best effort unless the machine is quiet.
@@ -45,6 +45,9 @@ const SETTINGS: Record<string, object> = {
   equi: { volumeEquiangular: true },
   'forced-g': { volumeForcedNee: true, volumeForcedGrid: true },
   'equi-g': { volumeEquiangular: true, volumeForcedGrid: true },
+  // V740: the density-aware proposal on grid segments (8 bins; `-d16` 16)
+  'equi-gd': { volumeEquiangular: true, volumeForcedGrid: true, volumeGridProposal: 'density' },
+  'equi-gd16': { volumeEquiangular: true, volumeForcedGrid: true, volumeGridProposal: 'density', volumeGridProposalBins: 16 },
   // V7.6: density filters. `r16*` share the r16float grid the hardware filter can use on every device; `brick*` add the brick majorant + ratio-tracking roulette.
   stoch: { volumeDensityFilter: 'stochastic' },
   brick: { volumeMajorant: 'brick', volumeTrRoulette: true },

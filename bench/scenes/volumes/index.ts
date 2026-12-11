@@ -593,6 +593,13 @@ export const volCornellSmokeGrid: SceneDesc = {
   purpose: 'vol-cornell-smoke with the smoke as a constant-density GRID medium (trilinear lookup exactly 1 inside the cube): the same image through the grid code paths (V4.4 forcedGrid A/B; no reference render).',
   media: { smoke: { type: 'grid', resolution: [8, 8, 8], density: new Array(512).fill(1), bounds: [[-0.15, -0.15, -0.15], [0.15, 0.15, 0.15]], sigmaA: [1, 1, 1], sigmaS: [9, 9, 9], g: 0.3 } },
 };
+/** `vol-cornell-smoke-grid` with the cube 1 mm above the floor (V741: the per-pixel scheduler agreement control of the grid forced estimate; see `vol-cornell-smoke-lift`). */
+export const volCornellSmokeGridLift: SceneDesc = {
+  ...volCornellSmokeGrid,
+  name: 'vol-cornell-smoke-grid-lift',
+  purpose: 'vol-cornell-smoke-grid with the smoke cube 1 mm above the floor (no coplanar interface / floor faces): per-pixel megakernel / wavefront agreement control for the forced grid estimate (V741).',
+  meshes: volCornellSmokeLift.meshes,
+};
 /** Smooth heterogeneous density over the 3 m fog box of `vol-lamp-fog` (16^3, values 0.05..1.95, mean about 1, a zero border cell outside the box), so the scene keeps its tau ~0.3. */
 function lampFogGrid(): number[] {
   const n = 16;
@@ -618,4 +625,4 @@ export const volumeCheckScenes: readonly SceneDesc[] = [volEmitSlab, volEmitGrid
 export const volumeReferenceScenes: readonly SceneDesc[] = [volCornellSmoke, volCornellFog, volCornellFogEmpty, volMilkSphere, volGridCloud, volTwoGrids, volVdbSmoke, volVdbWdasCloud, volVdbBunnyCloud];
 export const volumeMultiGridScenes: readonly SceneDesc[] = [volTwoGridsCloud, volTwoGridsPlume];
 export const volumeStackScenes: readonly SceneDesc[] = [volNestedAbsorb, volNestedOverlap, volNestedCamera, volNestedFurnace];
-export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volLampFogGrid, ...lampSlabScenes, ...cloudScenes];
+export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volCornellSmokeGridLift, volLampFogGrid, ...lampSlabScenes, ...cloudScenes];

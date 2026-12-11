@@ -41,6 +41,12 @@ const variants: Record<string, Parameters<typeof ptWavefrontBuild>[1]> = {
   'vol-grid-brick': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick' } } },
   'vol-tex-refill': { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { volumes: volHomog }, refill: 'ordered', layers: 2, appends: 'subgroup' },
   spectral: { format: {}, layout, integrator: { spectral: true } },
+  // V741: the forced / equiangular in-scatter estimate (V4.2 / V4.1 / V7.1) and its grid forms (V4.4 / V740) inside the intersect kernel
+  'vol-forced': { format: {}, layout, integrator: { volumes: { ...volHomog, forcedNee: true } } },
+  'vol-equi-march-refill': { format: {}, layout, integrator: { volumes: { ...volHomog, equiangular: true, marchSamples: 4 } }, refill: 'ordered', layers: 2 },
+  'vol-forced-grid': { format: {}, layout, integrator: { volumes: { ...volGrid, forcedNee: true, forcedGrid: true } } },
+  'vol-equi-grid-density': { format: {}, layout, integrator: { volumes: { ...volGrid, equiangular: true, forcedGrid: true, gridProposal: 'density' } }, refill: true, appends: 'subgroup' },
+  'vol-equi-grid-brick': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', equiangular: true, forcedGrid: true } } },
   // P3.5: tile / slab mode
   tiles: { format: {}, layout, tiles: true },
   'tiles-tex-vol-bn': { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { volumes: volHomog, sampler: 'bluenoise' }, tiles: { rows: 64 } },
@@ -351,6 +357,35 @@ describe('wavefront WGSL (P3.1)', () => {
     // textures are supported (P5.4: the passes decode x2 with a ray cone); alpha MASK stays refused on the wavefront, as for DI
     expect(() => ptWavefrontBuild(caps, { ...variants['frame-tex']!, integrator: { restir: { gi: {} } } })).not.toThrow();
     expect(() => ptWavefrontBuild(caps, { ...variants['frame-tex']!, integrator: { restir: { gi: {} }, alphaMask: true } })).toThrow(/alpha MASK/);
+  });
+});
+
+describe('wavefront forced in-scatter estimate (V741)', () => {
+  const raw = { prune: false, shortenNames: false, minify: false };
+  const forced = { ...volGrid, forcedNee: true, forcedGrid: true } as PtVolumeOptions;
+  it('is supported; what the intersect kernel cannot carry is refused', () => {
+    expect(ptwfUnsupported({ volumes: forced })).toBeNull();
+    expect(ptwfUnsupported({ volumes: { ...volHomog, equiangular: true } })).toBeNull();
+    expect(ptwfUnsupported({ volumes: { ...volHomog, marchSamples: 4 } })).toBeNull();
+    expect(ptwfUnsupported({ volumes: { ...forced, guiding: 'vspg' } })).toMatch(/vspg/);
+    expect(ptwfUnsupported({ volumes: { ...forced, outputs: true } })).toMatch(/outputs/);
+    expect(ptwfUnsupported({ volumes: forced, sampler: 'bluenoise' })).toMatch(/bluenoise/);
+    // without the forced options the same refusals do not apply
+    expect(ptwfUnsupported({ volumes: { ...volHomog, outputs: true } })).toBeNull();
+  });
+  it('the estimate lives in the intersect kernel; the scatter vertex of a forced segment skips its own light sample', () => {
+    const on = ptWavefrontBuild(caps, { ...variants['vol-forced-grid']!, ...raw });
+    expect(on.intersect.code).toContain('ptVolForcedNee(');
+    expect(on.intersect.code).toContain('ptVolGridSsTr');
+    expect(on.intersect.code).toContain('fHomog');
+    expect(on.shade.code).toContain('!fHomog');
+    expect(on.shade.code).not.toContain('ptVolForcedNee');
+    const equi = ptWavefrontBuild(caps, { ...variants['vol-equi-grid-density']!, ...raw });
+    expect(equi.intersect.code).toContain('ptVolEquiNee(');
+    expect(equi.intersect.code).toContain('ptVolDensWarp');
+    const off = ptWavefrontBuild(caps, { ...variants['vol-ratio']!, ...raw });
+    expect(off.intersect.code).not.toContain('ptVolForcedNee');
+    expect(off.shade.code).not.toContain('fHomog');
   });
 });
 

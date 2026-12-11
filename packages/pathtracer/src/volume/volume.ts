@@ -206,6 +206,15 @@ export interface PtVolumeOptions {
    */
   forcedGrid?: boolean;
   /**
+   * V740 (megakernel and wavefront; needs `forcedGrid` and `equiangular`, refused with `marchSamples` > 1): the distance proposal of the forced estimate on GRID segments. `'equiangular'` (default)
+   * is the V4.1 one: 50/50 of the majorant exponential and equiangular, both ignoring the density. `'density'` replaces the equiangular half by a K-bin table over the equiangular angle (equal widths
+   * in t when the pick is the sun / environment) of density x transmittance, sampled at the bins' middles (K lookups per segment), so a lamp over an empty stretch of the ray stops losing:
+   * `PT_DENSITY_EXP_WEIGHT` of the draws take the exponential, the rest the table; pdf closed form, unbiased for any table. Homogeneous segments are unchanged. Twin: `volume/equiangular-wgsl.ts` (`gridDensityEstimate`).
+   */
+  gridProposal?: 'equiangular' | 'density';
+  /** V740: bins K of the `'density'` proposal's table, an integer in [2, 32] (default 8: `PT_DENSITY_BINS`). */
+  gridProposalBins?: number;
+  /**
    * V4.3 (megakernel only): volume scattering probability guiding (Cycles / Xu et al.) on the first free-flight segment of the primary ray in homogeneous and plain-loop grid media
    * (height and brick media keep delta tracking). `'vspg'` guides the probability that a majorant collision exists in the segment by the pixel's earlier scatter / pass-through
    * contributions (one vec4 per pixel in the accumulator tail), weighted (a / P, (1 - a) / (1 - P)): unbiased for any P, helps thin media where most camera rays never scatter.
