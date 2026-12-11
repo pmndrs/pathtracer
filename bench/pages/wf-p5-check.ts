@@ -20,7 +20,7 @@
  *
  * `control=1`: also render the megakernel built for the other scene copy packing (same maths, different compiled code) and report its disagreement with the first (`<case>_control_packing_*`, not gated): the floor of "per pixel" for a scene whose paths amplify ulp noise.
  *
- * Args: cases=vol-absorb-slab,...  variants=plain,inline,batch,ordered  spp=16  tol=1e-5  timing=0|1  rounds=5  packing=packed|split  control=0|1
+ * Args: cases=vol-absorb-slab,...  variants=plain,inline,batch,ordered,primary  spp=16  tol=1e-5  timing=0|1  rounds=5  packing=packed|split  control=0|1
  */
 import type { PtMegakernel, PtWavefront, PtWavefrontOptions } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
@@ -134,6 +134,8 @@ const VARIANTS: Record<string, Partial<PtWavefrontOptions>> = {
   inline: { refill: true },
   batch: { refill: 'batch' },
   ordered: { refill: 'ordered' },
+  primary: { refill: 'primary' },
+  primary2: { refill: 'primary', layers: 2 },
   layers2: { refill: 'ordered', layers: 2 },
   subgroup: { appends: 'subgroup' },
   sorted: { sort: 'both' },

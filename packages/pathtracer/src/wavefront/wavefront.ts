@@ -38,7 +38,7 @@ import type { PtVolumeOptions } from '../volume/volume.ts';
 import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
 import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
-import { PTWF_ARGS_BYTES, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan } from './layout.ts';
+import { PTWF_ARGS_BYTES, PTWF_ARGS_BYTES_PRIMARY, PTWF_ARGS_PRIMARY, PTWF_COUNTERS_PRIMARY, PTWF_PRIMARY_ITER, PTWF_RECORDS_PER_ENCODE_PRIMARY, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan } from './layout.ts';
 import { ptwfAutoLayersForFilm } from './auto-policy.ts';
 import { PtwfStageTimer, type PtwfStageTimes } from './stage-timing.ts';
 import { PTWF_BINDING, ptwfArgsWgsl, ptwfCameraWgsl, ptwfIntersectWgsl, ptwfPrimaryWgsl, ptwfShadeWgsl, ptwfShadowWgsl, ptwfSortWgsl, ptwfUnsupported, ptwfVoFinishWgsl, type PtwfConfig } from './wavefront-wgsl.ts';
@@ -61,8 +61,12 @@ const COMPUTE = 0x4;
  *  - `layers` (default 1, needs `refill`): path slots per pixel (samples in flight), for films too small to fill the GPU.
  */
 export interface PtWavefrontOptions extends PtMegakernelOptions {
-  /** `'ordered'` (P3.10): inline start in the shade kernel, but the restarted slots are appended by the `primary` kernel in slot (pixel) order, so primary rays stay coherent. */
-  refill?: boolean | 'inline' | 'batch' | 'ordered';
+  /**
+   * `'ordered'` (P3.10): inline start in the shade kernel, but the restarted slots are appended by the `primary` kernel in slot (pixel) order, so primary rays stay coherent.
+   * `'primary'` (V660): like `'ordered'`, but the restarted slots go to their OWN queue, traced (intersect + shade) in separate dispatches before the extension queue, so no dispatch mixes
+   * primary and extension rays. Not with `sort` or `materialLod: 'secondary'`.
+   */
+  refill?: boolean | 'inline' | 'batch' | 'ordered' | 'primary';
   refillThreshold?: number;
   /**
    * Path slots per pixel (needs `refill`). `'auto'` (P3.5, opt-in) picks it from `film` and the device: the largest power of two (<= 32) that keeps `pixels * layers` at or below ~1 M slots
@@ -133,9 +137,10 @@ function scheduling(options: Pick<PtwfResolved, 'refill' | 'layers' | 'refillThr
   const sort = options.sort ?? 'none';
   if (sort !== 'none' && sort !== 'material' && sort !== 'octant' && sort !== 'both') throw new RangeError(`PtWavefront: sort must be 'none' | 'material' | 'octant' | 'both', got ${String(sort)}`);
   if (options.tiles && (options.refill || layers > 1)) throw new Error('PtWavefront: tiles needs the plain scheduler (refill: false, layers: 1): a refill slot restarts at its own time and its state is indexed by the film pixel');
+  if (options.refill === 'primary' && sort !== 'none') throw new Error("PtWavefront: refill 'primary' does not support sort (the block sorts read the extension queue only)");
   const subgroup = appends === 'subgroup' || (appends === 'auto' && !!caps?.subgroups);
   // optional fields are left out when off, so a default config is the same object shape (and kernel text) as before P3.3 / P3.4 / P3.10
-  return { refill: !!options.refill, batch: options.refill === 'batch', threshold, layers, ...(options.refill === 'ordered' ? { ordered: true } : {}), ...(options.tiles ? { tile: true } : {}), ...(subgroup ? { subgroup: true } : {}), ...(sort === 'material' || sort === 'both' ? { sortHit: true } : {}), ...(sort === 'octant' || sort === 'both' ? { sortRay: true } : {}) };
+  return { refill: !!options.refill, batch: options.refill === 'batch', threshold, layers, ...(options.refill === 'ordered' || options.refill === 'primary' ? { ordered: true } : {}), ...(options.refill === 'primary' ? { primaryQueue: true } : {}), ...(options.tiles ? { tile: true } : {}), ...(subgroup ? { subgroup: true } : {}), ...(sort === 'material' || sort === 'both' ? { sortHit: true } : {}), ...(sort === 'octant' || sort === 'both' ? { sortRay: true } : {}) };
 }
 
 export const PTWF_KERNELS = ['camera', 'intersect', 'shade', 'shadow', 'args'] as const;
@@ -195,6 +200,7 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format
   // R1: the shade kernel only ever sees depth < N when a secondary kernel takes over, so it is built as the default ('full') kernel, byte for byte.
   const lod = resolveIntegratorOptions(options.integrator ?? {});
   const lodOn = lod.lod !== 'off';
+  if (lodOn && wf.primaryQueue) throw new Error("PtWavefront: refill 'primary' does not support materialLod 'secondary' (the two shade kernels gate one queue; the primary queue is a second one)");
   if (lodOn && (lod.volumes || lod.spectral)) throw new Error(`PtWavefront: integrator.materialLod 'secondary' with integrator.${lod.volumes ? 'volumes' : 'spectral'} is not ported (the reduced shade kernel has no medium vertex / wavelength code; V270)`);
   if (lodOn) options = { ...options, integrator: { ...options.integrator, materialLod: 'full' } };
   const { integratorOptions, parts } = ptShadingModulesWgsl(options);
@@ -387,7 +393,7 @@ export class PtWavefront {
     this.medium = medium;
     this.slotBytes = Math.max(PT_PARAMS_BYTES, device.limits.minUniformBufferOffsetAlignment);
     this.paramsBuffer = device.createBuffer({ label: 'ptwf params', size: this.slotBytes * PTWF_PARAM_SLOTS, usage: UNIFORM | COPY_DST });
-    this.argsBuffer = device.createBuffer({ label: 'ptwf args', size: PTWF_ARGS_BYTES, usage: STORAGE | INDIRECT });
+    this.argsBuffer = device.createBuffer({ label: 'ptwf args', size: this.wf.primaryQueue ? PTWF_ARGS_BYTES_PRIMARY : PTWF_ARGS_BYTES, usage: STORAGE | INDIRECT });
     if (options.integrator?.frame) this.frameParamsBuffer = device.createBuffer({ label: 'ptwf frame params', size: this.slotBytes * PTWF_PARAM_SLOTS, usage: UNIFORM | COPY_DST });
   }
 
@@ -502,7 +508,7 @@ export class PtWavefront {
 
   /** Bytes of path state per path, and of all per-path buffers, for the current film (the spec budget is 96 B of state). */
   memory(): { stateBytesPerPath: number; totalBytes: number } {
-    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}) };
+    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}), ...(this.wf.primaryQueue ? { primaryQueue: true } : {}) };
     const paths = this.tilePlan ? this.tilePlan.maxPaths : this.width * this.height * this.wf.layers;
     return { stateBytesPerPath: ptwfStateBytes(o), totalBytes: ptwfBufferBytes(paths, o).total + paths * 16 };
   }
@@ -522,7 +528,7 @@ export class PtWavefront {
 
   setFilm(width: number, height: number): void {
     if (width === this.width && height === this.height && this.buffers) return;
-    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}) };
+    const o = { medium: this.medium, textures: !!this.options.textures, ...(this.options.integrator?.volumes ? { volumes: true } : {}), ...(this.options.integrator?.walkTripBudget != null ? { tripLog: true } : {}), ...(this.wf.primaryQueue ? { primaryQueue: true } : {}) };
     const max = this.device.limits.maxStorageBufferBindingSize;
     // P3.5: with tiles the per-path buffers hold one slab; the accumulator stays the whole film (a slab binds a sub-range of it)
     const tileOption = this.options.tiles;
@@ -924,12 +930,13 @@ export class PtWavefront {
     }
     const hookRadianceGroup = this.hookRadianceGroup;
     const base = this.slot;
-    this.slot += PTWF_RECORDS_PER_ENCODE;
+    const records = this.wf.primaryQueue ? PTWF_RECORDS_PER_ENCODE_PRIMARY : PTWF_RECORDS_PER_ENCODE;
+    this.slot += records;
     const offsets: number[] = [];
-    for (let i = 0; i < PTWF_RECORDS_PER_ENCODE; i++) {
+    for (let i = 0; i < records; i++) {
       const offset = ((base + i) % this.ringSlots) * this.slotBytes;
       offsets.push(offset);
-      this.device.queue.writeBuffer(this.paramsBuffer, offset, this.paramsRecord(this.samples, i)); // iter = 0, 1 (parity), 2, 3 (start | parity)
+      this.device.queue.writeBuffer(this.paramsBuffer, offset, this.paramsRecord(this.samples, i)); // iter = 0, 1 (parity), 2, 3 (start | parity), with a primary queue 4, 5 (primary dispatches | parity)
     }
     const timer = this.stageTimer;
     let pass!: GPUComputePassEncoder;
@@ -962,6 +969,14 @@ export class PtWavefront {
     }
     for (let i = 0; i < iterations; i++) {
       const offset = offsets[(this.iterBase + i) & 1] as number;
+      if (this.wf.primaryQueue) {
+        // V660: the restarted slots of the last iteration, appended in slot order to their own queue, are traced and shaded first (a record with bit 2 of `iter` set reads the primary queue)
+        const primaryOffset = offsets[PTWF_PRIMARY_ITER + ((this.iterBase + i) & 1)] as number;
+        use('intersect', primaryOffset, 'intersectPrimary');
+        pass.dispatchWorkgroupsIndirect(this.argsBuffer, PTWF_ARGS_PRIMARY);
+        use('shade', primaryOffset, 'shadePrimary');
+        pass.dispatchWorkgroupsIndirect(this.argsBuffer, PTWF_ARGS_PRIMARY);
+      }
       use('intersect', offset);
       pass.dispatchWorkgroupsIndirect(this.argsBuffer, PTWF_ARGS_MAIN);
       if (this.wf.sortHit) {
@@ -1016,7 +1031,7 @@ export class PtWavefront {
       await buffer.mapAsync(1 /* GPUMapMode.READ */);
       const w = new Uint32Array(buffer.getMappedRange().slice(0));
       buffer.unmap();
-      return (w[0] as number) + (w[1] as number) + (w[PTWF_COUNT_IDLE] as number); // both queues + the idle slots (batch refill)
+      return (w[0] as number) + (w[1] as number) + (w[PTWF_COUNT_IDLE] as number) + (this.wf.primaryQueue ? (w[PTWF_COUNT_PRIMARY] as number) + (w[PTWF_COUNT_PRIMARY + 1] as number) : 0); // both queues + the idle slots (batch refill) + the primary queues
     };
     let chunk = 32;
     let previous: Promise<number> | null = null;
@@ -1026,7 +1041,7 @@ export class PtWavefront {
     for (let i = 0; ; i++) {
       const encoder = this.device.createCommandEncoder({ label: 'ptwf finish' });
       this.encodeIterations(encoder, chunk, false);
-      encoder.copyBufferToBuffer(b.count, 0, this.stage[i & 1] as GPUBuffer, 0, PTWF_COUNTERS * 4);
+      encoder.copyBufferToBuffer(b.count, 0, this.stage[i & 1] as GPUBuffer, 0, (this.wf.primaryQueue ? PTWF_COUNTERS_PRIMARY : PTWF_COUNTERS) * 4);
       this.device.queue.submit([encoder.finish()]);
       chunks++;
       const mine = read(this.stage[i & 1] as GPUBuffer);

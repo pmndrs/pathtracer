@@ -30,7 +30,7 @@ See [Wavefront](/pathtracer/wavefront).
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `refill` | `false` | When a path ends, its slot starts the pixel's next sample, so the queues stay full. `true` or `'inline'`: the shade kernel restarts it at once. `'batch'`: idle slots wait until the live queue drops below `refillThreshold` of the slots, then restart together in pixel order. `'ordered'`: inline restart, appended in slot order. |
+| `refill` | `false` | When a path ends, its slot starts the pixel's next sample, so the queues stay full. `true` or `'inline'`: the shade kernel restarts it at once. `'batch'`: idle slots wait until the live queue drops below `refillThreshold` of the slots, then restart together in pixel order. `'ordered'`: inline restart, appended in slot order. `'primary'`: like `'ordered'`, but the restarted slots go to their own queue, traced before the extension queue (no sort, no secondary material LOD). |
 | `refillThreshold` | 0.25 | The `'batch'` trigger, as a fraction of the slots. |
 | `layers` | 1 | Path slots per pixel (samples in flight), 1 to 64. Needs `refill`. For films too small to fill the GPU. |
 | `appends` | `'atomic'` | Queue appends: one atomic per thread, or `'subgroup'`: one per subgroup (needs the `subgroups` feature). `'auto'` uses subgroups when the device has them. |

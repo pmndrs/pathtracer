@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PTWF_INIT, PTWF_LIVE, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP, ptwfArgsStart, ptwfArgsStep, ptwfBlockSortPositions, ptwfBufferBytes, ptwfDispatchesPerSample, ptwfGroups, ptwfHasNext, ptwfHitSortKey, ptwfLodClass, ptwfMaxBytesPerPath, ptwfOrderedAppend, ptwfPlanTiles, ptwfTileRowStep, ptwfPackDepth, ptwfQueueOffsets, ptwfRefillDecision, ptwfRecordsPerSample, ptwfRaySortKey, ptwfSampleOf, ptwfSlot, ptwfStateBytes, ptwfSubgroupAppend, ptwfUnpackDepth } from './layout.ts';
+import { PTWF_INIT, PTWF_LIVE, PTWF_START_ITER, PTWF_STRIDE, PTWF_WORKGROUP, ptwfArgsStart, ptwfArgsStep, ptwfBlockSortPositions, ptwfBufferBytes, ptwfDispatchesPerSample, ptwfGroups, ptwfHasNext, ptwfHitSortKey, ptwfLodClass, ptwfMaxBytesPerPath, ptwfOrderedAppend, ptwfPrimaryArgsStep, PTWF_COUNT_PRIMARY, PTWF_COUNTERS_PRIMARY, ptwfPlanTiles, ptwfTileRowStep, ptwfPackDepth, ptwfQueueOffsets, ptwfRefillDecision, ptwfRecordsPerSample, ptwfRaySortKey, ptwfSampleOf, ptwfSlot, ptwfStateBytes, ptwfSubgroupAppend, ptwfUnpackDepth } from './layout.ts';
 
 describe('wavefront layout (P3.1)', () => {
   it('path state is 64 B plain and 80 B with a medium or textures, under the 96 B budget', () => {
@@ -269,6 +269,60 @@ describe('wavefront scheduling twins (P3.3, P3.4, P3.10, R1b)', () => {
     expect(r.counter).toBe(10 + r.entries.length);
     expect([...r.entries]).toEqual([...r.entries].sort((a, b) => a - b));
     expect(ptwfOrderedAppend(flags.map(() => false), 0, 3)).toEqual({ entries: [], counter: 3 });
+  });
+
+  it('primary queue (V660): the restarted slots of iteration d are consumed once, by the primary dispatch of iteration d + 1, and never mix with the extension queue', () => {
+    // simulate a film of `slots` paths: every iteration each live extension / primary entry either continues (to Q[nxt]) or ends; ended slots restart (to P[nxt]) while samples remain
+    const slots = 300;
+    const counters = new Uint32Array(PTWF_COUNTERS_PRIMARY);
+    const extension: number[][] = [[], []];
+    const primary: number[][] = [[], []];
+    extension[0] = Array.from({ length: slots }, (_, i) => i); // the start pass fills Q[0]
+    counters[0] = slots;
+    const samplesLeft: number[] = new Array(slots).fill(3);
+    let consumedPrimary = 0;
+    for (let d = 0; d < 40; d++) {
+      const cur = d & 1;
+      const nxt = cur ^ 1;
+      const restarted: number[] = [];
+      // the primary dispatch reads P[cur] (sized by the args kernel of the iteration before), then the extension dispatch reads Q[cur]
+      expect(primary[cur]!.length).toBe(counters[PTWF_COUNT_PRIMARY + cur]);
+      expect(extension[cur]!.length).toBe(counters[cur]);
+      consumedPrimary += primary[cur]!.length;
+      for (const queue of [primary[cur]!, extension[cur]!]) {
+        for (const slot of queue) {
+          const ends = (slot * 7 + d * 3) % 4 === 0 || d > 6;
+          if (!ends) {
+            extension[nxt]!.push(slot);
+            counters[nxt]!++;
+          } else if (samplesLeft[slot]! > 0) {
+            samplesLeft[slot]!--;
+            restarted.push(slot);
+          }
+        }
+      }
+      restarted.sort((a, b) => a - b); // the primary kernel appends in slot order
+      primary[nxt] = restarted;
+      const args = ptwfPrimaryArgsStep(counters, cur, restarted.length);
+      expect(args.primary).toEqual(ptwfGroups(restarted.length));
+      expect(args.main).toEqual(ptwfGroups(extension[nxt]!.length));
+      extension[cur] = [];
+      primary[cur] = [];
+      expect(counters[cur]).toBe(0);
+      expect(counters[PTWF_COUNT_PRIMARY + cur]).toBe(0);
+      expect(counters[PTWF_COUNT_PRIMARY + nxt]).toBe(restarted.length);
+    }
+    expect(consumedPrimary).toBeGreaterThan(0);
+    expect(counters[PTWF_COUNT_PRIMARY]! + counters[PTWF_COUNT_PRIMARY + 1]!).toBe(0); // everything restarted was consumed
+  });
+
+  it('primary queue buffers: two more queue regions and two more counters, only with the option', () => {
+    const o = { medium: false, textures: false };
+    const plain = ptwfBufferBytes(1000, o);
+    const prim = ptwfBufferBytes(1000, { ...o, primaryQueue: true });
+    expect(prim.queue).toBe((plain.queue / 3) * 5);
+    expect(prim.counters).toBe(PTWF_COUNTERS_PRIMARY * 4);
+    expect(prim.state).toBe(plain.state);
   });
 
   it('R1b: the two shade kernels partition the depths, so a path is shaded by exactly one of them per iteration', () => {

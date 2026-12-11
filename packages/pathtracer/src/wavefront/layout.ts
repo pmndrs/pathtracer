@@ -57,6 +57,20 @@ export const PTWF_TRIP_WORD = 8;
 export const PTWF_TRIP_WORDS = 4;
 /** Bytes of the indirect args buffer: main dispatch at 0, shadow dispatch at 16, refill dispatch at 32 (batch refill). */
 export const PTWF_ARGS_BYTES = 48;
+/**
+ * Primary-ray queue (P3.5 follow-up, `refill: 'primary'`, V660): the slots a shade thread restarted this iteration are appended, in slot (pixel) order, to their OWN queue
+ * `P[parity]` (counter words 5 / 6, queue regions 3 / 4) instead of the extension queue, and are traced in their own dispatches (args at `PTWF_ARGS_PRIMARY`) before the extension queue.
+ * A kernel dispatched for the primary queue sees `iter` = `PTWF_PRIMARY_ITER` | parity, so it reads `P[parity]` and appends to the same next queues as the extension dispatch.
+ */
+export const PTWF_COUNT_PRIMARY = 5;
+export const PTWF_COUNTERS_PRIMARY = 7;
+export const PTWF_ARGS_PRIMARY = 48;
+export const PTWF_ARGS_BYTES_PRIMARY = 64;
+/** Queue regions of the primary queue (0 / 1 are the extension queue, 2 the shadow queue): P0 = 3, P1 = 4. */
+export const PTWF_QUEUE_REGION_PRIMARY = 3;
+export const PTWF_PRIMARY_ITER = 4;
+/** Uniform records of one refill encode with a primary queue: parity 0 / 1, start 2 / 3, primary dispatches 4 / 5. */
+export const PTWF_RECORDS_PER_ENCODE_PRIMARY = 6;
 export const PTWF_ARGS_MAIN = 0;
 export const PTWF_ARGS_SHADOW = 16;
 export const PTWF_ARGS_REFILL = 32;
@@ -76,6 +90,8 @@ export interface PtwfStateOptions {
   volumes?: boolean;
   /** P1.13a: the counter buffer carries the walk trip log in its tail (`integrator.walkTripBudget`). */
   tripLog?: boolean;
+  /** `refill: 'primary'`: two more queue regions (the primary queue ping-pongs) and two more counters. */
+  primaryQueue?: boolean;
 }
 
 /** vec4s per path in the state buffer. */
@@ -93,8 +109,8 @@ export function ptwfBufferBytes(paths: number, o: PtwfStateOptions): { state: nu
   const state = paths * ptwfStateBytes(o);
   const hit = paths * PTWF_HIT_VEC4 * 16;
   const shadow = paths * (o.volumes ? PTWF_SHADOW_VEC4 + 1 : PTWF_SHADOW_VEC4) * 16;
-  const queue = paths * 3 * 4;
-  const counters = (o.tripLog ? PTWF_TRIP_WORD + PTWF_TRIP_WORDS : PTWF_COUNTERS) * 4;
+  const queue = paths * (o.primaryQueue ? 5 : 3) * 4;
+  const counters = (o.tripLog ? PTWF_TRIP_WORD + PTWF_TRIP_WORDS : o.primaryQueue ? PTWF_COUNTERS_PRIMARY : PTWF_COUNTERS) * 4;
   return { state, hit, shadow, queue, counters, total: state + hit + shadow + queue + counters };
 }
 
@@ -242,6 +258,23 @@ export function ptwfOrderedAppend(flags: readonly boolean[], block: number, coun
     if (f) entries.push(block * PTWF_WORKGROUP + i);
   });
   return { entries, counter: counter + entries.length };
+}
+
+/**
+ * `refill: 'primary'` (V660), the primary kernel and the args kernel (TS twins of WGSL `ptwfPrimary` / `ptwfArgsMain`) for an iteration of parity `cur`.
+ * `counters` = `[Q0, Q1, shadow0, shadow1, idle, P0, P1]`. After shade: the primary kernel appends `restarted` slots to `P[nxt]`; the args kernel writes the main args
+ * (`Q[nxt]`), the shadow args (`shadow[cur]`) and the primary args (`P[nxt]`), then zeroes `Q[cur]`, `shadow[nxt]` and `P[cur]` (consumed this iteration by the primary dispatch).
+ */
+export function ptwfPrimaryArgsStep(counters: Uint32Array, cur: number, restarted: number): { main: [number, number, number]; shadow: [number, number, number]; primary: [number, number, number] } {
+  const nxt = cur ^ 1;
+  counters[PTWF_COUNT_PRIMARY + nxt] = (counters[PTWF_COUNT_PRIMARY + nxt] as number) + restarted;
+  const main = ptwfGroups(counters[nxt] as number);
+  const shadow = ptwfGroups(counters[2 + cur] as number);
+  const primary = ptwfGroups(counters[PTWF_COUNT_PRIMARY + nxt] as number);
+  counters[cur] = 0;
+  counters[2 + nxt] = 0;
+  counters[PTWF_COUNT_PRIMARY + cur] = 0;
+  return { main, shadow, primary };
 }
 
 /** R1b: which shade kernel handles a path of `depth` when `materialLod: 'secondary'` runs with refill (the gate of `ptwfShadeWgsl`). */

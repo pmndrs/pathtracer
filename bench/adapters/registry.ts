@@ -8,7 +8,7 @@ import type { SceneDesc } from '../scenes/schema.ts';
 export const ADAPTER_IDS = ['tgpt-wavefront', 'tgpt-megakernel', 'mutracer'] as const;
 export type AdapterId = (typeof ADAPTER_IDS)[number];
 /** Our own renderers: valid for `--renderers`, but not in the default competitor set. */
-export const OWN_ADAPTER_IDS = ['pt-megakernel', 'pt-wavefront', 'pt-wf-refill', 'pt-wf-batch', 'pt-wf-refill-l2', 'pt-wf-refill-l4', 'pt-wf-batch-l2', 'pt-mk-shadow', 'pt-mk-indirect', 'pt-mk-secondary', 'pt-wf-shadow', 'pt-wf-indirect', 'pt-wf-secondary', 'pt-mk-vbuffer', 'pt-wf-vbuffer', 'pt-mk-packed', 'pt-wf-packed', 'pt-mk-chunk', 'pt-wf-chunk', 'pt-mk-lay-stoch', 'pt-mk-lay-int', 'pt-mk-lay-lut', 'pt-mk-lay-tex', 'pt-wf-lay-int', 'pt-wf-lay-lut', 'pt-wf-lay-tex', 'pt-mk-lod', 'pt-wf-lod', 'pt-mk-lod-corr', 'pt-wf-lod-corr', 'pt-mk-transmit', 'pt-mk-transmit0', 'pt-mk-transmit1', 'pt-wf-transmit', 'pt-wf-transmit0', 'pt-wf-transmit1', 'pt-mk-roulette', 'pt-mk-roulette10', 'pt-mk-roulette50', 'pt-mk-coverage', 'pt-mk-stochastic', 'pt-mk-firstk', 'pt-mk-firstk2', 'pt-mk-classified', 'pt-wf-roulette', 'pt-wf-roulette10', 'pt-wf-roulette50', 'pt-wf-coverage', 'pt-wf-stochastic', 'pt-wf-firstk', 'pt-wf-firstk2', 'pt-wf-classified', 'pt-wf-sg', 'pt-wf-sort-mat', 'pt-wf-sort-oct', 'pt-wf-sort-both', 'pt-wf-refill-sg', 'pt-wf-ordered', 'pt-wf-ordered-sg', 'pt-wf-ordered-l2', 'pt-wf-ordered-l4', 'pt-wf-refill-lod', 'pt-wf-ordered-lod', 'pt-mk-nf', 'pt-mk-clamp', 'pt-mk-clamp-ind', 'pt-mk-tame', 'pt-wf-nf', 'pt-wf-clamp', 'pt-wf-clamp-ind', 'pt-wf-tame', 'pt-auto', 'pt-mk-env-alias2d', 'pt-mk-env-aliashier', 'pt-wf-env-alias2d', 'pt-wf-env-aliashier'] as const;
+export const OWN_ADAPTER_IDS = ['pt-megakernel', 'pt-wavefront', 'pt-wf-refill', 'pt-wf-batch', 'pt-wf-refill-l2', 'pt-wf-refill-l4', 'pt-wf-batch-l2', 'pt-mk-shadow', 'pt-mk-indirect', 'pt-mk-secondary', 'pt-wf-shadow', 'pt-wf-indirect', 'pt-wf-secondary', 'pt-mk-vbuffer', 'pt-wf-vbuffer', 'pt-mk-packed', 'pt-wf-packed', 'pt-mk-chunk', 'pt-wf-chunk', 'pt-mk-lay-stoch', 'pt-mk-lay-int', 'pt-mk-lay-lut', 'pt-mk-lay-tex', 'pt-wf-lay-int', 'pt-wf-lay-lut', 'pt-wf-lay-tex', 'pt-mk-lod', 'pt-wf-lod', 'pt-mk-lod-corr', 'pt-wf-lod-corr', 'pt-mk-transmit', 'pt-mk-transmit0', 'pt-mk-transmit1', 'pt-wf-transmit', 'pt-wf-transmit0', 'pt-wf-transmit1', 'pt-mk-roulette', 'pt-mk-roulette10', 'pt-mk-roulette50', 'pt-mk-coverage', 'pt-mk-stochastic', 'pt-mk-firstk', 'pt-mk-firstk2', 'pt-mk-classified', 'pt-wf-roulette', 'pt-wf-roulette10', 'pt-wf-roulette50', 'pt-wf-coverage', 'pt-wf-stochastic', 'pt-wf-firstk', 'pt-wf-firstk2', 'pt-wf-classified', 'pt-wf-sg', 'pt-wf-sort-mat', 'pt-wf-sort-oct', 'pt-wf-sort-both', 'pt-wf-refill-sg', 'pt-wf-ordered', 'pt-wf-ordered-sg', 'pt-wf-ordered-l2', 'pt-wf-ordered-l4', 'pt-wf-primary', 'pt-wf-primary-sg', 'pt-wf-primary-l2', 'pt-wf-refill-lod', 'pt-wf-ordered-lod', 'pt-mk-nf', 'pt-mk-clamp', 'pt-mk-clamp-ind', 'pt-mk-tame', 'pt-wf-nf', 'pt-wf-clamp', 'pt-wf-clamp-ind', 'pt-wf-tame', 'pt-auto', 'pt-mk-env-alias2d', 'pt-mk-env-aliashier', 'pt-wf-env-alias2d', 'pt-wf-env-aliashier'] as const;
 /** Wavefront scheduling presets (P3.2): the same adapter with `refill` / `layers` set, so `matrix.ts --interleave` can A/B them in one run. `--extra pt_refill=...` still overrides. */
 const WAVEFRONT_PRESETS = {
   'pt-wf-refill': { refill: 'inline' },
@@ -26,6 +26,10 @@ const WAVEFRONT_PRESETS = {
   'pt-wf-ordered-sg': { refill: 'ordered', appends: 'subgroup' },
   'pt-wf-ordered-l2': { refill: 'ordered', layers: 2 },
   'pt-wf-ordered-l4': { refill: 'ordered', layers: 4 },
+  // V660: ordered restart into its own primary-ray queue, traced before the extension queue
+  'pt-wf-primary': { refill: 'primary' },
+  'pt-wf-primary-sg': { refill: 'primary', appends: 'subgroup' },
+  'pt-wf-primary-l2': { refill: 'primary', layers: 2 },
   'pt-wf-refill-lod': { refill: 'inline', materialLod: 'secondary' },
   'pt-wf-ordered-lod': { refill: 'ordered', materialLod: 'secondary' },
   // P3.9: scheduler + settings from `ptwfAutoPolicy` (film, maxDepth, subgroups); may resolve to the megakernel
@@ -167,6 +171,9 @@ export async function createAdapter(id: string, options: AdapterOptions = {}): P
     case 'pt-wf-ordered-sg':
     case 'pt-wf-ordered-l2':
     case 'pt-wf-ordered-l4':
+    case 'pt-wf-primary':
+    case 'pt-wf-primary-sg':
+    case 'pt-wf-primary-l2':
     case 'pt-wf-refill-lod':
     case 'pt-wf-ordered-lod':
     case 'pt-auto':
