@@ -48,6 +48,52 @@ describe('integrator.volumes (P5)', () => {
     expect(hwAtlas).not.toContain('bf.x');
   });
 
+  describe('several grids through the atlas (P5.v11)', () => {
+    const second = { ...grid, resolution: [16, 8, 24] as [number, number, number], gridIndex: 1 };
+    const two: PtVolumeOptions = { ...atlased, media: [{ ...gridded.media[0]! }, { ...gridded.media[0]!, grid: second }], materials: [...atlased.materials, { interior: 2, exterior: 0, boundary: true }] };
+
+    it('adds one table row (the first indirection layer) and offsets the indirection read; one grid is the old text', () => {
+      const text = build(two);
+      expect(text).toContain('ind: vec4f');
+      expect(text).toContain('textureLoad(ptVolInd, vec3u(c) + vec3u(0u, 0u, u32(m.ind.x)), 0)');
+      expect(text).toMatch(/array<vec4f, 14>/); // 2 media x (6 + 1)
+      const one = build(atlased);
+      expect(one).not.toContain('ind: vec4f');
+      expect(one).toContain('textureLoad(ptVolInd, vec3u(c), 0)');
+      // same grid index twice = still one grid = the old text
+      const same: PtVolumeOptions = { ...two, media: [two.media[0]!, { ...two.media[1]!, grid: { ...grid, gridIndex: 0 } }] };
+      expect(build(same)).not.toContain('ind: vec4f');
+      expect(balanced(text)).toBe(true);
+      for (const id of declaredIdentifiers(text)) expect(RESERVED.has(id)).toBe(false);
+    });
+
+    it('the table holds the indirection layers of the stacked grids (8^3 grid: 1 + 1 layers of 8-cells; 16x8x24: 4)', () => {
+      const data = ptVolumeMediaData(two);
+      const stride = 7 * 4;
+      // grid 0 is 8^3 -> (8 + 8) / 8 = 2 cells in z; grid 1 starts at layer 2
+      expect(data[6 * 4]).toBe(0);
+      expect(data[stride + 6 * 4]).toBe(2);
+      expect(data.length).toBe(2 * stride);
+    });
+
+    it('validates: indices dense from 0, one resolution per index, atlas only, no brick majorant, no nanovdb', () => {
+      expect(() => ptVolumeValidate(two)).not.toThrow();
+      expect(() => ptVolumeValidate({ ...two, gridLayout: 'dense' })).toThrow(/needs gridLayout 'atlas'/);
+      expect(() => ptVolumeValidate({ ...two, media: [two.media[0]!, { ...two.media[1]!, grid: { ...second, gridIndex: 2 } }] })).toThrow(/no grid medium reads grid index 1/);
+      expect(() => ptVolumeValidate({ ...two, media: [two.media[0]!, { ...two.media[1]!, grid: { ...grid, resolution: [4, 4, 4] as [number, number, number], gridIndex: 0 } }] })).toThrow(/gridIndex 0 must share one resolution/);
+      expect(() => ptVolumeValidate({ ...two, majorant: 'brick' })).toThrow(/majorant 'brick'/);
+      expect(() => ptVolumeValidate({ ...two, media: [two.media[0]!, { ...two.media[1]!, grid: { ...second, gridIndex: -1 } }] })).toThrow(/gridIndex must be an integer/);
+      // the dense layout still demands one resolution; an atlas of two resolutions without gridIndex says so
+      expect(() => ptVolumeValidate({ ...two, media: [two.media[0]!, { ...two.media[1]!, grid: { ...second, gridIndex: undefined } }] })).toThrow(/gridIndex 0 must share one resolution/);
+      expect(() => ptVolumeValidate({ ...two, gridLayout: 'dense', media: [two.media[0]!, { ...two.media[1]!, grid: { ...second, gridIndex: undefined } }] })).toThrow(/share one resolution/);
+    });
+
+    it('setMedia refuses a change of grid index', () => {
+      const swapped: PtVolumeOptions = { ...two, media: [{ ...two.media[0]!, grid: { ...grid, gridIndex: 1, resolution: second.resolution } }, { ...two.media[1]!, grid: { ...second, gridIndex: 0, resolution: grid.resolution } }] };
+      expect(() => ptVolumeMediaCompatible({ ...two, runtimeParams: true }, { ...swapped, runtimeParams: true })).toThrow();
+    });
+  });
+
   it("densityFilter 'hardware' samples once through a sampler at binding 20; 'manual' text has neither", () => {
     const text = build(hardware);
     expect(text).toMatch(/@group\(2\) @binding\(20\) var ptVolSampler: sampler/);

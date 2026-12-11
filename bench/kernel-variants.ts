@@ -83,6 +83,10 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['vol-homogeneous'] = () => mk(caps, { format: {}, layout, integrator: { volumes: volHomog } } as never);
   variants['vol-grid'] = () => mk(caps, { format: {}, layout, integrator: { volumes: volGrid } } as never);
   variants['vol-grid-brick'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick' } } } as never);
+  // P5.v11: the atlas layout (the single-grid text must not move) and two grids through it (new text: one more table row per medium and the stacked indirection read)
+  variants['vol-grid-atlas'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, gridLayout: 'atlas' } } } as never);
+  const volGrid2 = { ...volGrid, media: [volGrid.media[0]!, { ...volGrid.media[0]!, grid: { ...volGrid.media[0]!.grid, resolution: [16, 8, 24], gridIndex: 1 } }], materials: [...volGrid.materials, { interior: 2, exterior: 0, boundary: true }] };
+  variants['vol-grid-atlas-two'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid2, gridLayout: 'atlas' } } } as never);
   variants['vol-grid-stoch'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, densityFilter: 'stochastic' } } } as never); // V7.6
   variants['vol-grid-brick-stoch'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', densityFilter: 'stochastic' } } } as never);
   variants['vol-grid-brick-decomp'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', freeFlight: 'decomposition' } } } as never);
@@ -178,6 +182,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
   const feat = { mix: true, thin: true, layered: true, medium: true };
   const volHomog = { media: [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }], materials: [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }] };
   const volGrid = { media: [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3, grid: { resolution: [8, 8, 8], worldToIndex: [8, 0, 0, 3.5, 0, 8, 0, 3.5, 0, 0, 8, 3.5], densityMax: 1 } }], materials: volHomog.materials };
+  const volGrid2 = { ...volGrid, media: [volGrid.media[0]!, { ...volGrid.media[0]!, grid: { ...volGrid.media[0]!.grid, resolution: [16, 8, 24], gridIndex: 1 } }], materials: [...volGrid.materials, { interior: 2, exterior: 0, boundary: true }] };
   const base: Record<string, object> = {
     plain: { format: {}, layout },
     env: { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } },
@@ -233,6 +238,8 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'vol-ratio': { format: {}, layout, integrator: { volumes: { ...volHomog, shadowTracking: 'ratio' } } },
     'vol-grid': { format: {}, layout, integrator: { volumes: volGrid } },
     'vol-grid-brick': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick' } } },
+    'vol-grid-atlas': { format: {}, layout, integrator: { volumes: { ...volGrid, gridLayout: 'atlas' } } },
+    'vol-grid-atlas-two': { format: {}, layout, integrator: { volumes: { ...volGrid2, gridLayout: 'atlas' } } },
     'vol-grid-stoch': { format: {}, layout, integrator: { volumes: { ...volGrid, densityFilter: 'stochastic' } } },
     'vol-grid-brick-decomp': { format: {}, layout, integrator: { volumes: { ...volGrid, majorant: 'brick', freeFlight: 'decomposition' } } },
     'vol-tex': { format: {}, layout: texLayout, textures, integrator: { volumes: volHomog } },

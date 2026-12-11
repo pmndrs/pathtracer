@@ -35,9 +35,9 @@ import { PT_VOLUME_OUTPUT_VEC4, ptVolumeGridWithMajorant, ptDecodeVolumeOutputs,
 import { ptRenderUntil, type PtRenderUntilResult, type PtStopOptions } from '../integrator/render-until.ts';
 import { ptWarnVolumeCapRisk } from '../volume/cap-risk.ts';
 import type { PtVolumeOptions } from '../volume/volume.ts';
-import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
+import { PT_VOLUME_BINDING, PT_VOLUME_INDIRECTION_BINDING, PT_VOLUME_MAJORANT_BINDING, PT_VOLUME_MEDIA_BINDING, PT_VOLUME_SAMPLER_BINDING, ptVolumeHasGrid, ptVolumeMultiGrid, ptVolumeMediaCompatible, ptVolumeMediaData, ptVolumeNanovdb } from '../volume/volume-wgsl.ts';
 import { PtNanovdbSync, type PtNanovdbPool } from '../volume/nanovdb.ts';
-import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
+import { createBlueNoiseTexture, createMajorantTexture, createSpectralTexture, createVolumeAtlasTextures, createVolumeSampler, createVolumeTexture, ptNeedsRayMasks, ptNormalizeVolumeGrids, ptRaytracerModuleOptions, ptSecondaryIntegratorOptions, ptShadingModulesWgsl, validateBlueNoise, type PtImage, type PtLimits, type PtMegakernelOptions } from '../integrator/megakernel.ts';
 import { PTWF_ARGS_BYTES, PTWF_ARGS_BYTES_PRIMARY, PTWF_ARGS_PRIMARY, PTWF_COUNTERS_PRIMARY, PTWF_PRIMARY_ITER, PTWF_RECORDS_PER_ENCODE_PRIMARY, PTWF_ARGS_MAIN, PTWF_STRIDE, PTWF_WORKGROUP, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_HIT_VEC4, PTWF_INIT, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_COUNTERS, PTWF_PARAM_SLOTS, PTWF_TRIP_WORD, PTWF_TRIP_WORDS, PTWF_RECORDS_PER_ENCODE, PTWF_SHADOW_VEC4, PTWF_START_ITER, ptwfBufferBytes, ptwfRecordsPerSample, ptwfRingSlots, ptwfStateBytes, ptwfMaxBytesPerPath, ptwfPlanTiles, type PtwfTilePlan, ptwfSlabAccumOffset, ptwfGatherSlabs, ptwfFoldAovLayers, ptwfFoldCounterLayers } from './layout.ts';
 import { ptwfAutoLayersForFilm } from './auto-policy.ts';
 import { PtwfStageTimer, type PtwfStageTimes } from './stage-timing.ts';
@@ -403,7 +403,7 @@ export class PtWavefront {
     const withNoise = moded.integrator?.sampler === 'bluenoise' && !moded.blueNoise ? { ...moded, blueNoise: await loadBlueNoise() } : moded;
     // V6.6: `majorant: 'brick'` without a caller's `volumeGrid.majorant` builds the brick majorants here.
     const grid = ptVolumeGridWithMajorant(withNoise.volumeGrid, withNoise.integrator?.volumes);
-    const options = grid === withNoise.volumeGrid ? withNoise : { ...withNoise, volumeGrid: grid };
+    const options = ptNormalizeVolumeGrids('PtWavefront', (grid === withNoise.volumeGrid ? withNoise : { ...withNoise, volumeGrid: grid }) as typeof withNoise) as typeof withNoise;
     const label = options.label ?? 'pt wavefront';
     const build = ptWavefrontBuild(caps, options);
     const wf = scheduling(options, caps);
@@ -471,7 +471,7 @@ export class PtWavefront {
       kernel.mediaNow = resolved.volumes;
     }
     if (extra.volumeGrid && extra.volumeAtlas) {
-      const at = createVolumeAtlasTextures(device, options.volumeGrid as NonNullable<PtWavefrontOptions['volumeGrid']>, label);
+      const at = createVolumeAtlasTextures(device, options.volumeGrids && ptVolumeMultiGrid(resolved.volumes) ? options.volumeGrids : (options.volumeGrid as NonNullable<PtWavefrontOptions['volumeGrid']>), label);
       kernel.volumeTexture = at.atlas;
       kernel.indirectionTexture = at.indirection;
       kernel.atlasMemory = at.memory;
