@@ -776,6 +776,8 @@ ${emissive && grid ? `        if (hasLe && m.info.x != 0.0) {
     return PtVolEvent(tmax, 2u);
 }
 `);
+  // V756 (the `trim` in ptVolTr): a lamp a few cm off a medium blocked its own shadow rays after a boundary skip (about half of them at 10 cm, 8% at 5 cm with a 1e-4 trim; cause not
+  // isolated: the end point's offset is smaller than what the skipped segment loses). Like pbrt and Mitsuba (ShadowEpsilon), stop 1e-3 of the length short, once, after the first skip.
   if (has('tr')) chunks.push(/* wgsl */ `
 // Transmittance estimate over a segment of length len: closed form (homogeneous) or ratio tracking (grid).
 fn ptVolTrSegment(id: u32, o: vec3f, d: vec3f, len: f32) -> vec3f {
@@ -819,6 +821,7 @@ fn ${ratio ? 'ptVolTrCore' : 'ptVolTr'}(ray0: RtRay, med0: u32) -> vec3f {
     var med = med0;
     var tr = vec3f(1.0);
     var back = 0.0;
+    var trim = select(0.0, ray0.tMax * 1.0e-3, ray0.tMax < 1.0e29);
     for (var i = 0u; i < 64u; i++) {
         let hit = rtClosest(ray, RT_MASK_ALL);
         let seg = select(ray.tMax, hit.t, hit.t >= 0.0);
@@ -840,7 +843,8 @@ fn ${ratio ? 'ptVolTrCore' : 'ptVolTr'}(ray0: RtRay, med0: u32) -> vec3f {
         let ns = ptSideNormal(hit.normal, ray.direction);
         let p = ptOffsetOrigin(pt, ns);
         back = ptVolBack(p, pt, ns, ray.direction);
-        ray = RtRay(p, 0.0, ray.direction, ray.tMax - length(p - ray.origin));
+        ray = RtRay(p, 0.0, ray.direction, ray.tMax - length(p - ray.origin) - trim);
+        trim = 0.0;
         if (ray.tMax <= 0.0) {
             return tr;
         }

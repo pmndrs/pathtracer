@@ -14,6 +14,7 @@
  */
 import type { MaterialDesc } from '../scenes/schema.ts';
 import { encodePly, flipMesh } from './ply.ts';
+import type { TriangleMesh } from '../scenes/geometry.ts';
 import { equirectForMitsuba, loadEnvImage } from './envmap.ts';
 import { writePFM } from '../metrics/pfm.ts';
 import { num, roughnessToAlpha, usedTextures, worldMeshes } from './common.ts';
@@ -231,6 +232,18 @@ export function mitsubaOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx
   return { xml, medium: d.metal < 1 ? d.medium : undefined, ...(emissionFile ? {} : { emission: d.emission }), ...(emissionFile ? { emissionFile } : {}), ...(masked ? { masked } : {}) };
 }
 
+/**
+ * V755 (issue #28): metres a medium scene's emitter BSDF is moved behind the emitter (opposite its normal). The shadow rays of Mitsuba 3.9.1 `volpath` overshoot the emitter point after
+ * crossing a medium boundary by about 1e-4 m: an emitter with a real BSDF then occludes 67% of them (a lamp 4 mm above a fog slab read 0.33 of the closed form; with a null BSDF it reads 0.998).
+ * An absorber copy at 2e-4 .. 1e-2 m behind is not reached (1e-4 still is: 39% of the shadow rays). 1 mm is inside that range and invisible at the scale of the bench scenes.
+ */
+export const EMITTER_BACK_OFFSET = 1e-3;
+/** The mesh moved by `d` along its vertex normals. */
+function offsetMesh(mesh: TriangleMesh, d: number): TriangleMesh {
+  const positions = Float32Array.from(mesh.positions, (v, i) => v + d * (mesh.normals[i] as number));
+  return { ...mesh, positions };
+}
+
 export const toMitsuba: Exporter = (scene, opts) => {
   const approximations: string[] = [];
   const files: ExportedFile[] = [];
@@ -336,10 +349,20 @@ export const toMitsuba: Exporter = (scene, opts) => {
     // `rgb` on a spectrum-typed medium parameter is read as a reflectance and must lie in [0, 1]: sigma_t = scale * rgb with rgb = sigma / max(sigma)
     const sMax = o?.medium ? Math.max(...o.medium.sigma) : 0;
     const medium = o?.medium ? `    <medium name="interior" type="homogeneous">${rgb('sigma_t', o.medium.sigma.map((v) => Number((v / sMax).toPrecision(9))))}${rgb('albedo', [0, 0, 0])}<float name="scale" value="${sMax}"/></medium>` : undefined;
-    x.push(shapeBsdf);
+    // V755: in a scene with media a Mitsuba `volpath` emitter shape with a real BSDF blocks its own NEE shadow rays that crossed a medium boundary (see EMITTER_BACK_OFFSET)
+    const split = hasMedia && (emission || emissionFile) && !twoSided && m.type !== 'openpbr';
+    x.push(split ? `    <bsdf type="null"/>` : shapeBsdf);
     if (medium) x.push(medium);
     if (emission || emissionFile) x.push(emitter((emission ?? emissionFile)!));
     x.push(`  </shape>`);
+    if (split) {
+      files.push({ path: `${w.stem}-behind.ply`, data: encodePly(offsetMesh(w.mesh, -EMITTER_BACK_OFFSET)) });
+      x.push(`  <shape type="ply">`);
+      x.push(`    <string name="filename" value="${w.stem}-behind.ply"/>`);
+      x.push(shapeBsdf);
+      x.push(`  </shape>`);
+      approximations.push(`mitsuba: emitter '${w.desc.name}' in a scene with media is a null-BSDF emitter plus a copy of the mesh ${EMITTER_BACK_OFFSET * 1000} mm behind it carrying the real BSDF (Mitsuba 3.9.1 volpath: an emitter shape with a real BSDF occludes its own shadow rays after a medium boundary crossing, -33% on vol-cornell-fog; V755).`);
+    }
     if ((emission || emissionFile) && twoSided) {
       files.push({ path: `${w.stem}-back.ply`, data: encodePly(flipMesh(w.mesh)) });
       x.push(`  <shape type="ply">`);

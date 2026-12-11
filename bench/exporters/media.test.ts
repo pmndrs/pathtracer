@@ -5,6 +5,7 @@ import { sceneDescToCopyInput } from '../scenes/to-scene-copy.ts';
 import { sceneVolumes } from '../scenes/volumes.ts';
 import { toMitsuba, toPbrt } from './index.ts';
 import { mitsubaMedium, mitsubaVol } from './media.ts';
+import { EMITTER_BACK_OFFSET } from './mitsuba.ts';
 
 const text = (f: { data: string | Uint8Array } | undefined): string => (f ? (typeof f.data === 'string' ? f.data : Buffer.from(f.data).toString()) : '');
 const opts = { assetsDir: ASSETS_DIR, spp: 16 };
@@ -85,5 +86,21 @@ describe('media export (P5)', () => {
     const g = getScene('vol-grid-slab');
     const input = sceneDescToCopyInput(g);
     expect(() => sceneVolumes({ ...g, meshes: g.meshes.map((m) => ({ ...m, medium: undefined })) }, input)).toThrow(/exactly one mesh/);
+  });
+
+  it('mitsuba (V755): in a scene with media an emitter is a null-BSDF emitter plus a copy of the mesh behind it with the real BSDF; without media it is one shape', () => {
+    const fog = toMitsuba(getScene('vol-lamp-slab-h4mm'), opts);
+    const xml = text(fog.files.find((f) => f.path === 'scene.xml'));
+    const lamp = xml.split('<shape').filter((sh) => sh.startsWith(' type="ply"') && sh.includes('lamp'));
+    expect(lamp.length).toBe(2);
+    expect(lamp[0]).toMatch(/<bsdf type="null"\/>[\s\S]*<emitter type="area">/);
+    expect(lamp[1]).toMatch(/lamp-behind\.ply[\s\S]*<bsdf type="twosided">/);
+    expect(lamp[1]).not.toContain('<emitter');
+    // the copy is moved EMITTER_BACK_OFFSET against the emitter's normal (the lamp faces down: the copy is above it)
+    const ply = (name: string) => Buffer.from(fog.files.find((f) => f.path === name)!.data as Uint8Array);
+    const y = (b: Buffer) => b.readFloatLE(b.indexOf('end_header\n') + 11 + 4);
+    expect(y(ply('01-lamp-behind.ply')) - y(ply('01-lamp.ply'))).toBeCloseTo(EMITTER_BACK_OFFSET, 6);
+    const plain = toMitsuba(getScene('cornell'), opts);
+    expect(text(plain.files.find((f) => f.path === 'scene.xml'))).not.toContain('-behind.ply');
   });
 });
