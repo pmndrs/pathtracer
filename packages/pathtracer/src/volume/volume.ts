@@ -29,6 +29,11 @@ export interface PtMediumGrid {
   densityScale?: number;
   /** P1.7 (`volumes.gridSource: 'nanovdb'`): the grid's id in the host's `@pmndrs/vdb` `VDBGridPool`. The medium table then carries it in `info.y` (the resolution is not read by a nanovdb kernel). */
   gridId?: number;
+  /**
+   * P5.v11 (`volumes.gridLayout: 'atlas'` only): which of the kernel's several density grids (`volumeGrids[gridIndex]`) this medium reads; default 0. Media with the same index share one grid
+   * (and must share its resolution); different indices may differ in resolution, density and format-compatible content. Every index below the largest must be used by some medium.
+   */
+  gridIndex?: number;
 }
 
 /** V4.5: parameters of an exponential height-fog medium. */
@@ -100,7 +105,16 @@ export interface PtVolumeOptions {
    * Majorant of a grid medium: `'global'` (default; densityMax x max sigma_t everywhere, V243) or `'brick'` (the largest density per 8^3 voxels, walked by a DDA; needs
    * `volumeGrid.majorant` = `brickMajorants(...)`, group 2 binding `PT_VOLUME_MAJORANT_BINDING`). Same estimator, fewer null collisions in a sparse grid; the A/B of V243.
    */
-  majorant?: 'global' | 'brick';
+  majorant?: 'global' | 'brick' | 'auto';
+  /**
+   * #13 `majorant: 'auto'`, decided once at kernel creation (`ptResolveMajorantAuto`, in `PtMegakernel.create` / `PtWavefront.create`): the kernel is then exactly the brick or the global kernel.
+   * `by: 'bricks'` (default, the issue's option C): `'brick'` when the grid's majorant texture has at least `bricks` cells (`brickDims`; default `PT_MAJORANT_AUTO_BRICKS` = 512, i.e. 56^3 voxels and up).
+   * `by: 'cost'`: `'brick'` when the walk's expected saving per DDA step, c* = (1 - rho) kappa 8 / 1.5 lookups, reaches `stepCost` (default `PT_MAJORANT_AUTO_STEP_COST` = 2), with
+   * kappa = densityMax sigma_t (voxel size) the collisions per voxel crossing against the global majorant and rho the volume mean of the brick majorants over densityMax. It needs the
+   * majorants, so they are built here (and kept for the kernel). Counts alone cannot see a thin medium (a 256^3 cloud with kappa 0.03 loses to global), `cost` can: `bench/volume-majorant-proxy.ts`.
+   * Anything that needs the brick walk (`shadowTracking` residual / telescoping, `freeFlight` decomposition) resolves to `'brick'`; a NanoVDB source, an emitting grid medium or `guiding: 'vspg'` (no brick walk there) to `'global'`.
+   */
+  majorantAuto?: { by?: 'bricks' | 'cost'; bricks?: number; stepCost?: number };
   /**
    * V2.4: free flight in a grid medium with `majorant: 'brick'`. `'delta'` (default; kernel text unchanged): delta tracking against each DDA cell's majorant. `'decomposition'`:
    * decomposition tracking (Kutz, Habel, Li, Novak 2017) against the cell's minorant (needs `volumeGrid.majorant.minima`, `brickMajorants(.., .., { minima: true })`): the
@@ -201,6 +215,15 @@ export interface PtVolumeOptions {
    */
   forcedGrid?: boolean;
   /**
+   * V740 (megakernel and wavefront; needs `forcedGrid` and `equiangular`, refused with `marchSamples` > 1): the distance proposal of the forced estimate on GRID segments. `'equiangular'` (default)
+   * is the V4.1 one: 50/50 of the majorant exponential and equiangular, both ignoring the density. `'density'` replaces the equiangular half by a K-bin table over the equiangular angle (equal widths
+   * in t when the pick is the sun / environment) of density x transmittance, sampled at the bins' middles (K lookups per segment), so a lamp over an empty stretch of the ray stops losing:
+   * `PT_DENSITY_EXP_WEIGHT` of the draws take the exponential, the rest the table; pdf closed form, unbiased for any table. Homogeneous segments are unchanged. Twin: `volume/equiangular-wgsl.ts` (`gridDensityEstimate`).
+   */
+  gridProposal?: 'equiangular' | 'density';
+  /** V740: bins K of the `'density'` proposal's table, an integer in [2, 32] (default 8: `PT_DENSITY_BINS`). */
+  gridProposalBins?: number;
+  /**
    * V4.3 (megakernel only): volume scattering probability guiding (Cycles / Xu et al.) on the first free-flight segment of the primary ray in homogeneous and plain-loop grid media
    * (height and brick media keep delta tracking). `'vspg'` guides the probability that a majorant collision exists in the segment by the pixel's earlier scatter / pass-through
    * contributions (one vec4 per pixel in the accumulator tail), weighted (a / P, (1 - a) / (1 - P)): unbiased for any P, helps thin media where most camera rays never scatter.
@@ -288,11 +311,61 @@ export function ptMediumFrom(sigmaA: VolRgb, sigmaS: VolRgb, phase: number | PtP
  */
 export function ptVolumeGridWithMajorant<G extends { resolution: readonly [number, number, number]; density: ArrayLike<number>; majorant?: unknown }>(
   grid: G | undefined,
-  volumes: { majorant?: string; shadowTracking?: string } | null | undefined,
+  volumes: { majorant?: string; shadowTracking?: string; freeFlight?: string } | null | undefined,
 ): G | undefined {
   if (!grid || grid.majorant || volumes?.majorant !== 'brick') return grid;
-  const minima = volumes.shadowTracking === 'residual' || volumes.shadowTracking === 'telescoping';
+  const minima = volumes.shadowTracking === 'residual' || volumes.shadowTracking === 'telescoping' || volumes.freeFlight === 'decomposition';
   return { ...grid, majorant: brickMajorants(grid.resolution, grid.density, { minima }) };
+}
+
+/** #13: default number of bricks from which `majorant: 'auto'` takes the brick walk (a starting point from two best-effort ratios; the quiet-pass sweep QUIET-PASS.md "majorant auto" settles it). */
+export const PT_MAJORANT_AUTO_BRICKS = 512;
+/** #13: default DDA step cost, in density lookups, for `majorantAuto.by: 'cost'` (fitted to the three 2026-11-24 ratios: 0.6 / 1.9 / 2.3; the quiet-pass sweep refits it). */
+export const PT_MAJORANT_AUTO_STEP_COST = 2;
+
+/** The number of cells of a grid's majorant texture (`brickDims`). */
+export const ptBrickCount = (resolution: readonly [number, number, number]): number => { const d = brickDims(resolution); return d[0] * d[1] * d[2]; };
+
+/**
+ * #13 `majorantAuto.by: 'cost'`: the expected number of density lookups the brick walk saves per DDA step, c* = (1 - rho) kappa BRICK / 1.5 (a random ray crosses about 1.5 L / BRICK cells
+ * for L voxels of path and meets kappa L collisions against the global majorant, rho of them left against the brick ones). `rho` = mean brick majorant / densityMax.
+ */
+export function ptBrickSavingPerStep(grid: PtMediumGrid, sigmaT: VolRgb, brickValues: ArrayLike<number>): number {
+  const m = grid.worldToIndex;
+  const vox = [0, 1, 2].map((a) => 1 / Math.hypot(m[4 * a] as number, m[4 * a + 1] as number, m[4 * a + 2] as number));
+  const kappa = (grid.densityMax * Math.max(sigmaT[0], sigmaT[1], sigmaT[2]) / (grid.densityScale ?? 1)) * ((vox[0] as number + (vox[1] as number) + (vox[2] as number)) / 3);
+  let sum = 0;
+  for (let i = 0; i < brickValues.length; i++) sum += brickValues[i] as number;
+  const rho = grid.densityMax > 0 && brickValues.length ? sum / brickValues.length / grid.densityMax : 1;
+  return ((1 - rho) * kappa * BRICK) / 1.5;
+}
+
+/**
+ * #13: resolves `integrator.volumes.majorant: 'auto'` to `'brick'` or `'global'` (see `majorantAuto`). Returns the argument itself when the option is not `'auto'`.
+ * Everything below sees only `'global'` / `'brick'`, so an 'auto' kernel is byte-identical to the one it picks. `by: 'cost'` hands the majorants it built on to the kernel.
+ */
+export function ptResolveMajorantAuto<O extends { integrator?: { volumes?: { majorant?: string; majorantAuto?: { by?: 'bricks' | 'cost'; bricks?: number; stepCost?: number }; shadowTracking?: string; freeFlight?: string; guiding?: string; gridSource?: string; media: readonly { grid?: PtMediumGrid; sigmaT?: VolRgb; emission?: readonly number[] }[] } | null | undefined }; volumeGrid?: { resolution: readonly [number, number, number]; density?: ArrayLike<number>; majorant?: { values: ArrayLike<number> } } | undefined }>(options: O): O {
+  const v = options.integrator?.volumes;
+  if (!v || v.majorant !== 'auto') return options;
+  const gridMedium = v.media.find((m) => m.grid);
+  const needsBrick = v.shadowTracking === 'residual' || v.shadowTracking === 'telescoping' || v.freeFlight === 'decomposition';
+  const cannotBrick = v.gridSource === 'nanovdb' || v.guiding === 'vspg' || v.media.some((m) => m.grid && m.emission?.some((e) => e > 0));
+  const g = options.volumeGrid;
+  let pick: 'brick' | 'global' = 'global';
+  let built: ReturnType<typeof brickMajorants> | undefined;
+  if (gridMedium && g) {
+    if (needsBrick) pick = 'brick';
+    else if (!cannotBrick) {
+      const a = v.majorantAuto ?? {};
+      if (a.by === 'cost') {
+        const mj = g.majorant ?? (g.density ? (built = brickMajorants(g.resolution, g.density)) : undefined);
+        if (mj && ptBrickSavingPerStep(gridMedium.grid as PtMediumGrid, gridMedium.sigmaT ?? [1, 1, 1], mj.values) >= (a.stepCost ?? PT_MAJORANT_AUTO_STEP_COST)) pick = 'brick';
+      } else if (ptBrickCount(g.resolution) >= (a.bricks ?? PT_MAJORANT_AUTO_BRICKS)) pick = 'brick';
+    }
+  }
+  const { majorantAuto: _drop, ...rest } = v;
+  const keep = pick === 'brick' && built && g && !g.majorant && !(v.shadowTracking === 'residual' || v.shadowTracking === 'telescoping' || v.freeFlight === 'decomposition');
+  return { ...options, ...(keep ? { volumeGrid: { ...g, majorant: built } } : {}), integrator: { ...options.integrator, volumes: { ...rest, majorant: pick } } } as O;
 }
 
 /** V4.6: true when any medium of the table emits. */
@@ -982,6 +1055,96 @@ export function atlasDensityAtIndex(atlas: BrickAtlas, gx: number, gy: number, g
   for (let k = 0; k < 8; k++) {
     const di = k & 1, dj = (k >> 1) & 1, dk = (k >> 2) & 1;
     const v = atlas.data[(org[0] as number) + (loc[0] as number) + di + atlas.dims[0] * ((org[1] as number) + (loc[1] as number) + dj + atlas.dims[1] * ((org[2] as number) + (loc[2] as number) + dk))] as number;
+    acc += v * (di ? (fr[0] as number) : 1 - (fr[0] as number)) * (dj ? (fr[1] as number) : 1 - (fr[1] as number)) * (dk ? (fr[2] as number) : 1 - (fr[2] as number));
+  }
+  return acc;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Several grids in one atlas (P5.v11, `PtMediumGrid.gridIndex`)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** Number of distinct density grids the grid media of a medium list read (largest `grid.gridIndex` + 1; 0 without a grid medium). More than 1 = the multi-grid atlas kernel. */
+export function ptMediaGridCount(media: readonly PtMedium[]): number {
+  let n = 0;
+  for (const m of media) if (m.grid) n = Math.max(n, (m.grid.gridIndex ?? 0) + 1);
+  return n;
+}
+
+/** The resolution of each grid index, from the media that read it (the first one; `ptVolumeValidate` checks that they agree). `undefined` for an unused index. */
+export function ptMediaGridResolutions(media: readonly PtMedium[]): ([number, number, number] | undefined)[] {
+  const out: ([number, number, number] | undefined)[] = Array.from({ length: ptMediaGridCount(media) }, () => undefined);
+  for (const m of media) if (m.grid && !out[m.grid.gridIndex ?? 0]) out[m.grid.gridIndex ?? 0] = [...m.grid.resolution] as [number, number, number];
+  return out;
+}
+
+/** First z layer (in brick cells) of every grid in the stacked indirection texture; the last entry is the total depth. Grid g occupies `[z[g], z[g + 1])`. */
+export function brickAtlasSetOffsets(resolutions: readonly (readonly [number, number, number])[]): number[] {
+  const z = [0];
+  for (const r of resolutions) z.push((z[z.length - 1] as number) + brickDims(r)[2]);
+  return z;
+}
+
+export interface BrickAtlasSet {
+  /** The grids' own atlases (each as `buildBrickAtlas` made it; `data` / `indirection` of the set are their merge). */
+  grids: BrickAtlas[];
+  /** The merged atlas texture: x/y the largest of the grids', z the sum, in texels (`ATLAS_CELL` per brick). */
+  dims: [number, number, number];
+  data: Float32Array;
+  /** The stacked indirection texture: x/y the largest cell grid, z the sum (`brickAtlasSetOffsets`). Entries hold GLOBAL atlas brick coordinates. */
+  indDims: [number, number, number];
+  indirection: Uint32Array;
+  /** First indirection z layer of each grid (`brickAtlasSetOffsets`, without the total). */
+  zOffsets: number[];
+  occupied: number;
+}
+
+/**
+ * Several dense grids in ONE atlas texture and ONE indirection texture. Each grid is packed by `buildBrickAtlas`; the atlases are stacked along z (a brick's coordinates become global), the
+ * indirection layers likewise (`zOffsets[g]` = the first layer of grid g). Densities are exactly each grid's own atlas lookup (`atlasSetDensityAtIndex`).
+ */
+export function buildBrickAtlasSet(grids: readonly { resolution: readonly [number, number, number]; data: ArrayLike<number> }[]): BrickAtlasSet {
+  const parts = grids.map((g) => buildBrickAtlas(g.resolution, g.data));
+  const dims: [number, number, number] = [Math.max(...parts.map((a) => a.dims[0])), Math.max(...parts.map((a) => a.dims[1])), parts.reduce((s, a) => s + a.dims[2], 0)];
+  const zOffsets = brickAtlasSetOffsets(grids.map((g) => g.resolution)).slice(0, -1);
+  const indDims: [number, number, number] = [Math.max(...parts.map((a) => a.cells[0])), Math.max(...parts.map((a) => a.cells[1])), parts.reduce((s, a) => s + a.cells[2], 0)];
+  if (dims[2] / ATLAS_CELL > 1023 || dims[0] / ATLAS_CELL > 1023 || dims[1] / ATLAS_CELL > 1023) throw new RangeError(`buildBrickAtlasSet: the stacked atlas (${dims.join(' x ')} texels) does not fit the 10-bit atlas coordinates`);
+  const data = new Float32Array(dims[0] * dims[1] * dims[2]);
+  const indirection = new Uint32Array(indDims[0] * indDims[1] * indDims[2]).fill(ATLAS_EMPTY);
+  let bzBase = 0; // atlas bricks (z) before this grid
+  let occupied = 0;
+  parts.forEach((a, g) => {
+    for (let k = 0; k < a.dims[2]; k++) for (let j = 0; j < a.dims[1]; j++) {
+      const src = a.dims[0] * (j + a.dims[1] * k);
+      data.set(a.data.subarray(src, src + a.dims[0]), dims[0] * (j + dims[1] * (k + bzBase * ATLAS_CELL)));
+    }
+    for (let ck = 0; ck < a.cells[2]; ck++) for (let cj = 0; cj < a.cells[1]; cj++) for (let ci = 0; ci < a.cells[0]; ci++) {
+      const v = a.indirection[ci + a.cells[0] * (cj + a.cells[1] * ck)] as number;
+      if (v === ATLAS_EMPTY) continue;
+      const bz = ((v >>> 20) & 1023) + bzBase;
+      indirection[ci + indDims[0] * (cj + indDims[1] * (ck + (zOffsets[g] as number)))] = ((v & 0xfffff) | (bz << 20)) >>> 0;
+    }
+    bzBase += a.bricks[2];
+    occupied += a.occupied;
+  });
+  return { grids: parts, dims, data, indDims, indirection, zOffsets, occupied };
+}
+
+/** The twin of the multi-grid atlas `ptVolDensity` in the index space of grid `g`: `atlasDensityAtIndex` read through the stacked indirection and the merged atlas. */
+export function atlasSetDensityAtIndex(set: BrickAtlasSet, g: number, gx: number, gy: number, gz: number): number {
+  const a = set.grids[g] as BrickAtlas;
+  const fl = [Math.floor(gx), Math.floor(gy), Math.floor(gz)];
+  const fr = [gx - (fl[0] as number), gy - (fl[1] as number), gz - (fl[2] as number)];
+  const c = fl.map((f) => (f + 1) >> 3);
+  if (c.some((v, ax) => v < 0 || v >= (a.cells[ax] as number))) return 0;
+  const pk = set.indirection[(c[0] as number) + set.indDims[0] * ((c[1] as number) + set.indDims[1] * ((c[2] as number) + (set.zOffsets[g] as number)))] as number;
+  if (pk === ATLAS_EMPTY) return 0;
+  const org = [(pk & 1023) * ATLAS_CELL, ((pk >> 10) & 1023) * ATLAS_CELL, ((pk >>> 20) & 1023) * ATLAS_CELL];
+  const loc = fl.map((f, ax) => f - ((c[ax] as number) * BRICK - 1));
+  let acc = 0;
+  for (let k = 0; k < 8; k++) {
+    const di = k & 1, dj = (k >> 1) & 1, dk = (k >> 2) & 1;
+    const v = set.data[(org[0] as number) + (loc[0] as number) + di + set.dims[0] * ((org[1] as number) + (loc[1] as number) + dj + set.dims[1] * ((org[2] as number) + (loc[2] as number) + dk))] as number;
     acc += v * (di ? (fr[0] as number) : 1 - (fr[0] as number)) * (dj ? (fr[1] as number) : 1 - (fr[1] as number)) * (dk ? (fr[2] as number) : 1 - (fr[2] as number));
   }
   return acc;

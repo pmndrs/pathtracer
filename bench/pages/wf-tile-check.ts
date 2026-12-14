@@ -104,7 +104,7 @@ async function render(device: GPUDevice, kernel: PtMegakernel | PtWavefront, spp
 
 async function runCase(name: string, c: Case, o: { spp: number; tol: number; film: [number, number] | null; rows: number[]; paths: number[] }): Promise<void> {
   const scene = getScene(c.scene);
-  const adapter = new PtMegakernelAdapter(c.settings ?? {});
+  const adapter = new PtMegakernelAdapter({ volumeForcedNee: false, volumeEquiangular: false, ...(c.settings ?? {}) }) /* D38: megakernel vs wavefront tiles: no forced / equiangular on either */;
   await adapter.load(scene);
   const mk = adapter.renderer as PtMegakernel;
   const device = adapter.gpuContext!.device;

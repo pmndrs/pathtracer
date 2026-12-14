@@ -7,6 +7,7 @@
  * with a temporal history and no spatial filter; SVGF on the rest). References: OUR plain tracer, same estimator and path length, 256x256 (`refSpp`).
  *
  * Args: scenes=fog,cloud (fog = vol-cornell-fog, forced + equiangular; fogmarch = + march 4; cloud = vol-vdb-wdas-cloud, default estimator)  scenarios=identity,ref,static,moving
+ *       scenarios=bias (V760: stage-by-stage bias, hashed seeds): biasSeeds=8 biasFrames=128 biasCheckpoints=1,4,16,64,128 auto=1 (every scenario: kernel B on the library default instead of an explicit frameMedia: V760)
  *       res=256 maxDepth=12 seeds=1,2  frames=64 checkpoints=1,2,4,8,16,32,64 stableFrom=32  moveDeg=4 moveFrames=32 moveCheckpoints=1,2,4,8,16,32  refSpp=2048 moveRefSpp=1024
  *       refFile=<scene>@<url>,...  moveRefFiles=<scene>@<pose>@<url>,...  alpha=0.1 clip=0  flip=1 upload=1 uploadFrames=4,16
  */
@@ -80,6 +81,13 @@ function panCamera(base: PtLookAtCamera, f: number, frames: number, deg: number)
   return { ...base, target: [base.position[0] + d[0] * c + d[2] * s, base.position[1] + d[1], base.position[2] - d[0] * s + d[2] * c] };
 }
 
+/** lowbias32 (`rtHash32`): spreads consecutive seeds over all 32 bits (CLAUDE.md "Render seeds"). */
+const hashSeed = (v: number): number => {
+  let x = v >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+};
 const lum = (d: Float32Array, i: number, c: number) => 0.2126 * (d[i * c] as number) + 0.7152 * (d[i * c + 1] as number) + 0.0722 * (d[i * c + 2] as number);
 const asImage = (i: Img) => i as unknown as Image;
 
@@ -131,7 +139,7 @@ try {
 
     // ---- identity: plane identity and the guides of a medium first vertex
     if (scenarios.includes('identity')) {
-      const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed: 1, alpha, clip });
+      const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed: 1, alpha, clip, autoSplit: args.auto === '1' });
       track(rig);
       adapterSummary = rig.a!.adapter.gpuContext!.summary;
       const frame2: { viewZ: Float32Array; radiance: Float32Array }[] = [];
@@ -205,7 +213,7 @@ try {
 
     // ---- reference of the static camera
     let staticRef: Img | null = null;
-    if (scenarios.some((s) => ['static', 'ref'].includes(s))) {
+    if (scenarios.some((s) => ['static', 'ref', 'bias'].includes(s))) {
       if (refFiles.has(key)) {
         staticRef = await fetchPfm(refFiles.get(key) as string);
         notes[`${key}_reference`] = `refFile ${refFiles.get(key)}`;
@@ -228,10 +236,11 @@ try {
       metrics[`${key}_edge_fraction`] = fraction;
       const arms: MediaArm[] = ['raw', 'raw-acc', 'svgf-all', 'svgf-split'];
       for (const seed of seeds) {
-        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, trackRaw: true, ...(dn ? { denoiser: dn } : {}) });
+        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, autoSplit: args.auto === '1', trackRaw: true, ...(dn ? { denoiser: dn } : {}) });
         track(rig);
         adapterSummary = rig.a!.adapter.gpuContext!.summary;
         { const o = rig.a!.arm.denoiser.options.diffuse as unknown as Record<string, number>; metrics.dn_atrous = o.atrousIterations as number; metrics.dn_keys = Object.keys(dn ?? {}).length; metrics.dn_s = JSON.stringify((rig.a as any).options.denoiser ?? null).length; metrics.dn_alpha = o.temporalAlpha as number; metrics.dn_sigmaL = o.sigmaLuminance as number; }
+        if (seed === seeds[0]) { const kb = rig.b!.kernel as unknown as { options: { integrator?: Record<string, unknown> } }; const ig = kb.options.integrator ?? {}; notes[`${key}_kernelB`] = { frame: ig.frame, frameMedia: ig.frameMedia, frameEmission: ig.frameEmission, sampler: ig.sampler, emisHist: !!(rig.b!.arm as unknown as { emisHist?: unknown }).emisHist, emissionTemporal: rig.b!.arm.emissionTemporal, autoSplit: args.auto === '1' }; }
         rig.cut();
         for (let f = 1; f <= frames; f++) {
           await rig.frame(baseCam);
@@ -260,6 +269,70 @@ try {
       }
     }
 
+    // ---- V760 bias hunt: which stage of the split chain loses the 2-3 % (static camera, hashed seeds, many frames)
+    if (scenarios.includes('bias')) {
+      const ref = staticRef as Img;
+      const sumRgb = (img: { data: Float32Array }, sub?: { data: Float32Array }) => {
+        let t = 0;
+        const n = W * H;
+        for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) t += (img.data[i * 4 + c] as number) - (sub ? (sub.data[i * 4 + c] as number) : 0);
+        return t / (n * 3);
+      };
+      let refMean = 0;
+      for (let i = 0; i < W * H; i++) for (let c = 0; c < 3; c++) refMean += ref.data[i * ref.channels + c] as number;
+      refMean /= W * H * 3;
+      const series: Record<string, number[][]> = { raw: [], emission: [], emissionT: [], restRaw: [], restDen: [], denoised: [] };
+      const biasSeeds = numberArg(args, 'biasSeeds', 8);
+      const biasFrames = numberArg(args, 'biasFrames', 128);
+      const biasCps = (args.biasCheckpoints ?? '1,4,16,64,128').split(',').map(Number).filter((f) => f <= biasFrames);
+      for (let si = 0; si < biasSeeds; si++) {
+        const seed = hashSeed(31000 + si);
+        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, kernels: ['split'], autoSplit: args.auto === '1', ...(dn ? { denoiser: dn } : {}) });
+        track(rig);
+        if (si === 0) notes[`${key}_bias_kernel_frameMedia`] = args.auto === '1' ? 'library default (frameMedia omitted)' : 'explicit frameMedia: true';
+        rig.cut();
+        const row: Record<string, number[]> = { raw: [], emission: [], emissionT: [], restRaw: [], restDen: [], denoised: [] };
+        for (let f = 1; f <= biasFrames; f++) {
+          await rig.frame(baseCam);
+          if (!biasCps.includes(f) && f % 4 !== 0 && f > 8) { for (const d of await rig.device()) await d.queue.onSubmittedWorkDone(); continue; }
+          const st = await rig.stages();
+          row.raw!.push(sumRgb(st.raw));
+          row.emission!.push(sumRgb(st.emission));
+          row.emissionT!.push(sumRgb(st.emissionTemporal));
+          row.restRaw!.push(sumRgb(st.raw, st.emission));
+          row.restDen!.push(sumRgb(st.denoised, st.emissionTemporal));
+          row.denoised!.push(sumRgb(st.denoised));
+        }
+        for (const k of Object.keys(series)) series[k]!.push(row[k] as number[]);
+        rig.destroy();
+      }
+      // frame index of the i-th stored sample
+      const idx: number[] = [];
+      for (let f = 1; f <= biasFrames; f++) if (biasCps.includes(f) || f % 4 === 0 || f <= 8) idx.push(f);
+      const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+      const se = (a: number[]) => { const m = mean(a); return Math.sqrt(a.reduce((x, y) => x + (y - m) * (y - m), 0) / Math.max(1, a.length - 1) / a.length); };
+      // zero lines: the unfiltered stages' mean over every frame and seed (unbiased by construction: the kernel's own samples)
+      const zero = (k: string) => mean(series[k]!.flatMap((r) => r));
+      metrics[`${key}_bias_ref_mean`] = refMean;
+      for (const k of ['raw', 'emission', 'restRaw']) metrics[`${key}_bias_zero_${k}`] = zero(k);
+      metrics[`${key}_bias_raw_vs_ref`] = zero('raw') / refMean - 1;
+      metrics[`${key}_bias_raw_vs_ref_se`] = se(series.raw!.map(mean)) / refMean;
+      for (const f of biasCps) {
+        const j = idx.indexOf(f);
+        const at = (k: string) => series[k]!.map((r) => r[j] as number);
+        const pre = `${key}_bias_f${f}`;
+        metrics[`${pre}_emissionT_vs_emission`] = mean(at('emissionT')) / zero('emission') - 1;
+        metrics[`${pre}_emissionT_vs_emission_se`] = se(at('emissionT')) / zero('emission');
+        metrics[`${pre}_restDen_vs_restRaw`] = mean(at('restDen')) / zero('restRaw') - 1;
+        metrics[`${pre}_restDen_vs_restRaw_se`] = se(at('restDen')) / zero('restRaw');
+        metrics[`${pre}_denoised_vs_raw`] = mean(at('denoised')) / zero('raw') - 1;
+        metrics[`${pre}_denoised_vs_raw_se`] = se(at('denoised')) / zero('raw');
+        metrics[`${pre}_denoised_vs_ref`] = mean(at('denoised')) / refMean - 1;
+        // the raw stage of THIS frame (1 spp, mean over seeds): the noise floor of the zero line
+        metrics[`${pre}_raw_vs_zero`] = mean(at('raw')) / zero('raw') - 1;
+      }
+    }
+
     // ---- slow pan
     if (scenarios.includes('moving')) {
       const poses = [...new Set([...moveCheckpoints, ...moveCheckpoints.filter((c) => c > 1 && c >= moveFrames / 4).map((c) => c - 1)])].sort((a, b) => a - b);
@@ -277,7 +350,7 @@ try {
       }
       const arms: MediaArm[] = ['raw', 'svgf-all', 'svgf-split'];
       for (const seed of seeds) {
-        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip });
+        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, autoSplit: args.auto === '1' });
         track(rig);
         rig.cut();
         const prev = new Map<MediaArm, Img>();

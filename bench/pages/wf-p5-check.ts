@@ -28,6 +28,9 @@ import { getArgs, numberArg, reportError, reportResult, summarizeAdapter } from 
 import { getScene } from '../scenes/index.ts';
 import { PtMegakernelAdapter, type PtAdapterSettings } from '../adapters/pt-megakernel/index.ts';
 
+/** D38: the library default is forced + equiangular on the megakernel; the wavefront has neither, so the per-pixel parity check pins the megakernel to the plain estimator (a case may still ask for them: it then fails the check by design). */
+const PLAIN_MEDIA: PtAdapterSettings = { volumeForcedNee: false, volumeEquiangular: false };
+
 let adapterSummary: AdapterSummary | null = null;
 const deviceErrors: string[] = [];
 const problems: string[] = [];
@@ -92,6 +95,14 @@ const CASES: Record<string, Case> = {
   'vol-grid-cloud-stoch': { scene: 'vol-grid-cloud', settings: { volumeDensityFilter: 'stochastic' } },
   'vol-grid-cloud-stoch-brick': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeTrRoulette: true, volumeDensityFilter: 'stochastic' } },
   'vol-grid-cloud-stoch-atlas': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeGridFormat: 'r16float', volumeGridLayout: 'atlas', volumeDensityFilter: 'stochastic' } },
+  // P5.v11: two density grids (48^3 cloud, 32x64x32 smoke) through one brick atlas; the megakernel and the wavefront must read the same stacked atlas
+  'vol-two-grids-atlas': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas' } },
+  // the multi-grid kernel with one grid's medium switched off (`volumeDisable`: its box becomes a plain interface) against the single-grid kernel of the scene without that grid: grid 0 and grid 1 (a non-zero indirection layer and atlas brick offset) each alone
+  'vol-two-grids-cloud-alone': { scene: 'vol-two-grids-cloud', settings: { volumeGridLayout: 'atlas' } },
+  'vol-two-grids-plume-alone': { scene: 'vol-two-grids-plume', settings: { volumeGridLayout: 'atlas' } },
+  'vol-two-grids-only-cloud': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas', volumeDisable: ['plume'] }, vs: 'vol-two-grids-cloud-alone' },
+  'vol-two-grids-only-plume': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas', volumeDisable: ['cloud'] }, vs: 'vol-two-grids-plume-alone' },
+  'vol-two-grids-atlas-stoch': { scene: 'vol-two-grids', settings: { volumeGridLayout: 'atlas', volumeDensityFilter: 'stochastic' } },
   'vol-grid-cloud-atlas': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeGridFormat: 'r16float', volumeGridLayout: 'atlas' } },
   // V5.2: `volumes.outputs` on the wavefront: the three tail planes (orders 0-1 + primary transmittance, standard error, first-scatter distance + fraction) are compared as well as the beauty
   'vol-grid-cloud-outputs': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeOutputs: true } },
@@ -105,6 +116,29 @@ const CASES: Record<string, Case> = {
   'vol-cornell-smoke-d2-frame': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frame: true }, vs: 'vol-cornell-smoke-d2' },
   'vol-cornell-smoke-d2-frame-none': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frame: true, frameEmission: 'none' } },
   'vol-cornell-smoke-d2-frame-primary': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frame: true, frameEmission: 'primary' } },
+  // V741: the forced / equiangular / march in-scatter estimate (V4.1, V4.2, V7.1) and its grid forms (V4.4, V740) run in the wavefront's intersect kernel
+  'vol-lamp-fog-forced': { scene: 'vol-lamp-fog', settings: { volumeForcedNee: true } },
+  'vol-lamp-fog-equi': { scene: 'vol-lamp-fog', settings: { volumeEquiangular: true } },
+  'vol-lamp-fog-equi-march4': { scene: 'vol-lamp-fog', settings: { volumeEquiangular: true, volumeMarch: 4 } },
+  'vol-cornell-smoke-forced': { scene: 'vol-cornell-smoke', settings: { volumeForcedNee: true } },
+  'vol-lamp-fog-grid-forced-g': { scene: 'vol-lamp-fog-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true } },
+  'vol-lamp-fog-grid-forced-nog': { scene: 'vol-lamp-fog-grid', settings: { volumeForcedNee: true } },
+  'vol-lamp-fog-grid-equi-g': { scene: 'vol-lamp-fog-grid', settings: { volumeEquiangular: true, volumeForcedGrid: true } },
+  'vol-lamp-fog-grid-equi-gd': { scene: 'vol-lamp-fog-grid', settings: { volumeEquiangular: true, volumeForcedGrid: true, volumeGridProposal: 'density' } },
+  'vol-lamp-fog-grid-equi-march4-g': { scene: 'vol-lamp-fog-grid', settings: { volumeEquiangular: true, volumeForcedGrid: true, volumeMarch: 4 } },
+  'vol-cornell-smoke-grid-equi-gd': { scene: 'vol-cornell-smoke-grid', settings: { volumeEquiangular: true, volumeForcedGrid: true, volumeGridProposal: 'density' } },
+  'vol-cornell-smoke-grid-forced-g': { scene: 'vol-cornell-smoke-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true } },
+  'vol-cornell-smoke-grid-equi-g': { scene: 'vol-cornell-smoke-grid', settings: { volumeEquiangular: true, volumeForcedGrid: true } },
+  'vol-cornell-smoke-grid-plain': { scene: 'vol-cornell-smoke-grid' },
+  'cgl-forced-g': { scene: 'vol-cornell-smoke-grid-lift', settings: { volumeForcedNee: true, volumeForcedGrid: true } },
+  'cgl-equi-gd': { scene: 'vol-cornell-smoke-grid-lift', settings: { volumeEquiangular: true, volumeForcedGrid: true, volumeGridProposal: 'density' } },
+  'cgl-equi-march4-g': { scene: 'vol-cornell-smoke-grid-lift', settings: { volumeEquiangular: true, volumeForcedGrid: true, volumeMarch: 4 } },
+  'cg-d1': { scene: 'vol-cornell-smoke-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true, maxDepth: 1, rrStartDepth: 0 } },
+  'cg-d2': { scene: 'vol-cornell-smoke-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true, maxDepth: 2, rrStartDepth: 0 } },
+  'cg-d3': { scene: 'vol-cornell-smoke-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true, maxDepth: 3, rrStartDepth: 0 } },
+  'vol-grid-cloud-forced-g': { scene: 'vol-grid-cloud', settings: { volumeForcedNee: true, volumeForcedGrid: true } },
+  'vol-grid-cloud-brick-equi-gd': { scene: 'vol-grid-cloud', settings: { volumeEquiangular: true, volumeForcedGrid: true, volumeGridProposal: 'density', volumeMajorant: 'brick', volumeTrRoulette: true } },
+  'vol-nested-absorb-stack-forced': { scene: 'vol-nested-absorb', settings: { volumeStack: true, volumeForcedNee: true } },
   'vol-grid-cloud-r8': { scene: 'vol-grid-cloud', settings: { volumeMajorant: 'brick', volumeGridFormat: 'r8unorm' } },
   // spectral transport
   cornell: { scene: 'cornell', settings: SPECTRAL },
@@ -236,7 +270,7 @@ const med = (v: number[]): number => [...v].sort((x, y) => x - y)[Math.floor(v.l
 
 async function runCase(name: string, c: Case, variants: string[], o: { spp: number; tol: number; timing: boolean; rounds: number; packing: 'packed' | 'split'; control: boolean }): Promise<void> {
   const scene = getScene(c.scene);
-  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...(c.settings ?? {}) });
+  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...PLAIN_MEDIA, ...(c.settings ?? {}) });
   await adapter.load(scene);
   const mk = adapter.renderer as PtMegakernel;
   const device = adapter.gpuContext!.device;
@@ -245,7 +279,7 @@ async function runCase(name: string, c: Case, variants: string[], o: { spp: numb
   const ref = (await mk.readImage()).data;
   if (o.control) {
     // control: the SAME megakernel text compiled for the other scene copy packing is mathematically identical code with different compiler contraction; its disagreement with the first is the floor of "per pixel"
-    const other = new PtMegakernelAdapter({ scenePacking: o.packing === 'packed' ? 'split' : 'packed', ...(c.settings ?? {}) });
+    const other = new PtMegakernelAdapter({ scenePacking: o.packing === 'packed' ? 'split' : 'packed', ...PLAIN_MEDIA, ...(c.settings ?? {}) });
     await other.load(scene);
     const mk2 = other.renderer as PtMegakernel;
     await render(other.gpuContext!.device, mk2, o.spp);
@@ -258,7 +292,7 @@ async function runCase(name: string, c: Case, variants: string[], o: { spp: numb
   }
   if (c.vs) {
     const vc = CASES[c.vs] as Case;
-    const other = new PtMegakernelAdapter({ scenePacking: o.packing, ...(vc.settings ?? {}) });
+    const other = new PtMegakernelAdapter({ scenePacking: o.packing, ...PLAIN_MEDIA, ...(vc.settings ?? {}) });
     await other.load(getScene(vc.scene));
     const mk2 = other.renderer as PtMegakernel;
     await render(other.gpuContext!.device, mk2, o.spp);

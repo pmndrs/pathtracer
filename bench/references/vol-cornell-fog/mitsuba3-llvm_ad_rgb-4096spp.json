@@ -3,8 +3,9 @@
   "renderer": "mitsuba3-llvm_ad_rgb",
   "version": "mitsuba 3.9.1",
   "spp": 4096,
-  "seconds": 126.85,
-  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-IvSRW7/scene.xml bench/references/vol-cornell-fog/mitsuba3-llvm_ad_rgb-4096spp.pfm llvm_ad_rgb 4096",
+  "seed": 0,
+  "seconds": 146.22,
+  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-45aaJu/scene.xml bench/references/vol-cornell-fog/mitsuba3-llvm_ad_rgb-4096spp.pfm llvm_ad_rgb 4096",
   "settings": {
     "maxDepth": 32,
     "rrStartDepth": null,
@@ -19,12 +20,13 @@
     "max_depth": 33,
     "sampler": "multijitter",
     "filter": "box 0.5",
-    "renderSeconds": 126.63170790672302,
+    "renderSeconds": 145.96221280097961,
     "spectral": false
   },
   "approximations": [
     "mitsuba: absorption-only interior media use the `volpath` integrator (same max_depth and rr_depth rules as `path`); homogeneous medium with sigma_t = -ln(T)/depth per RGB channel (written as scale = max sigma and rgb = sigma / max sigma, because an `rgb` medium value must lie in [0, 1]), albedo 0.",
-    "mitsuba: participating media use `volpath` (max_depth = ours + 1); homogeneous media are written as scale x rgb (rgb must lie in [0, 1]); grids are `heterogeneous` media with a `.vol` gridvolume (grey sigma_t, trilinear, clamp outside: the scene keeps a zero border so it matches pbrt)."
+    "mitsuba: participating media use `volpath` (max_depth = ours + 1); homogeneous media are written as scale x rgb (rgb must lie in [0, 1]); grids are `heterogeneous` media with a `.vol` gridvolume (grey sigma_t, trilinear, clamp outside: the scene keeps a zero border so it matches pbrt).",
+    "mitsuba: emitter 'light' in a scene with media is a null-BSDF emitter plus a copy of the mesh 1 mm behind it carrying the real BSDF (Mitsuba 3.9.1 volpath: an emitter shape with a real BSDF occludes its own shadow rays after a medium boundary crossing, -33% on vol-cornell-fog; V755)."
   ],
   "host": {
     "hostname": "Denniss-MacBook-Pro.local",
@@ -32,5 +34,5 @@
     "cpus": 18,
     "cpuModel": "Apple M5 Pro"
   },
-  "date": "2026-11-23T04:34:41.225Z"
+  "date": "2026-12-11T20:16:42.723Z"
 }

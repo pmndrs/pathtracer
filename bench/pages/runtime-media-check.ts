@@ -60,7 +60,7 @@ try {
   const spp = numberArg(args, 'spp', 8);
   const tol = numberArg(args, 'tol', 1e-5);
   for (const name of (args.cases ?? 'vol-grid-cloud,vol-cornell-smoke,vol-cl-sph-hg2-a99-t50').split(',')) {
-    const adapter = new PtMegakernelAdapter({});
+    const adapter = new PtMegakernelAdapter({ volumeForcedNee: false, volumeEquiangular: false }) /* D38: the plain estimator (runtime params are checked against the static kernel) */;
     await adapter.load(getScene(name));
     const device = adapter.gpuContext!.device;
     const v00 = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: any } } }).lastKernelOptions.integrator.volumes;

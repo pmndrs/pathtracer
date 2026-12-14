@@ -18,7 +18,7 @@ import type { PtBsdfOptions } from '../bsdf/bsdf.ts';
 import type { PtBlueNoiseOptions, PtBlueNoiseShift, PtSamplerKind } from './dimensions.ts';
 import { PT_COUNTER, ptHookVertexExpr, ptHookWantsRadiance, type PtHooksOptions } from './outputs-wgsl.ts';
 import { ptForcedNeeWgsl, ptMarchCount } from '../volume/forced-wgsl.ts';
-import { ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
+import { PT_DENSITY_BINS, ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
 import { ptVolPhaseSampleWgsl, ptVolumeHasGrid, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
 import { ptMediumStackPack, ptMediumsEmit, type PtVolumeOptions } from '../volume/volume.ts';
 import { ptSpectralWgsl, resolveSpectralOptions, type PtSpectralOptions, type ResolvedSpectralOptions } from '../spectral/spectral-wgsl.ts';
@@ -54,7 +54,9 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
   /**
    * With `frame`, `volumes` and a `frameEmission` other than 'none' (V7.4, docs/internal/design/volumes-plan.md): the camera ray's own single scattering (the forced / equiangular / march estimate of the camera segment and a
    * first-vertex collision's NEE, i.e. the orders 0-1 light of the medium) goes to the emission plane (plane 6, noise-free of the demodulation, added back AFTER the filter) instead of the demodulated diffuse plane. A chain can then
-   * accumulate it over time without a spatial filter and run SVGF on the multiple scattering only. Default false: the kernel text is unchanged.
+   * accumulate it over time without a spatial filter and run SVGF on the multiple scattering only.
+   * Default (V760): ON when `frame` and `volumes` are on, and the emission plane exists; without `frame` / `volumes` the kernel text is unchanged. An explicit `false` keeps the old
+   * scatter-point guides, which make SVGF unusable on fog (relMSE 6.6 against 0.007 split on vol-cornell-fog): only for A/B runs. Megakernel only: the wavefront ignores the flag (its frame + media path is the old one).
    */
   frameMedia?: boolean;
   /**
@@ -448,6 +450,12 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
     const marchN = ptMarchCount(o.volumes ?? undefined);
     if ((o.volumes.forcedNee || o.volumes.equiangular || marchN > 1) && o.nee === false) throw new Error('integrator.volumes.forcedNee / equiangular needs integrator.nee');
     if (o.volumes.forcedGrid && !(o.volumes.forcedNee || o.volumes.equiangular || marchN > 1)) throw new Error('integrator.volumes.forcedGrid needs forcedNee, equiangular or marchSamples (it extends their forced estimate to grid media, V4.4)');
+    if (o.volumes.gridProposal === 'density') {
+      if (!o.volumes.forcedGrid || !o.volumes.equiangular) throw new Error("integrator.volumes.gridProposal 'density' needs forcedGrid and equiangular (it replaces the equiangular half of the forced estimate on grid segments, V740)");
+      if (marchN > 1) throw new Error("integrator.volumes.gridProposal 'density' cannot be combined with marchSamples > 1");
+      const bins = o.volumes.gridProposalBins ?? PT_DENSITY_BINS;
+      if (!Number.isInteger(bins) || bins < 2 || bins > 32) throw new RangeError(`integrator.volumes.gridProposalBins must be an integer in [2, 32], got ${bins}`);
+    }
     if (o.volumes.guiding === 'vspg') {
       if (o.volumes.outputs) throw new Error("integrator.volumes.guiding 'vspg' cannot be combined with integrator.volumes.outputs (both live in the accumulator tail)");
       if (o.aovs) throw new Error("integrator.volumes.guiding 'vspg' cannot be combined with integrator.aovs (both live in the accumulator tail)");
@@ -500,7 +508,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   }
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && o.frameMedia), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, secondaryRis, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && (o.frameMedia ?? (o.frameEmission ?? 'mirror') !== 'none')), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, secondaryRis, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -1107,7 +1115,7 @@ ${restir ? `@group(2) @binding(${PT_RESTIR_SHADE_BINDING}) var<storage, read> pt
 ` : ''}
 ${spec ? `${ptSpectralWgsl(spec)}\n` : ''}${ptCommonHeadWgsl(o)}
 
-${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(counters && mask ? { ...o, alphaCounters: true } : o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
+${maskShadow || shadowWeightedScene || (o.restir && mask) ? ptVisibleMaskedWgsl(counters && mask ? { ...o, alphaCounters: true } : o) : ''}${shadowWeighted ? ptShadowWeightWgsl(o) : ''}${PT_MIS_WGSL}${vol ? ptVolumeWgsl(o.volumes!) : ''}${forced && !equi ? ptForcedNeeWgsl(marchN, fgrid) : ''}${equi ? ptEquiangularWgsl(marchN, fgrid, fgrid && o.volumes!.gridProposal === 'density' ? (o.volumes!.gridProposalBins ?? PT_DENSITY_BINS) : 0) : ''}${forced && volOut ? 'var<private> ptVoLate: vec3f;\n' : ''}
 ${restir ? `
 ${PT_RESTIR_UNPACK_WGSL}
 

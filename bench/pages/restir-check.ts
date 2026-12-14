@@ -110,6 +110,30 @@ async function accumulate(ctx: Ctx, k: PtMegakernel, n: number, seed: number): P
   return image(k);
 }
 
+/**
+ * V750 (`frame=1` of `biasscan`): the kernels under test run `integrator.frame` (real-time frame mode: one sample per `encode`, the accumulator holds the LAST frame only, the sample index is the frame
+ * index). The image is the mean of the per-frame read-backs, summed in f64 here (a 128^2 film reads back in about a millisecond; never in a timed region).
+ */
+async function accumulateFrames(ctx: Ctx, k: PtMegakernel, n: number, seed: number): Promise<Image> {
+  await reset(ctx, k, seed);
+  let sum: Float64Array | null = null;
+  let out: Image | null = null;
+  for (let t = 0; t < n; t++) {
+    const enc = ctx.device.createCommandEncoder();
+    k.encode(enc, 1);
+    ctx.device.queue.submit([enc.finish()]);
+    await ctx.device.queue.onSubmittedWorkDone();
+    const img = await image(k);
+    sum ??= new Float64Array(img.data.length);
+    for (let i = 0; i < sum.length; i++) sum[i]! += img.data[i] as number;
+    out ??= img;
+  }
+  const o = out as Image;
+  const data = new Float32Array((sum as Float64Array).length);
+  for (let i = 0; i < data.length; i++) data[i] = ((sum as Float64Array)[i] as number) / n;
+  return { width: o.width, height: o.height, channels: 4, data };
+}
+
 const NEE: PtIntegratorOptions = {};
 const rs = (o: PtRestirOptions): PtIntegratorOptions => ({ restir: o });
 
@@ -234,6 +258,8 @@ async function checkBiasScan(name: string, frameCount: number, refFrames: number
     }
     return { border: (sums[0] as number) / (sums[1] as number) - 1, interior: (sums[2] as number) / (sums[3] as number) - 1 };
   };
+  const frameMode = args0.frame === '1';
+  const acc = (k: PtMegakernel, n: number, seed: number): Promise<Image> => (frameMode ? accumulateFrames(ctx, k, n, seed) : accumulate(ctx, k, n, seed));
   const neeBias: number[] = [];
   const neeBorder: number[] = [];
   const neeInterior: number[] = [];
@@ -249,15 +275,24 @@ async function checkBiasScan(name: string, frameCount: number, refFrames: number
   log(`${p}__nee_relbias_se`, nb.se);
   log(`${p}__nee_border_relbias_mean`, stats(neeBorder).mean);
   log(`${p}__nee_interior_relbias_mean`, stats(neeInterior).mean);
+  if (frameMode) {
+    // the zero line of frame mode itself: plain NEE built with `frame: true`, same seeds as the modes
+    const neeF = await makeKernel(ctx, { frame: true });
+    const nf: number[] = [];
+    for (let s = 0; s < seeds; s++) nf.push(cmp(await acc(neeF, frameCount, hashSeed(2000 + s)), ref).relBias);
+    const st = stats(nf);
+    log(`${p}__nee_frame_relbias_mean`, st.mean);
+    log(`${p}__nee_frame_relbias_se`, st.se);
+  }
   for (const mode of modes(m, k, radius, hasMedia(ctx)).filter((x) => (x.name.endsWith('unb') || x.name === 'ris') && (!only || only.includes(x.name)))) {
-    const kernel = await makeKernel(ctx, mode.integrator);
+    const kernel = await makeKernel(ctx, frameMode ? { ...mode.integrator, frame: true } : mode.integrator);
     const v: number[] = [];
     const vBorder: number[] = [];
     const vInterior: number[] = [];
     const blk = new Float64Array(32 * 32);
     const blkRef = new Float64Array(32 * 32);
     for (let s = 0; s < seeds; s++) {
-      const img = await accumulate(ctx, kernel, frameCount, hashSeed(2000 + s));
+      const img = await acc(kernel, frameCount, hashSeed(2000 + s));
       v.push(cmp(img, ref).relBias);
       const bd = band(img);
       vBorder.push(bd.border);

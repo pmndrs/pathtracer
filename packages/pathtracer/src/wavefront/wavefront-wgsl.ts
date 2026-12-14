@@ -32,7 +32,9 @@ import { PT_RESTIR_OCT_WGSL, PT_RESTIR_SHADE_BINDING, PT_RESTIR_UNPACK_WGSL } fr
 import { PT_RESTIR_GI_SHADE_BINDING, ptRestirGiShadeWgsl } from '../restir/restir-gi-wgsl.ts';
 import { ptSpectralWgsl } from '../spectral/spectral-wgsl.ts';
 import { ptMediumStackPack, ptMediumsEmit } from '../volume/volume.ts';
-import { ptVolPhaseEvalExpr, ptVolPhaseSampleWgsl, ptVolumeRatioShadows, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
+import { PT_DENSITY_BINS, ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
+import { ptForcedNeeWgsl, ptMarchCount } from '../volume/forced-wgsl.ts';
+import { ptVolPhaseEvalExpr, ptVolPhaseSampleWgsl, ptVolumeHasGrid, ptVolumeRatioShadows, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
 import { ptTripFlushWgsl } from '../integrator/trip-log.ts';
 import { PTWF_ARGS_MAIN, PTWF_ARGS_PRIMARY, PTWF_ARGS_REFILL, PTWF_ARGS_SHADOW, PTWF_COUNT_IDLE, PTWF_COUNT_PRIMARY, PTWF_INIT, PTWF_QUEUE_REGION_PRIMARY, PTWF_START_ITER, PTWF_STRIDE, PTWF_TRIP_WORD, PTWF_WORKGROUP } from './layout.ts';
 
@@ -43,10 +45,14 @@ export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
   // `integrator.spectral` (the wavelengths are recomputed from pixel and sample in shade; one hero bit in the path state) run on the wavefront.
   // P4.1b: `sampler: 'bluenoise'` and `integrator.frame` run on the wavefront (the frame planes live in the accumulation buffer's tail, like the AOVs: the two cannot be combined).
   if (o.cameraJitter === 'engine') return "integrator.cameraJitter 'engine' (the engine-owned camera jitter is megakernel only)";
-  if (o.volumes?.equiangular) return 'integrator.volumes.equiangular (equiangular distance sampling builds on the forced NEE, megakernel only: V4.1)';
   if (o.volumes?.guiding === 'vspg') return "integrator.volumes.guiding 'vspg' (volume scattering probability guiding is megakernel only: V4.3)";
-  if (o.volumes?.marchSamples && o.volumes.marchSamples > 1) return 'integrator.volumes.marchSamples (stratified march estimate builds on the forced NEE, megakernel only: V7.1)';
-  if (o.volumes?.forcedNee) return 'integrator.volumes.forcedNee (forced in-scatter NEE is megakernel only: V4.2)';
+  // V741: forced / equiangular / march NEE (V4.1, V4.2, V7.1, V4.4, V740) run in the INTERSECT kernel (inline shadow ray, the megakernel's own estimator text); what the megakernel routes elsewhere is refused.
+  if (ptwfForcedNee(o)) {
+    if (o.volumes!.outputs) return 'integrator.volumes.forcedNee / equiangular / marchSamples with integrator.volumes.outputs (V7.3: the order-0-1 capture of the forced estimate is megakernel only)';
+    if (o.spectral) return 'integrator.volumes.forcedNee / equiangular / marchSamples with integrator.spectral (the forced estimate adds RGB light; megakernel only)';
+    if (o.frame) return 'integrator.volumes.forcedNee / equiangular / marchSamples with integrator.frame (V7.4: the camera segment goes to the emission plane; megakernel only)';
+    if (o.sampler === 'bluenoise') return "integrator.volumes.forcedNee / equiangular / marchSamples with sampler 'bluenoise' (the intersect kernel has no blue-noise binding)";
+  }
   if (o.frame && o.aovs) return 'integrator.frame with integrator.aovs (both live in the tail of the accumulation buffer; the real-time mode has no AOVs)';
   if (o.restir && o.alphaMask) return "integrator.restir with alpha MASK (the megakernel tests reservoir visibility with the exact cutout walk; the wavefront's shadow kernel follows the shadow policy)";
   if (o.restir && o.restirShared) return 'integrator.restir.sharedHit (the shared primary hit joins the wavefront camera kernel: TASKS P4.2a follow-up)';
@@ -54,6 +60,22 @@ export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
   if (o.restir && o.volumes) return 'integrator.restir with integrator.volumes (V5.4: megakernel only; the shadow kernel has no reservoir transmittance path)';
   if (o.cutoutLod === 'primary') return "integrator.cutoutLod 'primary' (P5.4b: the intersect kernel decides cutouts with the cone footprint at every depth; megakernel only)";
   return null;
+}
+
+/**
+ * V741: the forced in-scatter estimate on the wavefront (null when the options have none). Its text is the megakernel's (`ptForcedNeeWgsl` / `ptEquiangularWgsl`), called from the intersect kernel's
+ * free-flight loop for each medium segment, so a path draws exactly the same numbers in both schedulers; `fHomog` says which segments take it (grid ones only with `forcedGrid`), and the scatter
+ * vertex of such a segment skips its own light sample in the shade kernel.
+ */
+export function ptwfForcedNee(o: ResolvedIntegratorOptions): { fn: string; wgsl: string; fgrid: boolean } | null {
+  const v = o.volumes;
+  if (!v) return null;
+  const equi = !!v.equiangular;
+  const marchN = ptMarchCount(v);
+  if (!(v.forcedNee || equi || marchN > 1)) return null;
+  const fgrid = !!v.forcedGrid && ptVolumeHasGrid(v);
+  const density = fgrid && v.gridProposal === 'density' ? (v.gridProposalBins ?? PT_DENSITY_BINS) : 0;
+  return equi ? { fn: 'ptVolEquiNee', wgsl: ptEquiangularWgsl(marchN, fgrid, density), fgrid } : { fn: 'ptVolForcedNee', wgsl: ptForcedNeeWgsl(marchN, fgrid), fgrid };
 }
 
 /** Scheduling variants of the kernels (P3.2). `refill`: a finished path starts the slot's next sample inline; `layers`: slots per pixel (needs `refill`). */
@@ -439,13 +461,15 @@ function ptwfIntersectVolWgsl(o: ResolvedIntegratorOptions, wf: PtwfConfig): str
   const fr = !!o.frame;
   const frEmit = fr && emissive;
   const frPure = o.frameEmission === 'mirror' ? '!st.impure' : 'false';
+  const fo = ptwfForcedNee(o); // V741: the forced estimate of each medium segment, inline
+  const sd = !!v.separateDepth;
   return /* wgsl */ `
 ${PT_PARAMS_WGSL}
-${bindings(vo || emissive ? ['params', 'accum', 'state', 'hit', 'count', 'queue'] : ['params', 'state', 'hit', 'count', 'queue'])}
+${bindings(vo || emissive || fo ? ['params', 'accum', 'state', 'hit', 'count', 'queue'] : ['params', 'state', 'hit', 'count', 'queue'])}
 ${ptCommonHeadWgsl(o)}
 ${PT_MIS_WGSL}
-${ptVolumeWgsl(v, vo ? ['seedOf', 'bind', 'tables', 'density', 'flight', 'tr', 'outputsMarch'] : ['seedOf', 'bind', 'tables', 'density', 'flight'])}
-${frEmit ? `${ptFrameAddWgsl()}\n` : ''}${commonWgsl(wf)}${stateWgsl(o)}${vo ? `
+${ptVolumeWgsl(v, fo ? ['seedOf', 'bind', 'tables', 'hg', 'density', 'flight', 'tr', 'nee'] : vo ? ['seedOf', 'bind', 'tables', 'density', 'flight', 'tr', 'outputsMarch'] : ['seedOf', 'bind', 'tables', 'density', 'flight'])}
+${fo ? `${fo.wgsl}\n` : ''}${frEmit ? `${ptFrameAddWgsl()}\n` : ''}${commonWgsl(wf)}${stateWgsl(o)}${vo ? `
 // the sampler's pixel seed (\`ptPixelSeed\`: rtHash32 of the pixel and the seed), which the walk-only intersect module does not carry
 fn ptwfVoHash(x0: u32) -> u32 {
     var x = x0;
@@ -470,7 +494,14 @@ fn ptwfIntersect(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_in
     ptVolState = st.volState;
     var ray = RtRay(st.origin, 0.0, st.dir, PT_FAR);
     var med = st.med;
-${vo ? `    if (iter == 0u) {
+${fo ? `    let maxDepth = ptParams.limits.x;
+${sd ? `    let maxVolDepth = bitcast<u32>(ptParams.forward.w);
+` : ''}${wf.refill ? `    let sampleIndex = (u32(ptAccum[path].w) - 1u) * PTWF_LAYERS + path / (ptParams.dims.x * ptParams.dims.y);
+    let pixel = path % (ptParams.dims.x * ptParams.dims.y);
+    let pixelSeed = ptPixelSeed(pixel % ptParams.dims.x, ${fyOf(wf, 'pixel / ptParams.dims.x')}, ptParams.dims.w);
+` : `    let sampleIndex = ptParams.dims.z;
+    let pixelSeed = ptPixelSeed(path % ptParams.dims.x, ${fyOf(wf, 'path / ptParams.dims.x')}, ptParams.dims.w);
+`}` : ''}${vo ? `    if (iter == 0u) {
         let px = path % ptParams.dims.x;
         let py = ${fyOf(wf, 'path / ptParams.dims.x')};
         ptVoBegin(ray, med, ptwfVoHash(px ^ ptwfVoHash(py ^ ptParams.dims.w)), ptParams.dims.z);
@@ -486,7 +517,14 @@ ${fr ? `    var fbT = 0.0;
         hit = rtClosest(ray, RT_MASK_ALL);
         if (${skMed('med')} != 0u) {
             let segMax = select(PT_FAR, hit.t, hit.t >= 0.0) + back;
-            let ev = ptVolSample(${skMed('med')}, ray.origin - ray.direction * back, ray.direction, segMax, &st.beta);
+${fo ? `            // V741: forced in-scatter NEE of this segment (the megakernel's, before the segment is tracked; the scatter below then skips its own light sample).
+${sk ? `            ptVolCurSt = med;
+` : ''}${fo.fgrid ? `            let fHomog = PT_NEE;
+` : `            let fHomog = ptVolMedium(${skMed('med')}).info.x == 0.0 && PT_NEE;
+`}            if (fHomog && ${sd ? 'st.mdepth < maxVolDepth' : 'st.depth < maxDepth'}) {
+                ptAccum[path] = ptAccum[path] + vec4f(st.beta * ${fo.fn}(${skMed('med')}, ray.origin - ray.direction * back, ray.direction, segMax, pixelSeed, sampleIndex, st.depth), 0.0);
+            }
+` : ''}            let ev = ptVolSample(${skMed('med')}, ray.origin - ray.direction * back, ray.direction, segMax, &st.beta);
 ${frEmit ? `            let fe = ptVolEmitTake();
             ptAccum[path] = ptAccum[path] + vec4f(fe, 0.0);
             fE += fe;
@@ -925,6 +963,7 @@ ${ind}ptwfQueue[2u * n + ss] = path;
     const geo = seen ? 'true, false, -ray.direction, -dot(pm - ptParams.origin.xyz, normalize(ptParams.forward.xyz)), ptFrameMotion(pm), 1.0, ptVolMedium(curMed).albedo, vec3f(1.0)' : 'false, false, vec3f(0.0), 0.0, vec3f(0.0), 0.0, vec3f(1.0), vec3f(1.0)';
     return `${ind}if (${seen ? 'vertex' : 'depth'} == 0u) {\n${ind}    ptFramePlanes(path, n, ${lit}, 0.0, ${geo});\n${ind}}\n`;
   };
+  const foShade = vol ? ptwfForcedNee(o) : null;
   const mediumVertex = vol
     ? `    if (h1.w == 3u) {
 ${frVol ? frPlanes(false, '        ') : ''}        return; // a path delta tracking killed, or one past the interface skip limit: the megakernel's break
@@ -946,7 +985,8 @@ ${frVol ? frPlanes(true, '        ') : ''}${aovs ? `        if (vertex == 0u) {
             ptAccum[3u * n + path].x += 1.0;
         }
 ` : ''}        let woM = -ray.direction;
-        if (PT_NEE) {
+${foShade ? `        let fHomog = ${foShade.fgrid ? 'PT_NEE' : 'ptVolMedium(curMed).info.x == 0.0 && PT_NEE'}; // V741: this segment's forced estimate (intersect kernel) replaced the scatter's light sample
+` : ''}        if (PT_NEE${foShade ? ' && !fHomog' : ''}) {
             let ld = ptwfSampleLdMedium(pm, woM, curMed, pixelSeed, sampleIndex, vertex);
             if (ld.valid) {
 ${shadowQueue('                ')}            }

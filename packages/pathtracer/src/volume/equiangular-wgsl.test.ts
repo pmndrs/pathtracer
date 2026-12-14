@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { equiangularDistance, equiangularMixSample, equiangularPdf, equiangularSegment, expPdf, gridForcedEstimate, ptEquiangularWgsl } from './equiangular-wgsl.ts';
+import { densityMixSample, densityPdf, densityProposal, densitySample, equiangularDistance, equiangularMixSample, equiangularPdf, equiangularSegment, expPdf, gridDensityEstimate, gridForcedEstimate, ptEquiangularWgsl } from './equiangular-wgsl.ts';
 
 // One homogeneous grey segment [0, L) along +x, a point lamp q at distance h from the ray (isotropic phase): the single-scatter integrand toward q is
 //   f(t) = exp(-s t) s a * (1/4pi) * E * exp(-s r(t)) / r(t)^2,  r(t)^2 = h^2 + (t - t0)^2   (E = lamp intensity; unoccluded, the MIS weight is 1).
@@ -156,6 +156,56 @@ describe('forced / equiangular estimate on a grid segment (V4.4)', () => {
       console.log(`V4.4 twin h ${c.h} t0 ${c.t0}: exact ${exact.toExponential(4)} forced ${forced.mean.toExponential(4)} +- ${forced.se.toExponential(1)} mix ${mix.mean.toExponential(4)} +- ${mix.se.toExponential(1)} plain ${plain.mean.toExponential(4)} +- ${plain.se.toExponential(1)}; var forced/mix ${(forced.variance / mix.variance).toFixed(2)} plain/mix ${(plain.variance / mix.variance).toFixed(2)}`);
     });
   }
+  // V740 density proposal: the same segment, K bins of ext T / r^2 mixed with the majorant exponential. `sun` = no light point (a constant Ld, equal bins in t).
+  for (const c of [{ h: 0.05, t0: 1.2 }, { h: 0.3, t0: -0.4 }, { h: 0.1, t0: 1.8 }, { h: 0.1, t0: 1.8, sun: true }]) {
+    it(`density proposal agrees with the quadrature within 4 SE and beats the equiangular mixture (h ${c.h}, t0 ${c.t0}${c.sun ? ', sun' : ''})`, () => {
+      const base = setup(c.h, c.t0);
+      const ld = c.sun ? (): number => 0.4 : base.ld;
+      let exact = base.exact;
+      if (c.sun) {
+        // quadrature of T(0, t) sigma_s(t) for the constant Ld
+        const M = 2_000_000;
+        const dt = L / M;
+        let tau = 0;
+        exact = 0;
+        for (let i = 0; i < M; i++) {
+          const s = sigma((i + 0.5) * dt);
+          exact += Math.exp(-(tau + 0.5 * s * dt)) * albedo * s * 0.4 * dt;
+          tau += s * dt;
+        }
+      }
+      const rnd = mk(4242);
+      const useSeg = c.sun ? null : base.seg;
+      const dens = stats(() => gridDensityEstimate(rnd(), sigma, albedo, mu, L, useSeg, 8, ld, rnd), N);
+      const mix = stats(() => gridForcedEstimate(rnd(), sigma, albedo, mu, L, useSeg, ld, rnd), N);
+      expect(Math.abs(dens.mean - exact)).toBeLessThan(4 * dens.se + 1e-4 * exact);
+      console.log(`V740 twin h ${c.h} t0 ${c.t0}${c.sun ? ' (sun)' : ''}: exact ${exact.toExponential(4)} density ${dens.mean.toExponential(4)} +- ${dens.se.toExponential(1)}; variance equi-mix (exponential only for the sun) / density ${(mix.variance / dens.variance).toFixed(2)}`);
+      expect(dens.variance).toBeLessThan(mix.variance);
+    });
+  }
+  it('the density proposal integrates to one, its sampler follows its pdf and a flat table is the equiangular density', () => {
+    const seg = equiangularSegment([1.2, 0.1, 0], [1, 0, 0], L)!;
+    for (const s of [seg, null]) {
+      const d = densityProposal(sigma, 8, s, L);
+      let integral = 0;
+      const M = 400000;
+      for (let i = 0; i < M; i++) integral += densityPdf(((i + 0.5) / M) * L, d);
+      expect((integral * L) / M).toBeCloseTo(1, 3);
+      // the histogram of samples over the bins matches p
+      const counts = new Array<number>(8).fill(0);
+      const rnd = mk(5);
+      const S = 200000;
+      for (let i = 0; i < S; i++) {
+        const t = densitySample(rnd(), d);
+        const sv = s ? (Math.atan2(t - s.t0, s.h) - s.thetaA) / (s.thetaB - s.thetaA) : t / L;
+        counts[Math.min(7, Math.floor(sv * 8))]!++;
+      }
+      for (let j = 0; j < 8; j++) expect(Math.abs(counts[j]! / S - d.p[j]!)).toBeLessThan(0.004);
+    }
+    const flat = densityProposal(() => 0, 8, seg, L); // zero extinction everywhere: equal masses = equiangular
+    for (const t of [0.1, 1.0, 2.5]) expect(densityPdf(t, flat)).toBeCloseTo(equiangularPdf(t, seg), 6);
+    expect(densityMixSample(0.3, mu, L, flat).pdf).toBeGreaterThan(0);
+  });
   it('emits the grid helper only with grid = true', () => {
     for (const march of [1, 4]) {
       expect(ptEquiangularWgsl(march)).not.toContain('ptVolGridSsTr');

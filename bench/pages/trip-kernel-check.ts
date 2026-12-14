@@ -76,7 +76,7 @@ function bitsEqual(a: Float32Array, b: Float32Array): { differing: number; nonFi
 
 async function agreement(tag: string, c: Case, size: number, spp: number): Promise<void> {
   for (const s of SCHEDULERS.filter((x) => !(c.noRefill && x.settings.refill))) {
-    const base: PtAdapterSettings = { seed: 5, ...(c.settings ?? {}), ...s.settings };
+    const base: PtAdapterSettings = { seed: 5, volumeForcedNee: false, volumeEquiangular: false, ...(c.settings ?? {}), ...s.settings }; // D38: no forced / equiangular (the wavefront has neither)
     const off = new PtMegakernelAdapter(base);
     const on = new PtMegakernelAdapter({ ...base, walkTripBudget: RT_WALK_TRIP_BUDGET, validate: true });
     try {
@@ -121,7 +121,7 @@ async function runKernel(kernel: PtMegakernel | PtWavefront, device: GPUDevice, 
 }
 
 async function cyclic(tag: string, c: Case, size: number, budget: number, cyc: number, nodeFormat: NodeFormat | undefined): Promise<void> {
-  const adapter = new PtMegakernelAdapter({ seed: 5, ...(c.settings ?? {}), ...(nodeFormat ? { bvh: { nodeFormat } } : {}) });
+  const adapter = new PtMegakernelAdapter({ seed: 5, volumeForcedNee: false, volumeEquiangular: false, ...(c.settings ?? {}), ...(nodeFormat ? { bvh: { nodeFormat } } : {}) });
   try {
     await adapter.load(sized(c, size));
     const dbg = adapter.debug;

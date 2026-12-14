@@ -434,6 +434,29 @@ export const EXAMPLES: readonly ExampleEntry[] = [
     check: { query: 'scale=0.25', samples: 2, thumbQuery: '', thumbSamples: 512 },
   },
   {
+    slug: 'godrays',
+    path: 'pathtracer/godrays/',
+    title: 'Sponza god rays',
+    summary: 'Sun shafts through the atrium of Sponza in thin fog, with a plain against a forced + equiangular split view and OIDN.',
+    description:
+      'Khronos\' Sponza (streamed from glTF-Sample-Assets, textured) with one closed box of thin fog filling the atrium and a low sun over the open roof. The camera starts inside the fog box, so `volumes.cameraMedium` names the medium its rays start in. ' +
+      'The view is split like the Fog example, each half with its own estimator at the same sample count: the plain estimator samples the sun only at real collisions, `forcedNee` once per free-flight segment, and `equiangular` draws that distance around the hanging lamp. ' +
+      '`denoiser` (OIDN, colour only: a volume kernel writes no albedo or normal guides) cleans each half once it has reached the chosen sample count. The alpha-masked plants and chains are left out: a volume kernel does not support alpha MASK yet.',
+    brief: {
+      kind: 'quality',
+      shows: 'God rays in a textured interior: the sun crossing thin fog, plain against forced in-scatter sampling at the same sample count, then cleaned by OIDN.',
+      tryThis: ['Compare the two halves of the split view while the image accumulates', 'Turn OIDN off and on and lower the sample count it waits for', 'Lower the sun elevation, or thicken the fog'],
+      compare: 'Comparison: Estimators, left half plain (light only at real collisions)',
+    },
+    category: 'pathtracer',
+    status: 'experimental',
+    tags: ['volumes', 'fog', 'god rays', 'Sponza', 'forced NEE', 'equiangular sampling', 'OIDN'],
+    docs: 'pathtracer/volumes',
+    source: 'examples/pathtracer/godrays',
+    heavy: true,
+    check: { query: 'scale=0.25', samples: 2, thumbQuery: 'scale=0.5&oidnSpp=128', thumbSamples: 256 },
+  },
+  {
     slug: 'spectral',
     path: 'pathtracer/spectral/',
     title: 'Spectral rendering and dispersion',

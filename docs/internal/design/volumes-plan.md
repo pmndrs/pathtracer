@@ -97,7 +97,7 @@ reference mean within 1% in under 2 s on the M5.
 | ✅ V5.4 (homogeneous media, megakernel; media add no bias; frame-mode GPU check and a pre-existing 128^2 ReSTIR offset open) | ReSTIR DI on surfaces behind homogeneous media (final shadow ray through `ptVolTr`) | `restir-check` bias scan on a fog scene |
 | ✅ V5.5 (notes: volumes-restir-nrc.md) | Research: volumetric ReSTIR; NRC at medium vertices (NRC track) | design notes first |
 
-### 🟨 V6 — Web parity and demos (open: the Sponza god-ray example of V6.4; 3060 / iGPU runs)
+### 🟨 V6 — Web parity and demos (open: the 3060 / iGPU runs of the three examples, W19)
 
 Gate: three examples in the catalog (cloud, Sponza god rays, lamp fog) that converge in seconds with OIDN on the M5 and run on the 3060 and an Intel iGPU; glTF volume
 materials render as media.
@@ -108,6 +108,7 @@ materials render as media.
 | ✅ V6.2 | Medium stack (nested / overlapping media, camera inside any medium; three-gpu-pathtracer has one) | nested-sphere closed form (absorbers) |
 | ✅ V6.3 | Cloud example (procedural 256^3 grid, no download, progressive + OIDN) | examples smoke |
 | ✅ V6.4 (fog example; Sponza version open) | (2026-11-22: `fog` example rebuilt with a plain | forced + equiangular split view: plain 3x noisier per pixel in a beam at the same spp; the first version's camera started in vacuum inside the fog box (no `cameraMedium`). Earlier note: `fog` example built — room with slits, sun + lamp, plain / forced / equiangular selector; shafts only moderately visible, estimator difference not yet convincing on screen: tune narrower beams, darker interior, thinner fog, and add a same-seed split view) Sponza thin-fog god-ray example (needs V4.2) and lamp-fog example (needs V4.1) | examples smoke |
+| ✅ V6.4b (Mac; 3060 / iGPU runs open, W19) | Sponza god rays: `examples/pathtracer/godrays` (2026-12-11): textured Sponza, one fog box over the atrium, sun over the open roof, camera inside the box with `cameraMedium`, plain vs forced + equiangular split, OIDN (colour only) at a chosen spp | examples smoke on the M5 (cloud, fog, godrays pass); M5 time to an OIDN image 4.4-5 s at 960x540 (provisional, load 6-15) |
 | ✅ V6.6 (runtime params, phase overload, auto brick majorants, `rrStartDepth`, fog sliders; run-time Mie / HG switch left as an opt-in follow-up) | API ergonomics found by the cloud example (V6.3): sigma_t / albedo / phase as runtime uniforms (sliders without a recompile, today every change rebuilds the kernel), a `ptMediumFrom` overload taking a phase, `volumeGrid` building its own brick majorants when `majorant: 'brick'`, `rrStartDepth` exposed in `ProgressiveRenderer` | same image before / after; a slider change takes < 1 frame |
 | ✅ V6.5 | Adapter-aware defaults (grid format / size from limits, wavefront when the megakernel passes the DXC class) | caps page on the three machines |
 
@@ -134,6 +135,8 @@ WDAS cloud 1 spp 1.81 -> 5.9e-3 -> 1.2e-2, 4 spp 0.32 -> 5.1e-3 -> 5.1e-3, 16 sp
 The crude blur test above is confirmed for Gaussians (split_gauss beats blur_all on Cornell at 4-16 spp), but OIDN's own network on the whole beauty uses the structure of the noisy colour and is the better filter on Cornell at <= 16 spp:
 the MS plane alone is sparse and structure-poor at 1-4 spp. Split pays on the soft cloud from 16 spp up (lower relMSE, edge error and bias: OIDN darkens `oidn_all` by 1.2-2.6% at <= 64 spp, split by 0.65-1.1% from 4 spp). Using the order-0-1 plane as OIDN's albedo guide does not help.
 No crossover to raw within 1-1024 spp (the denoised arms are at the 8192 spp reference's own noise floor, ~1.7e-4, at 1024 spp); extrapolating the gain (x2-2.5 less per x4 spp) puts it at roughly 8k-16k spp, so the fade is by spp (w = 1 up to 256, linear in log2(spp) to 0 at 4096), not by the pixel's standard error: a per-pixel rho = se / (mean + 0.05) fade only gives back error (every rho0 tried was worse than w = 1 at every spp) and the standard error needs >= 4 samples anyway.
+
+**V7.6 (#27, 2026-12-11): the library default and where the bias is.** `frameMedia` is on whenever `frame` and `volumes` are (V760; `false` is the old path, kept for A/B). Stage-by-stage bias of the split chain on a static camera (hashed seeds, `media-realtime scenarios=bias`, `bench/results/v76-media/`): raw frames and the temporal emission plane are unbiased (fog within -0.5% of the plane's own mean, cloud -0.01%), SVGF on the rest plane loses 1.9% (fog) / 6.6% (cloud) of that plane (1.2% / 1.9% of the image), at frame 1 already, worse at frames 4-8, flat from 16. SVGF's luminance edge-stopping weight causes it: `sigmaLuminance` 1e5 removes it (+0.5% fog, -0.1% cloud), a-trous count, anti-lag and alpha do not; removing it costs x1.6 (fog) to x3.8 (cloud) relMSE, so the default stays and the 1-3% is documented, not tuned.
 
 ## Suggested order
 
