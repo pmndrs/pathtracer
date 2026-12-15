@@ -20,7 +20,7 @@ import { PT_COUNTER, ptHookVertexExpr, ptHookWantsRadiance, type PtHooksOptions 
 import { ptForcedNeeWgsl, ptMarchCount } from '../volume/forced-wgsl.ts';
 import { PT_DENSITY_BINS, ptEquiangularWgsl } from '../volume/equiangular-wgsl.ts';
 import { ptVolPhaseSampleWgsl, ptVolumeHasGrid, ptVolumeWgsl } from '../volume/volume-wgsl.ts';
-import { ptMediumStackPack, ptMediumsEmit, type PtVolumeOptions } from '../volume/volume.ts';
+import { PT_VOLUME_OUTPUT_VEC4, ptMediumStackPack, ptMediumsEmit, type PtVolumeOptions } from '../volume/volume.ts';
 import { ptSpectralWgsl, resolveSpectralOptions, type PtSpectralOptions, type ResolvedSpectralOptions } from '../spectral/spectral-wgsl.ts';
 import { PT_RESTIR_HIT_BINDING, PT_RESTIR_OCT_WGSL, PT_RESTIR_SHADE_BINDING, PT_RESTIR_UNPACK_WGSL, type PtRestirOptions } from '../restir/restir-wgsl.ts';
 
@@ -463,6 +463,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
       if (o.volumes.media.some((m) => m.height) || (o.volumes.majorant === 'brick' && o.volumes.media.some((m) => m.grid))) throw new Error("integrator.volumes.guiding 'vspg' covers homogeneous and plain-loop grid media only (a height medium or majorant 'brick' has no single-majorant free flight to guide; V4.3 refuses it instead of silently running unguided)");
     }
     if (o.volumes.adaptive && !o.volumes.outputs) throw new Error('integrator.volumes.adaptive needs integrator.volumes.outputs (the done flag lives in its accumulator tail)');
+    if (o.volumes.tiles && !o.volumes.adaptive) throw new Error('integrator.volumes.tiles needs integrator.volumes.adaptive (the per-pixel sample counts decode the tile-retired image)');
     if (o.volumes.outputs && o.accumulate === false) throw new Error('integrator.volumes.outputs needs accumulate (the outputs are sums over samples)');
   }
   const nonFinite = o.nonFinite ?? 'keep';
@@ -919,6 +920,7 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const vol = !!o.volumes;
   const volOut = vol && !!o.volumes!.outputs;
   const volAdaptive = volOut && !!o.volumes!.adaptive;
+  const volTiles = volAdaptive && !!o.volumes!.tiles;
   const sd = vol && !!o.volumes!.separateDepth;
   const equi = vol && !!o.volumes!.equiangular;
   const marchN = vol ? ptMarchCount(o.volumes ?? undefined) : 1;
@@ -1509,12 +1511,16 @@ ${forced ? `    radiance += ptVoLate;
 }
 
 @compute @workgroup_size(${PT_WORKGROUP[0]}, ${PT_WORKGROUP[1]})
-fn ptMain(@builtin(global_invocation_id) id: vec3u) {
+fn ptMain(${volTiles ? '@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u' : '@builtin(global_invocation_id) id: vec3u'}) {
     let dims = ptParams.dims;
-    if (id.x >= dims.x || id.y >= dims.y) {
+${volTiles ? `    let tilesX = (dims.x + ${PT_WORKGROUP[0] - 1}u) / ${PT_WORKGROUP[0]}u;
+    let tileCount = tilesX * ((dims.y + ${PT_WORKGROUP[1] - 1}u) / ${PT_WORKGROUP[1]}u);
+    let tile = u32(ptAccum[${1 + PT_VOLUME_OUTPUT_VEC4}u * dims.x * dims.y + tileCount + wid.x].x);
+    let id = vec3u((tile % tilesX) * ${PT_WORKGROUP[0]}u + lid.x, (tile / tilesX) * ${PT_WORKGROUP[1]}u + lid.y, 0u);
+` : ''}    if (id.x >= dims.x || id.y >= dims.y) {
         return;
     }
-${volAdaptive ? `    if (ptAccum[3u * dims.x * dims.y + id.y * dims.x + id.x].y != 0.0) {
+${volAdaptive && !volTiles ? `    if (ptAccum[3u * dims.x * dims.y + id.y * dims.x + id.x].y != 0.0) {
         return;
     }
 ` : ''}    let l = ptPath(id.xy, dims.z);

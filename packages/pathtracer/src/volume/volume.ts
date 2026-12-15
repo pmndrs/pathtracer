@@ -189,6 +189,14 @@ export interface PtVolumeOptions {
    */
   adaptive?: boolean;
   /**
+   * V810 (megakernel, needs `adaptive`): tile-level retirement for `PtMegakernel.renderAllocatedTiled`. `ptMain` is dispatched INDIRECTLY over a compacted list of live 8 x 8 tiles
+   * (the tile table and the list live in the accumulator tail after the volume outputs: 2 vec4 per tile), so no workgroup idles on a retired pixel and no per-pixel flag is read. A tile
+   * is live while its sample count is below its budget (`ptTileBudgets`); a tiny compaction kernel (`ptTileCompactWgsl`, its own pipeline) rebuilds the list and the indirect args on the
+   * GPU once per `tileBatch` passes, so a whole render needs no readback between the pilot and the end. The kernel is then tile-driven only: use `renderAllocatedTiled`
+   * (a plain `encode` dispatches the live list too, and a tile with no budget is never live). Default false: the kernel text is unchanged.
+   */
+  tiles?: boolean;
+  /**
    * V4.2 (megakernel only): forced in-scatter next-event estimation in HOMOGENEOUS media (grid media are left alone). Every free-flight segment in a homogeneous medium adds one light
    * sample at a distance drawn from the truncated exponential on the segment, and a real collision of that segment no longer samples a light itself (the estimate is replaced, not
    * added): unbiased, and in thin media (most rays never scatter) it turns god rays from noise into a smooth estimate. Derivation and twin: `volume/forced-wgsl.ts`. Needs `nee`;

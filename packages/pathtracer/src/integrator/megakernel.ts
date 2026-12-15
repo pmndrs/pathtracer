@@ -19,6 +19,7 @@
  *     pt.setCamera(cam0);  encode(1);  ...  pt.nextFrame(cam1);  pt.encode(encoder, 1);     // the old camera is the previous one (motion)
  *     const { accum, planes } = pt.frameBuffers;                                              // or: const frame = await pt.readFrame();
  */
+import { ptTileCompactWgsl, ptTileGrid, ptTileTable, ptTileTailVec4, ptRenderAllocatedTiled, type PtTiledOptions, type PtTiledResult } from './tiles.ts';
 import { ptRenderAllocated, ptRenderUntil, type PtAllocatedOptions, type PtAllocatedResult, type PtRenderUntilResult, type PtStopOptions } from './render-until.ts';
 import { loadBlueNoise, rtModuleWgsl, rtOwenSobolWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, type SceneCopyPacking, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtMinifyWgsl, rtCreateComputePipelineAsync, rtSceneBindGroupEntries, sceneFormatOf, rtTransformWgsl, rtWalkEntries, stripWgslComments, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
 import type { RtTripLog, RtWgslBuild } from '@pmndrs/raytracer';
@@ -51,6 +52,7 @@ import { PT_AOV_VEC4, PT_COUNTER_WORDS, PT_FRAME_BINDING, PT_FRAME_PARAMS_BINDIN
 // GPUBufferUsage bits spelled out so this file loads in Node (tests).
 const STORAGE = 0x80;
 const COPY_DST = 0x8;
+const INDIRECT = 0x100;
 const COPY_SRC = 0x4;
 const UNIFORM = 0x40;
 const MAP_READ = 0x1;
@@ -384,6 +386,9 @@ export class PtMegakernel {
   private textureTable: RtResourceTable | null = null;
   private ioGroup: GPUBindGroup | null = null;
   private accum: GPUBuffer | null = null;
+  /** V810 (`volumes.tiles`): the indirect args the compaction kernel writes, its pipelines keyed on (film, step) and bind group. */
+  private tileArgs: GPUBuffer | null = null;
+  private tilePipelines = new Map<string, GPUComputePipeline>();
   private width = 0;
   private height = 0;
   private camera: PtLookAtCamera | null = null;
@@ -608,7 +613,9 @@ export class PtMegakernel {
     this.frameBuffer = null;
     // The AOVs (when on) live in the tail of the accumulator: width * height radiance sums, then PT_AOV_VEC4 vec4 per pixel.
     const vec4PerPixel = this.options.integrator?.aovs ? 1 + PT_AOV_VEC4 : this.options.integrator?.volumes?.outputs ? 1 + PT_VOLUME_OUTPUT_VEC4 : this.options.integrator?.volumes?.guiding === 'vspg' ? 2 : 1;
-    this.accum = this.device.createBuffer({ label: 'pt accum', size: width * height * 16 * vec4PerPixel, usage: STORAGE | COPY_SRC | COPY_DST });
+    const tileVec4 = this.options.integrator?.volumes?.tiles ? ptTileTailVec4(width, height) : 0;
+    this.accum = this.device.createBuffer({ label: 'pt accum', size: (width * height * vec4PerPixel + tileVec4) * 16, usage: STORAGE | COPY_SRC | COPY_DST });
+    this.tilePipelines.clear();
     if (this.options.integrator?.frame) {
       const bytes = width * height * 16 * PT_FRAME_PLANES;
       if (bytes > this.device.limits.maxStorageBufferBindingSize) throw new RangeError(`PtMegakernel.setFilm: the per-frame planes need ${bytes} bytes, past maxStorageBufferBindingSize (${this.device.limits.maxStorageBufferBindingSize}); render a smaller film`);
@@ -772,6 +779,8 @@ export class PtMegakernel {
       if ((this.options.integrator?.hooks?.bindings ?? []).length > 0) throw new Error('PtMegakernel: setHookBindGroup() first (the hooks declare bindings)');
       this.hookGroup = this.device.createBindGroup({ label: 'pt hooks (empty)', layout: this.hookLayout, entries: [] });
     }
+    const tiles = !!this.options.integrator?.volumes?.tiles;
+    if (tiles) this.encodeTileCompaction(encoder, passes);
     const pass = encoder.beginComputePass({ label: 'pt samples', timestampWrites });
     if (this.textureTable) rtSetResourceTable(pass, this.textureTable);
     pass.setPipeline(this.pipeline);
@@ -798,11 +807,66 @@ export class PtMegakernel {
       this.device.queue.writeBuffer(this.paramsBuffer, offset, this.paramsRecord(this.samples, finalRegion));
       if (frame && this.frameParamsBuffer) this.device.queue.writeBuffer(this.frameParamsBuffer, offset, this.frameParamsRecord());
       pass.setBindGroup(2, this.ioGroup, frame ? [offset, offset] : [offset]);
-      pass.dispatchWorkgroups(gx, gy);
+      if (tiles) pass.dispatchWorkgroupsIndirect(this.tileArgs as GPUBuffer, 0);
+      else pass.dispatchWorkgroups(gx, gy);
       this.samples++;
       this.lastEncodedCamera = this.camera;
     }
     pass.end();
+  }
+
+  /**
+   * V810: rebuilds the live-tile list and the indirect args (`ptTileCompactWgsl`): a tile whose count is below its budget is listed and its count advances by `step`.
+   * Its own compute pass (the args buffer is a storage write here and INDIRECT in the sample pass).
+   */
+  private encodeTileCompaction(encoder: GPUCommandEncoder, step: number): void {
+    if (!this.accum) throw new Error('PtMegakernel: setFilm() first');
+    this.tileArgs ??= this.device.createBuffer({ label: 'pt tile args', size: 16, usage: STORAGE | INDIRECT | COPY_DST });
+    const key = `${this.width}x${this.height}/${step}`;
+    let pipeline = this.tilePipelines.get(key);
+    if (!pipeline) {
+      pipeline = this.device.createComputePipeline({ label: 'pt tile compact', layout: 'auto', compute: { module: this.device.createShaderModule({ label: 'pt tile compact', code: ptTileCompactWgsl(this.width, this.height, step) }), entryPoint: 'ptTileCompact' } });
+      this.tilePipelines.set(key, pipeline);
+    }
+    const group = this.device.createBindGroup({ label: 'pt tile compact', layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.accum } }, { binding: 1, resource: { buffer: this.tileArgs } }] });
+    const pass = encoder.beginComputePass({ label: 'pt tile compact' });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+  }
+
+  /** V810: writes the tile table (budgets, counts 0). The accumulator must be fresh (`restartFresh`), which clears the table. */
+  writeTileBudgets(budgets: ArrayLike<number>): void {
+    if (!this.accum) throw new Error('PtMegakernel: setFilm() first');
+    if (!this.options.integrator?.volumes?.tiles) throw new Error('PtMegakernel.writeTileBudgets: the kernel was built without integrator.volumes.tiles');
+    const t = ptTileGrid(this.width, this.height).count;
+    if (budgets.length !== t) throw new RangeError(`PtMegakernel.writeTileBudgets: ${budgets.length} budgets for ${t} tiles`);
+    this.device.queue.writeBuffer(this.accum, this.width * this.height * 16 * (1 + PT_VOLUME_OUTPUT_VEC4), ptTileTable(budgets));
+  }
+
+  /**
+   * V810: `passes` sample passes over the live tiles (`encode` = one compaction + indirect dispatches per `step` passes), up to 128 passes per submit; no readback. Resolves when the GPU is done.
+   */
+  async runTiles(passes: number, step: number): Promise<void> {
+    const perSubmit = Math.max(step, Math.floor(128 / step) * step);
+    for (let left = passes; left > 0; ) {
+      const encoder = this.device.createCommandEncoder({ label: 'pt tiles' });
+      let n = Math.min(left, perSubmit);
+      left -= n;
+      while (n > 0) { const c = Math.min(step, n); this.encode(encoder, c); n -= c; }
+      this.device.queue.submit([encoder.finish()]);
+      await this.device.queue.onSubmittedWorkDone();
+    }
+  }
+
+  /**
+   * V810: `renderAllocated` with tile-level retirement (`volumes.tiles`): pilot, per-tile budgets, a fresh image on `options.seed` whose passes dispatch only live 8 x 8 tiles and read nothing back until the end.
+   * Unbiased like `renderAllocated` (budgets from the pilot only). `firstBatch` (default 16) is the compaction step: budgets are multiples of it.
+   */
+  async renderAllocatedTiled(options: PtTiledOptions): Promise<PtTiledResult> {
+    if (!this.options.integrator?.volumes?.tiles) throw new Error('PtMegakernel.renderAllocatedTiled: the kernel was built without integrator.volumes.tiles');
+    return ptRenderAllocatedTiled({ restart: (seed) => this.restartFresh(seed), writeTileBudgets: (b) => this.writeTileBudgets(b), runTiles: (p, st) => this.runTiles(p, st), read: () => this.readVolumeOutputs() }, this.width, this.height, options);
   }
 
   /** Copies the accumulator, maps it and averages. The caller keeps this out of timed regions. */
