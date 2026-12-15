@@ -4,7 +4,7 @@
  *
  * Kernel size is capped (~50 KB, Windows DXC compile cliff, spec section 5); the tests check every combination.
  */
-import { DEFAULT_NODE_FORMAT, TRACER_GPU_LAYOUT_VERSION, traceModuleEntries, traceModuleWgsl } from '@pmndrs/bvh';
+import { TRACER_GPU_LAYOUT_VERSION, traceModuleEntries, traceModuleWgsl } from '@pmndrs/bvh';
 import { BVH_LAYOUT_VERSION } from '../contract/ray.ts';
 import type { AnyHitOrder, BindingSlot, ModuleBindingEntry, NodeFormat } from '@pmndrs/bvh';
 import { buildWgsl } from '../caps/wgsl.ts';
@@ -32,6 +32,14 @@ type BvhWalkOptions = NonNullable<Parameters<typeof traceModuleWgsl>[0]>;
 export type WideWalk = NonNullable<BvhWalkOptions['wideWalk']>;
 export type WideDecode = NonNullable<BvhWalkOptions['wideDecode']>;
 
+/**
+ * The node format a scene is built with and a kernel is compiled for when nobody names one (D42, issue #30): bvh's `'bvh4'` with the folded decode.
+ * bvh's own default is `'quantized'` (binary); it stays selectable (`nodeFormat: 'quantized'`). `buildGpuScene` and `sceneFormatOf` both read this
+ * constant, so a scene built with the default and a kernel built with the default agree. A scene assembled by hand with bvh's `buildTraceScene`
+ * must pass `nodeFormat: RT_DEFAULT_NODE_FORMAT` (or the kernel `sceneFormatOf(trace)`).
+ */
+export const RT_DEFAULT_NODE_FORMAT: NodeFormat = 'bvh4';
+
 /** The experimental wide node formats of bvh (X1.i, D25): `bvh4` and `cwbvh8`. */
 export function rtIsWideNodeFormat(format: NodeFormat | undefined): boolean {
   return format === 'bvh4' || format === 'cwbvh8';
@@ -39,7 +47,7 @@ export function rtIsWideNodeFormat(format: NodeFormat | undefined): boolean {
 
 /**
  * The scene's formats, compiled into the walk. Read them off the buffers with `sceneFormatOf`. `nodeFormat` is bvh's:
- * `'quantized'` (default), `'f32'`, or the experimental wide `'bvh4'` / `'cwbvh8'` (X1.i; the scene must have been assembled with the same
+ * `'bvh4'` (default, D42), `'quantized'` (binary), `'f32'`, or `'cwbvh8'` (X1.i; the scene must have been assembled with the same
  * `nodeFormat`, see `buildTraceScene({ nodeFormat })`). `wideWalk` (bvh4: `'nested'` | `'single'`) and `wideDecode` (`'exact'` | `'folded'`)
  * are compile options of the wide walks, not properties of the buffers: wide formats default to `wideDecode: 'folded'` (lever L1, D25).
  */
@@ -56,11 +64,11 @@ export type ResolvedSceneFormat = Required<Pick<SceneFormat, 'nodeFormat' | 'tri
 
 /**
  * The formats of bvh's `TraceSceneBuffers` (`SceneTrees.traceBuffers`, `uploadTraceScene`). Absent fields mean bvh's
- * defaults: quantized nodes (`DEFAULT_NODE_FORMAT`), record leaves, vec4 positions. A wide node format gets `wideDecode: 'folded'`
+ * defaults: `bvh4` nodes (`RT_DEFAULT_NODE_FORMAT`, D42), record leaves, vec4 positions. A wide node format gets `wideDecode: 'folded'`
  * unless the caller names one.
  */
 export function sceneFormatOf(buffers: SceneFormat): ResolvedSceneFormat {
-  const nodeFormat = buffers.nodeFormat ?? DEFAULT_NODE_FORMAT;
+  const nodeFormat = buffers.nodeFormat ?? RT_DEFAULT_NODE_FORMAT;
   const wide = rtIsWideNodeFormat(nodeFormat);
   const wideDecode = buffers.wideDecode ?? (wide ? 'folded' : undefined);
   return {

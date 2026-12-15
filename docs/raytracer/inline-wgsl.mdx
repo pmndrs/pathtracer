@@ -96,7 +96,7 @@ device.queue.submit([encoder.finish()]);
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `nodeFormat`, `triangleLeaves`, `positionLayout` | bvh's defaults | The scene's buffer formats, compiled into the walk. Spread `scene.format` (or `sceneFormatOf(trace)`) so they always match. |
+| `nodeFormat`, `triangleLeaves`, `positionLayout` | `'bvh4'` (folded decode), records, vec4 | The scene's buffer formats, compiled into the walk. Spread `scene.format` (or `sceneFormatOf(trace)`) so they always match. |
 | `traceSlot` | `{ group: 0, firstBinding: 0 }` | Where the walk's bindings go: 3 storage buffers, 4 with indexed leaves, 1 with `walkPacking: 'packed'`. |
 | `walkPacking` | `'split'` | `'packed'` binds the walk as ONE storage buffer (`scene.walk`, from `buildGpuScene({ walkPacking: 'packed' })`). See [Fitting a host kernel's storage buffers](#fitting-a-host-kernels-storage-buffers). |
 | `scene` | none | Add the scene copy at `scene.slot`: `rtSurface`, `rtMaterial` and the light functions. See below. |
@@ -107,7 +107,7 @@ device.queue.submit([encoder.finish()]);
 | `minify` | `false` | Also drop indentation and spaces around punctuation (line breaks stay). Use it with `shade`. |
 | `anyHitOrder` | `'far'` | Child order of the any-hit walk (bvh's setting). |
 | `triangleFilter` | every triangle blocks | WGSL for bvh's `fn bvhTrianglePasses(candidate: BvhCandidate) -> bool` hook, called for triangles flagged in bvh; `null` to declare it yourself. See [@pmndrs/bvh](https://github.com/pmndrs/bvh). |
-| `wideWalk`, `wideDecode` | `wideDecode: 'folded'` | Compile options of the experimental wide formats (`bvh4`, `cwbvh8`). |
+| `wideWalk`, `wideDecode` | `wideDecode: 'folded'` | Compile options of the wide formats (`bvh4` is the default; `cwbvh8` is experimental). |
 
 `scene` takes:
 

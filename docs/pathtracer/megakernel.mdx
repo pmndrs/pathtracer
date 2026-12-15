@@ -24,7 +24,7 @@ pt.setScene(scene.trace, scene.buffers);
 
 | Field | Comes from |
 | --- | --- |
-| `format` | The BVH node format of `scene.trace`. The wide formats `bvh4` and `cwbvh8` are experimental. |
+| `format` | The BVH node format of `scene.trace`. Default `bvh4` (D42); `quantized` is the binary tree, `cwbvh8` is experimental. |
 | `layout` | The surface layout of the scene copy (normals, uvs, positions, tangents). |
 | `textures` | The texture layout, or `null` for an untextured scene. |
 | `scenePacking` | How the scene copy was uploaded (`scene.packing`). |

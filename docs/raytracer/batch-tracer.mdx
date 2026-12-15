@@ -50,7 +50,7 @@ staging.unmap();
 | Option | Default | What it does |
 | --- | --- | --- |
 | `mode` | required | `'closest'`: a hit record per ray. `'visible'`: one `u32` per ray, 1 = nothing in the way. |
-| `nodeFormat`, `triangleLeaves`, `positionLayout` | bvh's defaults | Spread `scene.format`. A scene in another format throws when traced. |
+| `nodeFormat`, `triangleLeaves`, `positionLayout` | `'bvh4'`, records, vec4 | Spread `scene.format`. A scene in another format throws when traced. |
 | `workgroupSize` | `64` | `32`, `64`, `128` or `256`. |
 | `rayLayout` | `'aos'` | `'aos'`: one buffer of 32-byte rays. `'soa'`: two buffers, `[origin, tMin]` and `[direction, tMax]`, 16 bytes per ray each. |
 | `hitRecord` | `'full'` | `'full'`: 40-byte record. `'compact'`: 24 bytes, without material and normal. |

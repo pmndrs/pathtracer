@@ -192,7 +192,7 @@ describe('wavefront WGSL (P3.1)', () => {
   });
 
   it('R4 countWalk: intersect and shadow bind the counters and flush the walk counts; shade (no walk) does not; off = no trace of it', () => {
-    const readable = { shortenNames: false, minify: false }; // pruned: shade never calls the counted walk, so its text equals the counters-only one
+    const readable = { shortenNames: false, minify: false, format: { nodeFormat: 'quantized' as const } }; // bvh's counted walk is binary only (D42). pruned: shade never calls the counted walk, so its text equals the counters-only one
     const plain = ptWavefrontBuild(caps, { ...variants.plain!, ...readable });
     const walk = ptWavefrontBuild(caps, { ...variants.plain!, ...readable, integrator: { counters: true, countWalk: true } });
     const countersOnly = ptWavefrontBuild(caps, { ...variants.plain!, ...readable, integrator: { counters: true } });

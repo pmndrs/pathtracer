@@ -54,7 +54,7 @@ It builds one tree per mesh on the CPU, merges every instance into one static tr
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `nodeFormat` | `'quantized'` | bvh node format: `'quantized'`, `'f32'`, or the experimental wide `'bvh4'` / `'cwbvh8'`. |
+| `nodeFormat` | `'bvh4'` | bvh node format: `'bvh4'` (default since D42, folded decode), `'quantized'` (the binary tree, bvh's own default), `'f32'`, or the experimental `'cwbvh8'`. |
 | `packing` | `DEFAULT_SCENE_PACKING` (`'packed'`) | How the scene copy is bound (below). |
 | `positions` | `true` | Store vertex positions. `false` makes the copy smaller; hit positions are then `origin + t · direction`. |
 | `mipGenerator` | a per-device `@pmndrs/downsampler` | Fills texture mip levels on the GPU. |
@@ -97,7 +97,7 @@ A triangle with normals and positions costs about 84 bytes in the copy, so one 1
 
 A kernel compiles one BVH walk for one node format. `scene.format` (from `sceneFormatOf(traceBuffers)`) holds the node format, the leaf layout and the position layout. Pass it as `format` to `PtMegakernel`, `PtWavefront`, `RtBatchTracer` or `rtModuleWgsl`; `ptSceneOptions` does this for you. `setScene` throws when the scene's node format is not the one the kernel was built for.
 
-**Experimental:** the wide node formats `'bvh4'` and `'cwbvh8'` give a shallower tree with 4 or 8 children per node. The scene must be built with the same `nodeFormat` as the kernel, and the walk is a few KB more WGSL. A CWBVH scene reorders triangles, so where two triangles coincide a hit may name the other one. The [BVH formats example](https://pmndrs.github.io/pathtracer/examples/pathtracer/bvh/) builds one scene in each format and times them on your GPU.
+The default node format is `'bvh4'`: a shallower tree with 4 children per node, never slower than the binary tree in our measurements and faster on large scenes. `buildGpuScene` and every kernel read the same default, so they agree; pass `nodeFormat: 'quantized'` to both to get the binary tree back. A scene assembled by hand with bvh's `buildTraceScene` must pass the `nodeFormat` of the kernel (or give the kernel `sceneFormatOf(trace)`). The bvh4 walk is 4.5 to 6 KB more WGSL than the binary one, and bvh's counted walk (`countWalk`) exists for the binary format only. The experimental `'cwbvh8'` has 8 children per node; the scene must be built with the same `nodeFormat` as the kernel. A CWBVH scene reorders triangles, so where two triangles coincide a hit may name the other one. The [BVH formats example](https://pmndrs.github.io/pathtracer/examples/pathtracer/bvh/) builds one scene in each format and times them on your GPU.
 
 ## Changing a scene
 

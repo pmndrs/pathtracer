@@ -209,14 +209,16 @@ describe('optional integrator outputs (R10 hooks, R4 counters, AOVs)', () => {
     expect([...ptCounterImageSum(raw, 2, 1, 2, [PT_COUNTER.alphaCamera, PT_COUNTER.alphaBounce, PT_COUNTER.alphaShadow])]).toEqual([4, 1]);
   });
 
+  // bvh's counted walk is binary only (D42): this test pins quantized nodes
+  const mq = (integrator?: object, minify = true) => ptMegakernelWgsl(caps, { format: { nodeFormat: 'quantized' }, layout, integrator, minify, shortenNames: false } as never);
   it('R4 countWalk: bvh counted walk and the flush only with counters + countWalk; counters alone keep the walk', () => {
-    const walk = mk({ counters: true, countWalk: true }, false);
+    const walk = mq({ counters: true, countWalk: true }, false);
     expect(walk).toContain('bvhTraceClosestCounted');
     expect(walk).toContain('fn ptCountWalk(');
     expect(walk).toContain('ptCountWalk(pixel);'); // flushed at the end of every path
-    expect(mk({ counters: true }, false)).not.toMatch(/Counted|rtWalkSteps|ptCountWalk/);
-    expect(mk({ countWalk: true }, false)).toBe(mk({}, false)); // countWalk alone (no counters) is ignored
-    expect(mk({ hooks: null, counters: false, aovs: false, countWalk: false })).toBe(mk());
+    expect(mq({ counters: true }, false)).not.toMatch(/Counted|rtWalkSteps|ptCountWalk/);
+    expect(mq({ countWalk: true }, false)).toBe(mq({}, false)); // countWalk alone (no counters) is ignored
+    expect(mq({ hooks: null, counters: false, aovs: false, countWalk: false })).toBe(mq());
   });
 
   it('update paths: one pixel per BxB block per sample, rotating over B^2 samples (TS twin of the WGSL flag)', () => {
