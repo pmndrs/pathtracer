@@ -221,7 +221,7 @@ export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
 /**
  * P5.v12 (V800): the media rule. A megakernel with media is kept (the wavefront never pays for speed alone there) unless it is over `PTWF_AUTO_KERNEL_LIMIT` bytes or has a compile-heavy
  * material (D26): then the wavefront with inline refill (`layers` as the non-media rule for the film: 1 from 2^18 pixels, more on a small film), or the plain one for a frame (refill cannot run
- * there) and for paths of at most 2 vertices (nothing to refill). The wavefront has no forced-NEE / equiangular media estimators (`ptwfUnsupported`), so a homogeneous medium on it loses D38's defaults.
+ * there) and for paths of at most 2 vertices (nothing to refill). D38's forced NEE + equiangular defaults apply on the wavefront too (V802).
  */
 function ptwfAutoMedia(input: PtwfAutoInput): PtwfAutoChoice {
   const pixels = input.width * input.height;

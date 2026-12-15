@@ -29,7 +29,7 @@ import { getScene } from '../scenes/index.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { PtMegakernelAdapter, type PtAdapterSettings } from '../adapters/pt-megakernel/index.ts';
 
-/** D38: the library default is forced + equiangular on the megakernel; the wavefront has neither, so the per-pixel parity check pins the megakernel to the plain estimator (a case may still ask for them: it then fails the check by design). */
+/** D38: the library default is forced + equiangular (both schedulers since V802); the per-pixel parity check pins the megakernel to the plain estimator (a case may still ask for them: it then fails the check by design). */
 const PLAIN_MEDIA: PtAdapterSettings = { volumeForcedNee: false, volumeEquiangular: false };
 
 let adapterSummary: AdapterSummary | null = null;
@@ -47,6 +47,8 @@ interface Case {
   vs?: string;
   /** Build the scene from the registered one (a material swap the registry does not carry). */
   derive?: (scene: SceneDesc) => SceneDesc;
+  /** V802: keep the library defaults (D38 forced NEE + equiangular for homogeneous media) on the megakernel instead of pinning the plain estimator; the wavefront gets the same defaults from `ptApplyMode`. */
+  defaults?: boolean;
 }
 
 function coatWalls(scene: SceneDesc): SceneDesc {
@@ -140,6 +142,10 @@ const CASES: Record<string, Case> = {
   'vol-milk-sphere-lod3': { scene: 'vol-milk-sphere', settings: { materialLod: 'secondary', materialLodDepth: 3 }, vs: 'vol-milk-sphere' },
   'swatches-refl-lod1': { scene: 'spectral-swatches-refl', settings: { ...SPECTRAL, materialLod: 'secondary', materialLodDepth: 1 }, vs: 'swatches-refl' },
   'dispersion-prism-lod1': { scene: 'dispersion-prism', settings: { ...SPECTRAL, materialLod: 'secondary', materialLodDepth: 1 }, vs: 'dispersion-prism' },
+  // V802: library defaults on both schedulers (forced NEE + equiangular, D38)
+  'vol-lamp-fog-defaults': { scene: 'vol-lamp-fog', defaults: true },
+  'vol-cornell-fog-defaults': { scene: 'vol-cornell-fog', defaults: true },
+  'vol-cornell-smoke-lift-defaults': { scene: 'vol-cornell-smoke-lift', defaults: true },
   'vol-cornell-smoke-forced': { scene: 'vol-cornell-smoke', settings: { volumeForcedNee: true } },
   'vol-lamp-fog-grid-forced-g': { scene: 'vol-lamp-fog-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true } },
   'vol-lamp-fog-grid-forced-nog': { scene: 'vol-lamp-fog-grid', settings: { volumeForcedNee: true } },
@@ -290,7 +296,7 @@ const med = (v: number[]): number => [...v].sort((x, y) => x - y)[Math.floor(v.l
 
 async function runCase(name: string, c: Case, variants: string[], o: { spp: number; tol: number; timing: boolean; rounds: number; packing: 'packed' | 'split'; control: boolean }): Promise<void> {
   const scene = c.derive ? c.derive(getScene(c.scene)) : getScene(c.scene);
-  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...PLAIN_MEDIA, ...(c.settings ?? {}) });
+  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...(c.defaults ? {} : PLAIN_MEDIA), ...(c.settings ?? {}) });
   await adapter.load(scene);
   const mk = adapter.renderer as PtMegakernel;
   const device = adapter.gpuContext!.device;
