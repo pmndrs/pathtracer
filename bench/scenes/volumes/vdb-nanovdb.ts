@@ -25,9 +25,17 @@ export function nanovdbImageFromFile(bytes: ArrayBuffer): Uint32Array {
 /** What the lean accessor remembers between taps and lookups (`vdbModuleWgsl`'s `cache`, pmndrs/vdb P1.16). `'leaf'` is the reader of the first build. */
 export type NanovdbCache = 'leaf' | 'lower' | 'lowerLeaf';
 
+/** Where the walk's bounds come from (`brick` = the kernel runs the DDA-style walk `vdbMajorantInit` / `vdbMajorantNext`): `'brick'` the pool's 8^3 brick range (this repo's bricks), `'nodeMax'` the NanoVDB tree's own node maxima (no range, no extra data; #70). */
+export type NanovdbWalk = 'brick' | 'nodeMax';
+
 export interface NanovdbModuleChoice {
   brick: boolean;
   minima: boolean;
+  /**
+   * Only with `brick: true`. Default `'brick'`. `'nodeMax'` (pmndrs/vdb `majorant: 'nodeMax'`, issue #70) walks the tree's HDDA (leaf size 8, widening over tiles): the pool holds no brick range, and the module has to take the vendored
+   * reader (`reader: 'lean'` has no march layer; the vendored accessor has its own cache, so `cache` does not apply). `vdbMajorantMinimum` is 0 there (a minorant of a non-negative field), so residual / decomposition read like plain.
+   */
+  walk?: NanovdbWalk;
   /**
    * Default `'lower'`: 23-26 words per lookup with one accessor per ray segment, every tap the same work (COUNTERS.md). `'lowerLeaf'` reads the fewest words (12-14) but is NOT
    * the default: on Apple Metal (M5 Pro, Chrome 158) the brick megakernel with `volumes.outputs`, one accessor per segment and this cache renders a wrong image (the same text
@@ -49,10 +57,9 @@ export function nanovdbModuleOptions(o: NanovdbModuleChoice & { types?: VDBSlotM
     slot: { ...PT_NANOVDB_SLOT },
     types: o.types ?? ['float'],
     profile: o.brick ? 'majorant' : 'sample',
-    ...(o.brick ? { majorant: 'brick' as const, minima: o.minima } : {}),
+    ...(o.brick ? { majorant: o.walk === 'nodeMax' ? ('nodeMax' as const) : ('brick' as const), minima: o.minima } : {}),
     outside: 'zero',
-    reader: 'lean',
-    cache: o.cache ?? 'lower',
+    ...(o.brick && o.walk === 'nodeMax' ? { reader: 'vendored' as const } : { reader: 'lean' as const, cache: o.cache ?? 'lower' }),
     ...(o.keep === false ? {} : { keep: nanovdbKeep(o) }),
   };
 }
@@ -79,11 +86,11 @@ export async function buildNanovdb(device: GPUDevice, grid: { resolution: Res; d
   const resolution: [number, number, number] = [grid.resolution[0], grid.resolution[1], grid.resolution[2]];
   const image = o.nvdb ? nanovdbImageFromFile(o.nvdb) : nanovdbImageFromDense(grid.density, resolution);
   const pool = await VDBGridPool.create(device, { label: 'pt nanovdb pool' });
-  const majorant = o.brick ? vdbBrickMajorant(image, { align: 'pathtracer', resolution, minima: o.minima, outside: 'zero' }) : undefined;
+  const majorant = o.brick && o.walk !== 'nodeMax' ? vdbBrickMajorant(image, { align: 'pathtracer', resolution, minima: o.minima, outside: 'zero' }) : undefined;
   const gridId = pool.add(image, { label: 'pt grid', ...(majorant ? { majorant } : {}) });
   pool.flush();
   await pool.settled();
-  const options = nanovdbModuleOptions({ brick: o.brick, minima: o.minima, ...(o.cache ? { cache: o.cache } : {}), ...(o.keep === false ? { keep: false } : {}), types: [...pool.types] });
+  const options = nanovdbModuleOptions({ brick: o.brick, minima: o.minima, ...(o.walk ? { walk: o.walk } : {}), ...(o.cache ? { cache: o.cache } : {}), ...(o.keep === false ? { keep: false } : {}), types: [...pool.types] });
   vdbCheckModule(pool, options);
   const majorantBytes = majorant ? majorant.data.byteLength + (majorant.minima?.byteLength ?? 0) : 0;
   return { pool, wgsl: vdbModuleWgsl(options), gridId, memory: { imageBytes: image.byteLength, majorantBytes, poolBytes: pool.usedBytes, denseBytes: grid.density.byteLength } };

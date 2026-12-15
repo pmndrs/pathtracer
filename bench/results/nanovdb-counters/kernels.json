@@ -2,85 +2,94 @@
   {
     "majorant": "global",
     "dense": {
-      "megakernel": 46948,
-      "intersect": 18432,
-      "shadow": 17074
+      "megakernel": 49840,
+      "intersect": 21006,
+      "shadow": 19824
     },
     "first": {
-      "megakernel": 49835,
-      "intersect": 21161,
-      "shadow": 19808,
+      "megakernel": 52712,
+      "intersect": 23734,
+      "shadow": 22554,
       "moduleText": 7250
     },
     "now": {
-      "megakernel": 50118,
-      "intersect": 21398,
-      "shadow": 20045,
+      "megakernel": 53008,
+      "intersect": 23971,
+      "shadow": 22791,
       "moduleText": 5285
     },
     "megakernelSteps": {
-      "accessorPerSegment": 174,
+      "accessorPerSegment": 187,
       "cacheLower": 107,
       "cacheLowerLeaf": 308,
       "keep": 2,
       "keepUnpruned": -1417,
-      "nowWithLowerLeaf": 50319
+      "nowWithLowerLeaf": 53209
     }
   },
   {
     "majorant": "brick",
     "dense": {
-      "megakernel": 50130,
-      "intersect": 20965,
-      "shadow": 19593
+      "megakernel": 53018,
+      "intersect": 23540,
+      "shadow": 22340
     },
     "first": {
-      "megakernel": 53840,
-      "intersect": 24528,
-      "shadow": 23154,
+      "megakernel": 56733,
+      "intersect": 27099,
+      "shadow": 25898,
       "moduleText": 11201
     },
     "now": {
-      "megakernel": 54097,
-      "intersect": 24751,
-      "shadow": 23378,
+      "megakernel": 56993,
+      "intersect": 27322,
+      "shadow": 26122,
       "moduleText": 9082
     },
     "megakernelSteps": {
-      "accessorPerSegment": 150,
+      "accessorPerSegment": 153,
       "cacheLower": 107,
       "cacheLowerLeaf": 308,
       "keep": 0,
-      "keepUnpruned": -1503,
-      "nowWithLowerLeaf": 54298
+      "keepUnpruned": -1502,
+      "nowWithLowerLeaf": 57194
     }
   },
   {
     "majorant": "brick + minima (decomposition)",
     "dense": {
-      "megakernel": 50777,
-      "intersect": 21621,
-      "shadow": 19628
+      "megakernel": 53676,
+      "intersect": 24196,
+      "shadow": 22375
     },
     "first": {
-      "megakernel": 54754,
-      "intersect": 25452,
-      "shadow": 23457,
+      "megakernel": 57648,
+      "intersect": 28023,
+      "shadow": 26201,
       "moduleText": 11700
     },
     "now": {
-      "megakernel": 55015,
-      "intersect": 25675,
-      "shadow": 23681,
+      "megakernel": 57906,
+      "intersect": 28246,
+      "shadow": 26425,
       "moduleText": 9581
     },
     "megakernelSteps": {
-      "accessorPerSegment": 154,
+      "accessorPerSegment": 151,
       "cacheLower": 107,
       "cacheLowerLeaf": 308,
       "keep": 0,
-      "keepUnpruned": -1505,
-      "nowWithLowerLeaf": 55216
+      "keepUnpruned": -1494,
+      "nowWithLowerLeaf": 58107
+    }
+  },
+  {
+    "majorant": "nodeMax (#70)",
+    "now": {
+      "megakernel": 69750,
+      "intersect": 40083,
+      "shadow": 38874,
+      "moduleText": 30699
     }
   }
 ]

@@ -193,6 +193,14 @@ function kernelText(): { rows: Record<string, unknown>[]; md: string[] } {
     const sg = (n: number): string => `${n >= 0 ? '+' : ''}${n} B`;
     notes.push(`${name}: accessor per segment ${sg(steps.accessorPerSegment)}, cache \`'lower'\` ${sg(steps.cacheLower)}, cache \`'lowerLeaf'\` ${sg(steps.cacheLowerLeaf)}, \`keep\` ${sg(steps.keep)} (${sg(steps.keepUnpruned)} with \`prune: false\`); \`'lowerLeaf'\` with one accessor per segment and \`keep\`: ${kb(steps.nowWithLowerLeaf)} KB`);
   }
+  // #70: the walk over the tree's node maxima (vendored reader + march layer, no brick range)
+  {
+    const wgsl = nanovdbModuleWgsl({ brick: true, minima: false, walk: 'nodeMax' });
+    const node = sizes({ media: [{ ...medium, grid: { ...grid, gridId: 0 } }], materials, gridSource: 'nanovdb', nanovdb: { wgsl }, majorant: 'brick' });
+    const brickNow = (rows.find((r) => r.majorant === 'brick') as { now: { megakernel: number; intersect: number; shadow: number } }).now;
+    rows.push({ majorant: 'nodeMax (#70)', now: { ...node, moduleText: wgsl.length } });
+    md.push('', `**nodeMax walk** (#70, \`vol-grid-nanovdb-nodemax*\`, bench \`pt_nvdb_majorant=nodeMax\`; vendored reader + march layer, module text ${kb(wgsl.length)} KB before pruning): megakernel ${kb(node.megakernel)} KB (brick walk ${kb(brickNow.megakernel)}, +${kb(node.megakernel - brickNow.megakernel)}), wavefront intersect ${kb(node.intersect)} KB (+${kb(node.intersect - brickNow.intersect)}), shadow ${kb(node.shadow)} KB (+${kb(node.shadow - brickNow.shadow)}).`);
+  }
   md.push('', `Megakernel bytes of each change alone, against the first build: ${notes.join('. ')}.`, '',
     '`keep` cuts the module TEXT by 2.1-2.4 KB, but the kernel builders already drop every function the entry point does not reach (`prune`, on by default), so the shipped kernel had none of that text in the first build either: `keep` moves the shipped bytes by 0-2 (it does shorten an unpruned build, and what a host has to parse before pruning). The lower-node cache and the accessor argument are new text the kernels do call. The pool kernels are therefore 0.2-0.3 KB LARGER than in the first build, not smaller, and every megakernel with the pool stays at or over the ~50 KB DXC class (VDB-P1.13).', '');
   return { rows, md };

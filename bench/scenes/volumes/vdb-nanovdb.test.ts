@@ -106,6 +106,19 @@ describe('the module options (pmndrs/vdb P1.16: cache, keep)', () => {
     expect(walk(nanovdbModuleWgsl({ brick: true, minima: true, cache: 'leaf' }))).toBe(walk(nanovdbModuleWgsl({ brick: true, minima: true })));
     expect(nanovdbModuleWgsl({ brick: true, minima: true, cache: 'leaf' })).not.toBe(nanovdbModuleWgsl({ brick: true, minima: true }));
   });
+
+  it("walk 'nodeMax' (#70): the tree's own node maxima, the vendored reader, the same four entry points; brick stays the default", () => {
+    expect(nanovdbModuleOptions({ brick: true, minima: false, walk: 'nodeMax' })).toMatchObject({ profile: 'majorant', majorant: 'nodeMax', reader: 'vendored', outside: 'zero' });
+    expect(nanovdbModuleOptions({ brick: true, minima: false, walk: 'nodeMax' })).not.toHaveProperty('cache'); // the vendored accessor has its own cache; the module refuses the option
+    expect(nanovdbModuleOptions({ brick: true, minima: false })).toMatchObject({ majorant: 'brick', reader: 'lean' });
+    expect(nanovdbModuleOptions({ brick: false, minima: false, walk: 'nodeMax' })).toMatchObject({ profile: 'sample', reader: 'lean' }); // no walk, no nodeMax
+    expect(nanovdbModuleWgsl({ brick: true, minima: false, walk: 'brick' })).toBe(nanovdbModuleWgsl({ brick: true, minima: false }));
+    const text = nanovdbModuleWgsl({ brick: true, minima: false, walk: 'nodeMax' });
+    for (const name of nanovdbKeep({ brick: true, minima: false })) expect(text, name).toContain(`fn ${name}(`);
+    expect(text).toContain('struct VdbAccessor');
+    expect(text).not.toContain('fn vdbMajorantMinimum(');
+    expect(nanovdbModuleWgsl({ brick: true, minima: true, walk: 'nodeMax' })).toContain('fn vdbMajorantMinimum(');
+  });
 });
 
 describe('the real @pmndrs/vdb module in the kernels (P1.7)', () => {
@@ -135,6 +148,21 @@ describe('the real @pmndrs/vdb module in the kernels (P1.7)', () => {
       expect(shipped.match(/texture_3d/g), name).toBeNull();
       expect(shipped.match(POOL), name).toHaveLength(1);
       expect(shipped.length, name).toBeLessThan(denseShipped.length + 12_000);
+    }
+  });
+
+  it("walk 'nodeMax' (#70): megakernel and wavefront build, one pool binding, no texture, a bigger text than the brick walk's (the vendored reader + march layer)", () => {
+    const vol: PtVolumeOptions = { ...base, majorant: 'brick' };
+    const mk = (walk: 'brick' | 'nodeMax'): PtVolumeOptions => ({ ...vol, gridSource: 'nanovdb', nanovdb: { wgsl: nanovdbModuleWgsl({ brick: true, minima: false, walk }) }, media: vol.media.map((m) => ({ ...m, grid: { ...m.grid!, gridId: 0 } })) });
+    const brick = ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: mk('brick') } }).code;
+    const node = ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: mk('nodeMax') } }).code;
+    expect(node.match(POOL)).toHaveLength(1);
+    expect(node.match(/texture_3d/g)).toBeNull();
+    expect(storage(node)).toHaveLength(storage(brick).length);
+    expect(node.length).toBeGreaterThan(brick.length);
+    for (const scenePacking of ['split', 'packed'] as const) {
+      const wf = ptWavefrontBuild(caps, { format: {}, layout, scenePacking, integrator: { volumes: mk('nodeMax') } }) as unknown as Record<string, { code?: string } | null>;
+      for (const [kernel, built] of Object.entries(wf)) if (built && typeof built.code === 'string') expect(storage(built.code).length, `${scenePacking} ${kernel}`).toBeLessThanOrEqual(10);
     }
   });
 
