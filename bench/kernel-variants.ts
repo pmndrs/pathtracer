@@ -361,22 +361,24 @@ export function materialxKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
 
 /**
  * VDB-P1.13: grid media read from a `@pmndrs/vdb` pool (`volumes.gridSource: 'nanovdb'`): the megakernel (`vol-grid-nanovdb*`) and the wavefront kernels
- * (`wf-vol-grid-nanovdb*-<kernel>`) of the global majorant, the brick walk and the brick walk with minima (decomposition). `moduleWgsl` is `nanovdbModuleWgsl` of
+ * (`wf-vol-grid-nanovdb*-<kernel>`) of the global majorant, the brick walk, the brick walk with minima (decomposition) and (#70) the `nodeMax` walk. `moduleWgsl` is `nanovdbModuleWgsl` of
  * `bench/scenes/volumes/vdb-nanovdb.ts`, passed in so this file does not import `@pmndrs/vdb` (the kernel-compile page loads it by URL, as the adapter does). New files only.
  */
-export function nanovdbKernelVariants(caps: Caps, moduleWgsl: (o: { brick: boolean; minima: boolean }) => string, scenePacking?: SceneCopyPacking): KernelVariants {
+export function nanovdbKernelVariants(caps: Caps, moduleWgsl: (o: { brick: boolean; minima: boolean; walk?: 'brick' | 'nodeMax' }) => string, scenePacking?: SceneCopyPacking): KernelVariants {
   const layout = { normals: true, uvs: false, positions: true };
   const materials = [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }];
   const media = [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3, grid: { resolution: [8, 8, 8], worldToIndex: [8, 0, 0, 3.5, 0, 8, 0, 3.5, 0, 0, 8, 3.5], densityMax: 1, gridId: 0 } }];
-  const sets: Record<string, { brick: boolean; minima: boolean; extra: object }> = {
+  const sets: Record<string, { brick: boolean; minima: boolean; walk?: 'nodeMax'; extra: object }> = {
     'vol-grid-nanovdb': { brick: false, minima: false, extra: {} },
     'vol-grid-nanovdb-brick': { brick: true, minima: false, extra: { majorant: 'brick' } },
     'vol-grid-nanovdb-brick-decomp': { brick: true, minima: true, extra: { majorant: 'brick', freeFlight: 'decomposition' } },
+    // #70: the walk over the tree's node maxima (vendored reader, no brick range)
+    'vol-grid-nanovdb-nodemax': { brick: true, minima: false, walk: 'nodeMax', extra: { majorant: 'brick' } },
   };
   const variants: KernelVariants = {};
   for (const [name, s] of Object.entries(sets)) {
     const options = (): object => {
-      const o = { format: {}, layout, integrator: { volumes: { media, materials, gridSource: 'nanovdb', nanovdb: { wgsl: moduleWgsl({ brick: s.brick, minima: s.minima }) }, ...s.extra } } };
+      const o = { format: {}, layout, integrator: { volumes: { media, materials, gridSource: 'nanovdb', nanovdb: { wgsl: moduleWgsl({ brick: s.brick, minima: s.minima, ...(s.walk ? { walk: s.walk } : {}) }) }, ...s.extra } } };
       return scenePacking ? { ...o, scenePacking } : o;
     };
     variants[name] = () => ptMegakernelWgsl(caps, options() as never);

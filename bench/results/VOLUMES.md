@@ -434,3 +434,9 @@ The timing sweep that confirms it is the QUIET-PASS row "#13 majorant auto".
 **Auto equals its pick** (`indep=0`, same seeds): `vol-vdb-smoke` auto vs brick and `vol-grid-cloud` (343 bricks) auto vs global read z = chi = 0 exactly (identical images); `vol-grid-cloud@64` (729 bricks) auto
 vs brick 0; `@64x16` `auto-cost` vs brick 0, and `@64` `auto-cost` takes global. Kernel snapshot: 536 files, `diff -rq` against origin/main empty.
 
+## NanoVDB pool vs dense / atlas, brick vs nodeMax majorant (#70, VDB-P1.10b; 2026-12-15)
+
+Counters (CPU, deterministic; `node bench/adapters/nanovdb-counters.ts && node bench/adapters/nanovdb-variants.ts`): per-variant lookups, steps, nulls, tree queries and reads per ray for wdas, bunny, cloud256 and smoke are in
+[nanovdb-counters/VARIANTS.md](nanovdb-counters/VARIANTS.md) (numbers also in TASKS VDB-P1.10b). nodeMax makes 1.1-7.1 more density lookups per transmittance walk than the brick walk and 62-268 tree queries to save only its brick range;
+the pool's brick walk reads 2.6-3.2x the loads of the dense brick walk. Correctness (hashed seeds, control pairs, 12-16 seeds): pool + nodeMax = pool + brick = dense brick within seed noise on all four scenes. Paired timings (best effort, load 3, not results):
+pool + brick / dense brick 2.97-4.67, pool + nodeMax / pool + brick 1.85-2.67, atlas + brick / dense brick 1.07 (smoke). Timing and the #13 default: QUIET-PASS "#70 / #13".

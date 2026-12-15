@@ -95,6 +95,11 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
    */
   volumeNanovdbCache?: 'leaf' | 'lower' | 'lowerLeaf';
   volumeNanovdbAccessor?: 'segment' | 'lookup';
+  /**
+   * #70: with `volumeGridSource: 'nanovdb'` and `volumeMajorant: 'brick'` (the kernels' DDA-style walk), where the bounds come from. `'brick'` (default): the pool's brick range. `'nodeMax'` (page arg `pt_nvdb_majorant=nodeMax`): the NanoVDB tree's own node maxima, no brick range built;
+   * the module takes the vendored reader (so `volumeNanovdbCache` does not apply). Opt-in, A/B only: timing in the quiet pass (QUIET-PASS "#70").
+   */
+  volumeNanovdbMajorant?: 'brick' | 'nodeMax';
   /** P5.v15 / P5.v16: `volumes.outputs` (megakernel): uploads `vol_order01`, `vol_orders2plus`, `vol_transmittance`, `vol_stderr`, `vol_first_scatter` next to the image. */
   volumeOutputs?: boolean;
   /** P5.v18: the grid texture format (`r16float` rounds the density to f16 first). */
@@ -390,7 +395,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.volumeDensityFilter === 'hardware' || settings.volumeDensityFilter === 'stochastic' ? { volumeDensityFilter: settings.volumeDensityFilter } : {}),
         ...(settings.volumeGridLayout === 'atlas' ? { volumeGridLayout: 'atlas' } : {}),
         ...(settings.volumeDisable?.length ? { volumeDisable: settings.volumeDisable.join('+') } : {}),
-        ...(settings.volumeGridSource === 'nanovdb' ? { volumeGridSource: 'nanovdb', volumeNvdb: settings.volumeNvdb ?? 'build', volumeNanovdbCache: settings.volumeNanovdbCache ?? 'lower', volumeNanovdbAccessor: settings.volumeNanovdbAccessor ?? 'segment' } : {}),
+        ...(settings.volumeGridSource === 'nanovdb' ? { volumeGridSource: 'nanovdb', volumeNvdb: settings.volumeNvdb ?? 'build', volumeNanovdbCache: settings.volumeNanovdbCache ?? 'lower', volumeNanovdbAccessor: settings.volumeNanovdbAccessor ?? 'segment', ...(settings.volumeNanovdbMajorant === 'nodeMax' ? { volumeNanovdbMajorant: 'nodeMax' } : {}) } : {}),
         ...(settings.volumeOutputs ? { volumeOutputs: 1 } : {}),
         ...(settings.volumeGridFormat ? { volumeGridFormat: settings.volumeGridFormat } : {}),
         ...(settings.primary === 'vbuffer' ? { primary: 'vbuffer' } : {}),
@@ -634,8 +639,9 @@ export class PtMegakernelAdapter implements RendererAdapter {
       if (!response.ok) throw new Error(`nvdb file ${file}: HTTP ${response.status}. Run: node bench/scenes/volumes/vdb-nanovdb-bake.ts`);
       nvdbBytes = await response.arrayBuffer();
     }
+    if (this.settings.volumeNanovdbMajorant === 'nodeMax' && !(nanoOn && this.settings.volumeMajorant === 'brick')) throw new Error("pt-megakernel: volumeNanovdbMajorant 'nodeMax' needs volumeGridSource 'nanovdb' and volumeMajorant 'brick' (the walk it replaces the bricks of)");
     const nanoMinima = this.settings.volumeShadow === 'residual' || this.settings.volumeShadow === 'telescoping' || this.settings.volumeFreeFlight === 'decomposition';
-    const nano = nanoOn && volumes?.grid ? await (await loadNanovdb()).buildNanovdb(device, volumes.grid, { brick: this.settings.volumeMajorant === 'brick', minima: nanoMinima, ...(this.settings.volumeNanovdbCache ? { cache: this.settings.volumeNanovdbCache } : {}), ...(nvdbBytes ? { nvdb: nvdbBytes } : {}) }) : null;
+    const nano = nanoOn && volumes?.grid ? await (await loadNanovdb()).buildNanovdb(device, volumes.grid, { brick: this.settings.volumeMajorant === 'brick', minima: nanoMinima, ...(this.settings.volumeNanovdbMajorant === 'nodeMax' ? { walk: 'nodeMax' as const } : {}), ...(this.settings.volumeNanovdbCache ? { cache: this.settings.volumeNanovdbCache } : {}), ...(nvdbBytes ? { nvdb: nvdbBytes } : {}) }) : null;
     this.kernel?.destroy(); // a kernel of an earlier load reads the old pool: it goes first
     this.kernel = null;
     this.nano?.pool.dispose();
