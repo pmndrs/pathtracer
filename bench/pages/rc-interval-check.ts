@@ -176,13 +176,29 @@ async function runBase(device: GPUDevice, tracer: RtBatchTracer, scene: TraceSce
 }
 
 const HIT_WORDS = 10;
+/** Ulps of t a hit on an edge or vertex may differ by and still count as a tie (page arg `vertexUlp`, default 1; issue #31). */
+let VERTEX_ULP = 1;
+function ulpDistance(x: number, y: number): number {
+  const f = new Float32Array([x, y]);
+  const u = new Int32Array(f.buffer);
+  // Same sign (t > 0 here): the bit patterns are ordered like the values.
+  return Math.abs(u[0]! - u[1]!);
+}
 /**
  * The same hit, or a legitimate tie: the same f32 t (bit for bit) on another triangle of the same instance that shares a corner or lies in one
  * plane (the walk's child order depends on the range, so two triangles at one t can swap).
  */
 function sameOrTie(a: Hit, b: Hit, edges: EdgeIndex, direction: readonly number[]): 'same' | 'tie' | 'no' {
   if (a.t < 0 || b.t < 0) return a.t < 0 && b.t < 0 ? 'same' : 'no';
-  if (Math.fround(a.t) !== Math.fround(b.t)) return 'no';
+  if (Math.fround(a.t) !== Math.fround(b.t)) {
+    // A hit ON an edge or vertex of either triangle is a point both triangles contain: their f32 t come from different plane solves and may differ
+    // by rounding (Intel UHD / D3D12, Cornell box corner on the floor: 1 ulp, issue #31 finding 3). Up to VERTEX_ULP ulps is a tie there; interior
+    // hits still need bit-equal t. Page arg `vertexUlp=0` is the old rule.
+    if (VERTEX_ULP > 0 && ulpDistance(a.t, b.t) <= VERTEX_ULP && (a.instance !== b.instance || a.triangle !== b.triangle)) {
+      if (edges.kind(a.instance, a.triangle, a.barycentrics[0], a.barycentrics[1], direction) !== 'interior' || edges.kind(b.instance, b.triangle, b.barycentrics[0], b.barycentrics[1], direction) !== 'interior') return 'tie';
+    }
+    return 'no';
+  }
   if (a.instance === b.instance && a.triangle === b.triangle) return 'same';
   // Two triangles at one t: on an edge or vertex of either (also across instances: two walls meeting), or coplanar / sharing a corner.
   if (edges.kind(a.instance, a.triangle, a.barycentrics[0], a.barycentrics[1], direction) !== 'interior' || edges.kind(b.instance, b.triangle, b.barycentrics[0], b.barycentrics[1], direction) !== 'interior') return 'tie';
@@ -821,6 +837,7 @@ const metrics: Record<string, number> = {};
 
 try {
   const args = getArgs();
+  VERTEX_ULP = args.vertexUlp === undefined ? 1 : Number(args.vertexUlp);
   const sceneNames = (args.scenes ?? 'edges,cornell,quad-light,sponza-white').split(',').filter(Boolean);
   const perSet = numberArg(args, 'rays', 2048);
   const packing = (args.packing as SceneCopyPacking | undefined) ?? DEFAULT_SCENE_PACKING;

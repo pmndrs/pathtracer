@@ -77,6 +77,8 @@ export interface RtBatch {
 
 export interface RtBatchTracerOptions extends BatchKernelOptions {
   label?: string;
+  /** @internal Bench experiments only (trace-timing `tweak=`): rewrites the finished kernel text before it is compiled. */
+  wgslTransform?: (code: string) => string;
 }
 
 let nextId = 1;
@@ -150,7 +152,8 @@ export class RtBatchTracer {
     const label = options.label ?? `rt batch ${resolved.mode}`;
     const sceneLayout = device.createBindGroupLayout({ label: `${label} scene`, entries: withBindings(rtWalkEntries(format)) });
     const ioLayout = device.createBindGroupLayout({ label: `${label} io`, entries: rtBatchEntries(resolved) });
-    const code = rtBatchKernelWgsl(caps, { ...options, ...resolved });
+    const generated = rtBatchKernelWgsl(caps, { ...options, ...resolved });
+    const code = options.wgslTransform ? options.wgslTransform(generated) : generated;
     const pipeline = await rtCreateComputePipelineAsync(device, { label, layout: device.createPipelineLayout({ bindGroupLayouts: [sceneLayout, ioLayout] }), code, entryPoint: 'rtBatch' });
     let argsPipeline: GPUComputePipeline | null = null;
     if (resolved.indirect) {
