@@ -31,6 +31,12 @@ export interface RestTemporalOptions {
   planeSigma: number;
   /** a-trous: exponent of the normal term. */
   normalPower: number;
+  /**
+   * How a texture result is stored (V905). 0 = rgba16float written straight from f32: the GPU TRUNCATES toward zero on Apple / Metal (`--page f16-store-check`: textureStore -3.4e-4 mean
+   * relative error, pack2x16float exact round-to-nearest), which pulls an exponential history 0.5 ulp / alpha = 1.7% below the mean (the V890 drift); kept for the A/B.
+   * 1 = rgba16float with the value first rounded to nearest-even in the shader (default). 2 = rgba32float history (the blur's intermediates are still rounded f16).
+   */
+  historyStore: number;
 }
 
 export const REST_TEMPORAL_DEFAULTS: RestTemporalOptions = {
@@ -44,7 +50,23 @@ export const REST_TEMPORAL_DEFAULTS: RestTemporalOptions = {
   minWeight: 0.05,
   planeSigma: 0.03,
   normalPower: 16,
+  historyStore: 1,
 };
+
+/** A positive or negative finite value rounded to binary16 toward zero (`mode` 'rtz': what the hardware store does) or to nearest even ('rtne'); 'none' returns it unchanged. Not for values past the f16 range. */
+export function roundF16(x: number, mode: 'none' | 'rtne' | 'rtz'): number {
+  if (mode === 'none' || x === 0 || !Number.isFinite(x)) return x;
+  const a = Math.abs(x);
+  const q = Math.pow(2, Math.max(Math.floor(Math.log2(a)), -14) - 10);
+  const r = a / q;
+  const n = Math.floor(r);
+  const fr = r - n;
+  const k = mode === 'rtne' && (fr > 0.5 || (fr === 0.5 && (n & 1) === 1)) ? n + 1 : n;
+  return Math.sign(x) * k * q;
+}
+/** The rounding of the stored history / of the blur's intermediates for a `historyStore` setting. */
+export const historyRounding = (store: number): 'none' | 'rtne' | 'rtz' => (store === 0 ? 'rtz' : store === 1 ? 'rtne' : 'none');
+export const blurRounding = (store: number): 'rtne' | 'rtz' => (store === 0 ? 'rtz' : 'rtne');
 
 export const restCap = (alpha: number): number => Math.ceil(1 / Math.max(alpha, 1e-4));
 
@@ -129,7 +151,7 @@ export function restTemporal(state: RestState, f: RestFrame, o: RestTemporalOpti
           res = [0, 0, 0, n].map((_, c) => (c < 3 ? (acc[c] as number) / ws * (1 - b) + (cur[c] as number) * b : n));
         }
       }
-      for (let c = 0; c < 4; c++) out[i * 4 + c] = res[c] as number;
+      for (let c = 0; c < 4; c++) out[i * 4 + c] = roundF16(res[c] as number, historyRounding(o.historyStore));
     }
   }
   return out;
@@ -170,7 +192,7 @@ export function restAtrous(src: Float32Array, f: RestFrame, o: RestTemporalOptio
         ws += wt;
         for (let c = 0; c < 3; c++) acc[c] = (acc[c] as number) + wt * (src[t * 4 + c] as number);
       }
-      for (let c = 0; c < 3; c++) out[i * 4 + c] = (acc[c] as number) / ws;
+      for (let c = 0; c < 3; c++) out[i * 4 + c] = roundF16((acc[c] as number) / ws, blurRounding(o.historyStore));
     }
   }
   return out;
