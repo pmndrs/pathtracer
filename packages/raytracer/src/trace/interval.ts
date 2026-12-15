@@ -19,11 +19,9 @@
  * `t1` is clamped to `RT_T_INF` (3.4028235e38, finite: bvh's box test multiplies by a padding); an empty interval (`t1 <= t0`, or
  * `t1` below the smallest normal for `closed-low`) is answered without walking. NaN bounds are not supported.
  *
- * Why the closest-hit query widens the walk (found by `rc-interval-check`): bvh's box test is only exact up to the rounding of the slab
- * entry, so a triangle hit at exactly `tMax` could be culled with its box (1207 of 2.7k exact-boundary queries failed on the plain walk).
- * The query therefore walks a range widened by 2^-19 of the coordinates' magnitude and cuts the answer back to the exact bounds on the
- * computed t. The any-hit forms (`rtVisibleInterval*`) cannot cut back (they return no t): they use the exact bounds, so a blocker within
- * ~1e-6 relative of an interval end can be missed (they are exact everywhere else). Use the closest forms where a boundary hit matters.
+ * Boundary exactness: the walk gets the exact f32 bounds. bvh's box test pads the slab entry on both sides since 0.1.2 (tMax 0.1.1), so
+ * no widening is needed (the earlier one, V290, was removed 2026-12-15). The closest forms still cut the answer back to the bounds on the
+ * computed t; the any-hit forms (`rtVisibleInterval*`) return no t and rely on the walk's own bounds (`visible_near_end` 0 on bvh >= 0.1.2).
  */
 
 /** The largest finite f32: `t1` for "to infinity". */
@@ -259,32 +257,15 @@ fn rtIntervalMiss() -> RtHit {
     return hit;
 }
 
-// Closest hit over the exact inclusive bounds b = (tMin, tMax, empty). bvh's box test is exact only up to the rounding of the slab
-// entry ((box - origin) * inverseDirection): a triangle hit at EXACTLY tMax can have its box culled (entry a few ulp above tMax), and one
-// just above tMin can lose its box to the far side's relative padding. So the walk runs on a range widened by a slack of 2^-19 of the
-// coordinates' magnitude, and the answer is cut back to the exact bounds on the t the triangle test computed: above tMax it is a
-// miss (nothing nearer exists), below tMin the walk is re-run from the next float (at most 3 times; it needs a hit inside the slack
-// zone, a one in ten thousand case).
-const RT_INTERVAL_SLACK: f32 = 1.9073486328125e-6;
-const RT_INTERVAL_REQUERY: u32 = 4u;
-
+// Closest hit over the exact inclusive bounds b = (tMin, tMax, empty). bvh >= 0.1.2 pads the slab entry on both sides (tMax in 0.1.1, tMin
+// in 0.1.2), so the walk gets the exact f32 bounds (the V290 widening and re-walk were removed 2026-12-15); the answer is still cut back
+// to the bounds on the t the triangle test computed.
 fn rtClosestIntervalBounded(origin: vec3f, direction: vec3f, b: vec3f, mask: u32) -> RtHit {
     if (b.z != 0.0) {
         return rtIntervalMiss();
     }
-    let o = max(abs(origin.x), max(abs(origin.y), abs(origin.z)));
-    var tMin = max(b.x - RT_INTERVAL_SLACK * (o + b.x), 0.0);
-    let tMax = min(b.y + RT_INTERVAL_SLACK * (o + min(b.y, 1.0e9)), RT_T_INF);
-    var hit = rtIntervalMiss();
-    for (var k = 0u; k < RT_INTERVAL_REQUERY; k++) {
-        hit = rtClosest(RtRay(origin, tMin, direction, tMax), mask);
-        if (hit.t < 0.0 || hit.t >= b.x) {
-            break;
-        }
-        tMin = max(rtNextUp(hit.t), RT_T_NORMAL_MIN);
-        hit = rtIntervalMiss();
-    }
-    if (hit.t > b.y) {
+    let hit = rtClosest(RtRay(origin, b.x, direction, b.y), mask);
+    if (hit.t > b.y || (hit.t >= 0.0 && hit.t < b.x)) {
         return rtIntervalMiss();
     }
     return hit;

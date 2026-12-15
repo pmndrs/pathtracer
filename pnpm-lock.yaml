@@ -42,8 +42,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/mlp
       '@pmndrs/bvh':
-        specifier: ^0.1.3
-        version: 0.1.3(three@0.187.0)
+        specifier: ^0.1.4
+        version: 0.1.4(three@0.187.0)
       '@pmndrs/downsampler':
         specifier: ^0.1.0
         version: 0.1.0(three@0.187.0)
@@ -67,8 +67,8 @@ importers:
         specifier: 0.3.1
         version: 0.3.1(@types/three@0.187.0)(three@0.187.0)
       '@pmndrs/upscaler':
-        specifier: ^0.6.0
-        version: 0.6.0(three@0.187.0)
+        specifier: ^0.6.1
+        version: 0.6.1(three@0.187.0)
       '@types/draco3d':
         specifier: 1.4.10
         version: 1.4.10
@@ -100,8 +100,8 @@ importers:
   examples:
     dependencies:
       '@pmndrs/bvh':
-        specifier: ^0.1.3
-        version: 0.1.3(three@0.187.0)
+        specifier: ^0.1.4
+        version: 0.1.4(three@0.187.0)
       '@pmndrs/pathtracer':
         specifier: workspace:*
         version: link:../packages/pathtracer
@@ -109,11 +109,11 @@ importers:
         specifier: workspace:*
         version: link:../packages/raytracer
       '@pmndrs/upscaler':
-        specifier: ^0.6.0
-        version: 0.6.0(three@0.187.0)
+        specifier: ^0.6.1
+        version: 0.6.1(three@0.187.0)
       denoiser:
-        specifier: ^2.0.0
-        version: 2.0.0(onnxruntime-web@1.31.1)(three@0.187.0)
+        specifier: ^2.2.0
+        version: 2.2.0(onnxruntime-web@1.31.1)(three@0.187.0)
       three:
         specifier: 0.187.0
         version: 0.187.0
@@ -149,8 +149,8 @@ importers:
   packages/raytracer:
     dependencies:
       '@pmndrs/bvh':
-        specifier: ^0.1.3
-        version: 0.1.3(three@0.187.0)
+        specifier: ^0.1.4
+        version: 0.1.4(three@0.187.0)
       '@pmndrs/downsampler':
         specifier: ^0.1.0
         version: 0.1.0(three@0.187.0)
@@ -404,8 +404,8 @@ packages:
   '@petamoriken/float16@3.9.3':
     resolution: {integrity: sha512-8awtpHXCx/bNpFt4mt2xdkgtgVvKqty8VbjHI/WWWQuEw+KLzFot3f4+LkQY9YmOtq7A5GdOnqoIC8Pdygjk2g==}
 
-  '@pmndrs/bvh@0.1.3':
-    resolution: {integrity: sha512-CpLJl3BDnZjo/uWhYwhqUj6T4ge8rCwoCJP9amw0GbF2Wkdk1RpfsXH38Uh0MnwhyWchnz9p8rtYgdTxjiw6OA==}
+  '@pmndrs/bvh@0.1.4':
+    resolution: {integrity: sha512-GNpB69dgt017HFpWjLcWqEMtSREZHmZzBebkPPL2Qxs6RxMkjQPx8eIs/n0pOwHKVGqtBgFrvrtrvJyK66TsWQ==}
     peerDependencies:
       '@babylonjs/core': '>=9.35.0 <10.0.0'
       three: '>=0.187.0 <0.188.0'
@@ -431,8 +431,8 @@ packages:
       three:
         optional: true
 
-  '@pmndrs/upscaler@0.6.0':
-    resolution: {integrity: sha512-L8yyjU1vc3vB283OThPb1NO2DS4o1Ul7k7YcI6uPFtuPtXmlad/S+NUgUBFc3oRaAnIId0y9Go7BD/iz305H6g==}
+  '@pmndrs/upscaler@0.6.1':
+    resolution: {integrity: sha512-xUkoI1gPldP+oYYH+KL2too6cm3Sb6MN51eEVYjTyDSQuA5Nk3+eyw0yeHGnGTpjvnm2HRaFOvHlogpkOqn2Wg==}
     peerDependencies:
       '@babylonjs/core': '>=9.31.0 <10'
       pixi.js: '>=8.22.0 <9'
@@ -823,12 +823,12 @@ packages:
   deep-is@0.1.4:
     resolution: {integrity: sha512-oIPzksmTg4/MriiaYGO+okXDT7ztn/w3Eptv/+gSIdMdKsJo0u4CfYNFJPy+4SKMuCqGw2wxnA+URMg3t8a/bQ==}
 
-  denoiser@2.0.0:
-    resolution: {integrity: sha512-78PG9Nq6bsIZ9Fi7a+dc9gL6W3FbxAVEOEs9oOdr+O5eE2b6y9fJtKEh+B9rdbtzIjKQVXOCXsJ/ySEOevUKnQ==}
+  denoiser@2.2.0:
+    resolution: {integrity: sha512-OcSGrHcx1IOkglT4Ev1NSTxRkL9ycLBCKAQBd0J050L7mb3Xcf9uCskZrWt42O0tPKo+nad7EKPFk5C+2qFH2A==}
     peerDependencies:
       '@huggingface/kernels': 0.0.1-preview.3
       onnxruntime-web: ^1.27.0
-      three: '>=0.185.0'
+      three: '>=0.187.0'
     peerDependenciesMeta:
       '@huggingface/kernels':
         optional: true
@@ -1498,7 +1498,7 @@ snapshots:
 
   '@petamoriken/float16@3.9.3': {}
 
-  '@pmndrs/bvh@0.1.3(three@0.187.0)':
+  '@pmndrs/bvh@0.1.4(three@0.187.0)':
     optionalDependencies:
       three: 0.187.0
 
@@ -1510,7 +1510,7 @@ snapshots:
     optionalDependencies:
       three: 0.187.0
 
-  '@pmndrs/upscaler@0.6.0(three@0.187.0)':
+  '@pmndrs/upscaler@0.6.1(three@0.187.0)':
     dependencies:
       '@pmndrs/downsampler': 0.1.1(three@0.187.0)
     optionalDependencies:
@@ -1865,7 +1865,7 @@ snapshots:
 
   deep-is@0.1.4: {}
 
-  denoiser@2.0.0(onnxruntime-web@1.31.1)(three@0.187.0):
+  denoiser@2.2.0(onnxruntime-web@1.31.1)(three@0.187.0):
     optionalDependencies:
       onnxruntime-web: 1.31.1
       three: 0.187.0
