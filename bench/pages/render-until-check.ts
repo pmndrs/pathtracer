@@ -34,7 +34,7 @@ try {
   const target = {
     ...(se > 0 ? { meanRelSe: se } : {}),
     ...(pixel > 0 ? { pixelRelSe: { below: pixel, quantile: numberArg(args, 'pixelq', 0.99) } } : {}),
-    maxSamples: args.bias === '1' ? 64 : numberArg(args, 'max', 16384),
+    maxSamples: args.bias === '1' || args.skipbase === '1' ? 64 : numberArg(args, 'max', 16384),
     firstBatch: numberArg(args, 'first', 64),
   };
   const kernel = await adapter.createKernel();
@@ -160,6 +160,116 @@ try {
     Object.assign(metrics, { match_alloc_spp: acc.alloc / seeds, match_uniform_spp_equal_mean_se: acc.uniMean / seeds, match_uniform_spp_equal_p99: acc.uniP99 / seeds, match_saving_mean_se: 1 - (acc.alloc / seeds) / (acc.uniMean / seeds), match_saving_p99: 1 - (acc.alloc / seeds) / (acc.uniP99 / seeds), match_alloc_wall_ms: acc.aMs / seeds, match_uniform_wall_ms_estimated: acc.uMs / seeds });
     (globalThis as Record<string, unknown>).__biasTable = rows;
     console.log(rows.join('\n'));
+  }
+  if (args.tiles === '1') {
+    // V810 (issue #22): tile-level retirement. Per seed (HASHED seeds, CLAUDE.md "Render seeds"): per-pixel allocated (`renderAllocated`), tile-retired (`renderAllocatedTiled`) and a uniform render of `uni` spp,
+    // the two noise-matching numbers of match=1 (equal-p99 uniform spp from 1/sqrt(N)) and wall times; the order of the three rotates per seed. Wall times are best effort (load recorded by the runner).
+    if (pixel <= 0) throw new Error('tiles=1 needs pixel=<target>');
+    const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
+    const ak = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const px = o.width * o.height, seeds = numberArg(args, 'seeds', 3), uni = numberArg(args, 'uni', 256), q = { below: pixel, quantile: numberArg(args, 'pixelq', 0.99) };
+    const hs = (v: number) => { let x = v >>> 0; x = Math.imul(x ^ (x >>> 16), 0x7feb352d); x = Math.imul(x ^ (x >>> 15), 0x846ca68b); return (x ^ (x >>> 16)) >>> 0; };
+    const opts = { pixelRelSe: q, pilotSamples: numberArg(args, 'pilot', 64), minSamples: numberArg(args, 'amin', 16), maxSamples: numberArg(args, 'max', 4096), firstBatch: numberArg(args, 'agrid', 16), budgetScale: numberArg(args, 'budgetscale', 1) };
+    const rows: string[] = [];
+    const acc = { alloc: 0, tiled: 0, tilePix: 0, uniP99: 0, uniP99A: 0, aMs: 0, tMs: 0, uMs: 0, uMsA: 0, pilotMs: 0, renderMs: 0, readMs: 0, aP99: 0, tP99: 0 };
+    for (let k = 0; k < seeds; k++) {
+      const order = [['a', 'u', 't'], ['t', 'a', 'u'], ['u', 't', 'a']][k % 3]!;
+      const m: Record<string, { ms: number; spp: number; p99: number; mean: number }> = {};
+      for (const kind of order) {
+        const t = performance.now();
+        if (kind === 'a') {
+          await ak.restartFresh(hs(1 + k));
+          const a = await ak.renderAllocated({ ...opts, seed: hs(5000 + k) });
+          m.a = { ms: performance.now() - t, spp: a.totalWithPilot / px, p99: ptStopMeasure(a.outputs, { pixelRelSe: q }).pixelRelSe, mean: ptStopMeasure(a.outputs, { pixelRelSe: q }).meanRelSe };
+        } else if (kind === 't') {
+          await tk.restartFresh(hs(1 + k));
+          const a = await tk.renderAllocatedTiled({ ...opts, seed: hs(5000 + k), tileQuantile: numberArg(args, 'tileq', 1), ...(args.capq ? { capQuantile: numberArg(args, 'capq', 0.99) } : {}) });
+          m.t = { ms: performance.now() - t, spp: a.totalWithPilot / px, p99: ptStopMeasure(a.outputs, { pixelRelSe: q }).pixelRelSe, mean: ptStopMeasure(a.outputs, { pixelRelSe: q }).meanRelSe };
+          acc.tilePix += a.tiles.pixelSamples / px + opts.pilotSamples; acc.pilotMs += a.phases.pilotMs; acc.renderMs += a.phases.renderMs; acc.readMs += a.phases.readMs;
+        } else {
+          await ak.restartFresh(hs(100 + k));
+          const u = await ak.renderUntil({ pixelRelSe: { below: 0 }, firstBatch: uni, maxSamples: uni });
+          m.u = { ms: performance.now() - t, spp: uni, p99: ptStopMeasure(u.outputs, { pixelRelSe: q }).pixelRelSe, mean: 0 };
+        }
+      }
+      const needA = uni * (m.u!.p99 / m.a!.p99) ** 2, needT = uni * (m.u!.p99 / m.t!.p99) ** 2;
+      acc.alloc += m.a!.spp; acc.tiled += m.t!.spp; acc.uniP99 += needT; acc.aMs += m.a!.ms; acc.tMs += m.t!.ms; acc.aP99 += m.a!.p99; acc.tP99 += m.t!.p99;
+      acc.uMs += m.u!.ms * needT / uni; acc.uMsA += m.u!.ms * needA / uni; acc.uniP99A += needA;
+      rows.push(`seed ${k} (${order.join('')}): alloc spp=${m.a!.spp.toFixed(1)} p99=${m.a!.p99.toFixed(4)} ${m.a!.ms.toFixed(0)}ms | tiled spp=${m.t!.spp.toFixed(1)} p99=${m.t!.p99.toFixed(4)} ${m.t!.ms.toFixed(0)}ms | uniform@${uni} p99=${m.u!.p99.toFixed(4)} ${m.u!.ms.toFixed(0)}ms -> equal-p99 spp: alloc ${needA.toFixed(1)} tiled ${needT.toFixed(1)}`);
+    }
+    const n = seeds;
+    Object.assign(metrics, { tiles_alloc_spp: acc.alloc / n, tiles_tiled_spp: acc.tiled / n, tiles_tiled_pixel_spp_no_pilot: acc.tilePix / n, tiles_uniform_spp_equal_p99: acc.uniP99 / n, tiles_alloc_wall_ms: acc.aMs / n, tiles_tiled_wall_ms: acc.tMs / n, tiles_uniform_spp_equal_p99_alloc: acc.uniP99A / n, tiles_uniform_wall_ms_equal_p99_tiled: acc.uMs / n, tiles_uniform_wall_ms_equal_p99_alloc: acc.uMsA / n, tiles_tiled_over_alloc_wall: acc.tMs / acc.aMs, tiles_tiled_over_uniform_wall: acc.tMs / acc.uMs, tiles_alloc_over_uniform_wall: acc.aMs / acc.uMsA, tiles_tiled_pilot_ms: acc.pilotMs / n, tiles_tiled_render_ms: acc.renderMs / n, tiles_tiled_read_ms: acc.readMs / n, tiles_alloc_p99: acc.aP99 / n, tiles_tiled_p99: acc.tP99 / n });
+    (globalThis as Record<string, unknown>).__biasTable = rows;
+    console.log(rows.join('\n'));
+  }
+  if (args.tilecheck === '1') {
+    // V810 per-pixel check: a uniform render through the tile list (every tile `n` samples, same seed) must equal the plain adaptive kernel's uniform render per pixel (same sample indices, same pixels).
+    const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
+    const ak = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const n = numberArg(args, 'n', 32), px = o.width * o.height;
+    await ak.restartFresh(77);
+    const ur = await ak.renderUntil({ pixelRelSe: { below: 0 }, firstBatch: n, maxSamples: n });
+    await tk.restartFresh(77);
+    tk.writeTileBudgets(new Float32Array(Math.ceil(o.width / 8) * Math.ceil(o.height / 8)).fill(n));
+    await tk.runTiles(n, numberArg(args, 'step', 16));
+    const tr = await tk.readVolumeOutputs();
+    let maxRel = 0, differing = 0, countBad = 0;
+    for (let i = 0; i < px * 3; i++) { const a = ur.outputs.radiance[i] as number, b = tr.radiance[i] as number; const d = Math.abs(a - b) / Math.max(1e-6, Math.abs(a)); if (d > 0) differing++; if (d > maxRel) maxRel = d; }
+    for (let i = 0; i < px; i++) if (tr.sampleCount[i] !== n) countBad++;
+    Object.assign(metrics, { tilecheck_max_rel: maxRel, tilecheck_values_differing: differing, tilecheck_values: px * 3, tilecheck_bad_counts: countBad });
+    console.log(`tilecheck n=${n}: max rel diff ${maxRel}, ${differing}/${px * 3} values differ, ${countBad} pixels with a wrong sample count`);
+  }
+  if (args.tilelat === '1') {
+    // V810 why tile retirement does not buy wall time on a small film: ms per pass with all tiles live, with only the film's centre tile live (a hot one on the sphere / cloud) and only a corner tile live (cold).
+    const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const tx = Math.ceil(o.width / 8), ty = Math.ceil(o.height / 8), n = numberArg(args, 'n', 64), reps = numberArg(args, 'reps', 5);
+    const cases: Record<string, (i: number) => number> = { all: () => n, centre: (i) => (i === Math.floor(ty / 2) * tx + Math.floor(tx / 2) ? n : 0), corner: (i) => (i === 0 ? n : 0), half: (i) => (i % 2 === 0 ? n : 0) };
+    const res: Record<string, number[]> = {};
+    for (let r = 0; r < reps; r++) for (const [name, f] of Object.entries(cases)) {
+      await tk.restartFresh(9 + r);
+      tk.writeTileBudgets(Float32Array.from({ length: tx * ty }, (_, i) => f(i)));
+      const t = performance.now();
+      await tk.runTiles(n, 16);
+      (res[name] ??= []).push((performance.now() - t) / n);
+    }
+    for (const [name, v] of Object.entries(res)) { v.sort((a, b) => a - b); metrics[`tilelat_${name}_ms_per_pass_min`] = v[0]!; metrics[`tilelat_${name}_ms_per_pass_med`] = v[Math.floor(v.length / 2)]!; }
+    console.log(Object.entries(res).map(([k, v]) => `${k}: min ${v[0]!.toFixed(2)} med ${v[Math.floor(v.length / 2)]!.toFixed(2)} ms/pass`).join(' | '));
+  }
+  if (args.tilebias === '1') {
+    // V810 mean test: the tile-retired render's image mean against uniform (control pair: two uniform seed blocks). HASHED seeds. z = (mean difference) / sqrt(sd1^2/N + sd2^2/N).
+    if (pixel <= 0) throw new Error('tilebias=1 needs pixel=<target>');
+    const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const px = o.width * o.height, seeds = numberArg(args, 'seeds', 24), uni = numberArg(args, 'uni', 256), q = { below: pixel, quantile: numberArg(args, 'pixelq', 0.99) };
+    const hs = (v: number) => { let x = v >>> 0; x = Math.imul(x ^ (x >>> 16), 0x7feb352d); x = Math.imul(x ^ (x >>> 15), 0x846ca68b); return (x ^ (x >>> 16)) >>> 0; };
+    const imageMean = (x: { radiance: Float32Array }) => { let t = 0; for (let i = 0; i < px; i++) t += lum(x, i); return t / px; };
+    const opts = { pixelRelSe: q, pilotSamples: numberArg(args, 'pilot', 64), minSamples: numberArg(args, 'amin', 16), maxSamples: numberArg(args, 'max', 4096), firstBatch: numberArg(args, 'agrid', 16), tileQuantile: numberArg(args, 'tileq', 1), ...(args.capq ? { capQuantile: numberArg(args, 'capq', 0.99) } : {}) };
+    const sets: Record<string, number[]> = { uniform: [], control: [], tiled: [] };
+    let tiledSpp = 0;
+    for (let k = 0; k < seeds; k++) {
+      for (const [name, off] of [['uniform', 0], ['control', 100000], ['tiled', 200000]] as const) {
+        if (name === 'tiled') {
+          const a = await tk.renderAllocatedTiled({ ...opts, seed: hs(off + k) });
+          sets.tiled!.push(imageMean(a.outputs)); tiledSpp += a.totalWithPilot / px;
+        } else {
+          await tk.restartFresh(hs(off + k));
+          // a uniform render on the tile kernel: every tile gets `uni` samples (the same machinery, equal budgets)
+          tk.writeTileBudgets(new Float32Array(Math.ceil(o.width / 8) * Math.ceil(o.height / 8)).fill(uni));
+          await tk.runTiles(uni, 16);
+          sets[name]!.push(imageMean(await tk.readVolumeOutputs()));
+        }
+      }
+    }
+    const stat = (v: number[]) => { const mu = v.reduce((a, b) => a + b, 0) / v.length; return { mu, sd: Math.sqrt(v.reduce((a, b) => a + (b - mu) ** 2, 0) / Math.max(1, v.length - 1)) }; };
+    const U = stat(sets.uniform!), C = stat(sets.control!), T = stat(sets.tiled!);
+    const z = (a: { mu: number; sd: number }, b: { mu: number; sd: number }) => (a.mu - b.mu) / Math.sqrt((a.sd ** 2 + b.sd ** 2) / seeds);
+    Object.assign(metrics, { tilebias_uniform_mean: U.mu, tilebias_control_mean: C.mu, tilebias_tiled_mean: T.mu, tilebias_rel_tiled_vs_uniform: (T.mu - U.mu) / U.mu, tilebias_rel_control_vs_uniform: (C.mu - U.mu) / U.mu, tilebias_z_tiled: z(T, U), tilebias_z_control: z(C, U), tilebias_seeds: seeds, tilebias_tiled_spp: tiledSpp / seeds, tilebias_sd_rel_uniform: U.sd / U.mu, tilebias_sd_rel_tiled: T.sd / T.mu });
+    const line = `tilebias seeds=${seeds}: uniform ${U.mu.toExponential(5)} (sd ${(U.sd / U.mu * 100).toFixed(3)}%) control ${(100 * (C.mu - U.mu) / U.mu).toFixed(3)}% z=${z(C, U).toFixed(2)} | tiled ${(100 * (T.mu - U.mu) / U.mu).toFixed(3)}% z=${z(T, U).toFixed(2)} (sd ${(T.sd / T.mu * 100).toFixed(3)}%, spp ${(tiledSpp / seeds).toFixed(1)})`;
+    (globalThis as Record<string, unknown>).__biasTable = [line];
+    console.log(line);
   }
   const scale = r.history.map((h) => h.meanRelSe * Math.sqrt(h.samples));
   reportResult({
