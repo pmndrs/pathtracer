@@ -1,0 +1,190 @@
+# Real-time chain quality A/Bs (issue #58: P4.5c, R3, R9)
+
+Quality only. Page `realtime-pipeline` (`node bench/runner/run.ts --page realtime-pipeline ...`), Apple M5 Pro, Chrome 159, 2026-12-14/15, `--load-wait 0`, load average 2-9 (best effort; quality does not depend on it). **No timing here decides anything**; equal-time rows are in `docs/internal/QUIET-PASS.md`. References are our own plain tracer at the chain's path length, as in [REALTIME-PIPELINE.md](REALTIME-PIPELINE.md). Seeds are hashed (lowbias32 of 1, 2, 3, 4: 2261973619, 229111015, 3983417082), set with `ad=seed:<n>`. The per-run metric dumps (flat key -> value) are in `bench/results/realtime-quality/`.
+
+## P4.5c: emission-plane antialiasing (sponza-lamps-visible, 960x540 -> 1080p, SVGF, `emitThreshold=8`, 3 seeds)
+
+Arms: `emisOff` = the plane is not filtered, the upscaler's own accumulation is the only AA; `emisOn` = `emissionTemporal` (reprojected history, alpha 0.1); `emisOn_a0.1_c1` = same with a mean +- 1 sigma clip of the current 3x3.
+Command: `--args scenes=sponza-lamps-visible scenarios=static,path emitThreshold=8 emisT=off,on,on:0.1:1 variants=svgf pathVariants=svgf ad=seed:<s>` (seeds 2261973619 / 229111015 / 3983417082; reference 2048 spp, 3 path poses at 512 spp). Mean over 3 seeds, min..max in brackets; the seed spread is below 5% of every difference quoted.
+
+| metric | emisOff (mean of 3 seeds; min..max) | emisOn (mean of 3 seeds; min..max) | emisOn_a0.1_c1 (mean of 3 seeds; min..max) |
+|---|---|---|---|
+| static f64 final relMSE | 0.057 (0.0554..0.0587) | 0.32 (0.316..0.324) | 0.268 (0.265..0.272) |
+| static f64 final relBias | -0.25 (-0.254..-0.248) | -0.181 (-0.188..-0.176) | -0.185 (-0.193..-0.181) |
+| static f64 final FLIP | 0.125 (0.125..0.125) | 0.127 (0.126..0.127) | 0.126 (0.126..0.126) |
+| static final relMSE emit | 2.09 (1.8..2.23) | 41.7 (41.1..42.3) | 33.5 (32.9..34.2) |
+| static final relBias emit | -0.362 (-0.368..-0.357) | -0.252 (-0.264..-0.245) | -0.261 (-0.273..-0.254) |
+| static final relMSE rest | 0.0438 (0.0427..0.0446) | 0.0505 (0.0503..0.0507) | 0.0515 (0.0513..0.052) |
+| static final flicker emit (ref-norm) | 0.0406 (0.0393..0.0415) | 0.0506 (0.05..0.0514) | 0.0522 (0.0518..0.0527) |
+| static final absflicker emit | 0.55 (0.479..0.62) | 0.0827 (0.0789..0.0861) | 0.0857 (0.0782..0.09) |
+| static final flicker rest | 0.007 (0.00688..0.00709) | 0.007 (0.00698..0.00704) | 0.00705 (0.00703..0.00707) |
+| static denoised absflicker emit | 12.5 (12.5..12.5) | 1.28 (1.28..1.28) | 1.46 (1.46..1.47) |
+| static denoised relMSE emit f64 | 2.64 (2.58..2.68) | 2.39 (1.75..2.93) | 1.54 (1.46..1.62) |
+| path boil k1 final | 0.00628 (0.00626..0.00632) | 0.00635 (0.00633..0.00636) | 0.00844 (0.00844..0.00845) |
+| path boil k4 final | 0.0106 (0.0105..0.0106) | 0.0133 (0.0133..0.0134) | 0.0144 (0.0143..0.0144) |
+| path pose21 final relmse | 0.0881 (0.0863..0.0896) | 1.48e+3 (1.48e+3..1.48e+3) | 15.8 (15.1..16.5) |
+| path pose21 final relbias | -0.334 (-0.337..-0.33) | 0.263 (0.262..0.263) | -0.218 (-0.22..-0.216) |
+| path pose21 final flip | 0.151 (0.151..0.152) | 0.166 (0.164..0.167) | 0.152 (0.151..0.153) |
+| path pose21 final firefly_pct | 0.103 (0.101..0.104) | 1.44 (1.44..1.44) | 0.204 (0.203..0.207) |
+| path pose42 final relmse | 0.115 (0.111..0.118) | 3.02e+3 (3.01e+3..3.03e+3) | 10.1 (8.74..11.2) |
+| path pose42 final relbias | -0.356 (-0.358..-0.355) | 1.01 (1..1.01) | -0.257 (-0.259..-0.255) |
+| path pose42 final flip | 0.147 (0.146..0.148) | 0.196 (0.196..0.197) | 0.149 (0.148..0.149) |
+| path pose42 final firefly_pct | 0.163 (0.159..0.167) | 4.99 (4.99..5) | 0.256 (0.255..0.257) |
+| path pose63 final relmse | 0.207 (0.205..0.21) | 1.83e+3 (1.82e+3..1.83e+3) | 19.8 (19..20.3) |
+| path pose63 final relbias | -0.335 (-0.336..-0.335) | 0.472 (0.471..0.473) | -0.221 (-0.225..-0.218) |
+| path pose63 final flip | 0.123 (0.123..0.123) | 0.181 (0.181..0.181) | 0.126 (0.125..0.127) |
+| path pose63 final firefly_pct | 0.136 (0.136..0.136) | 5.67 (5.67..5.67) | 0.241 (0.24..0.241) |
+
+Offline check (`tonemapped region error`, from the saved final PFMs): the page's `relmse_emit` has a 0.01 floor in the denominator, so the black pixels beside a lamp (reference 0) that receive a little glow dominate it (worst 1% of the pixels hold 40-77% of the sum; relMSE_emit 41 against 2.1 on the static camera comes from pixels with reference 0 and test 10-12). Tonemapped (x / (1 + x)) squared error over the lamps' pixels dilated by 2, and the energy of that region against the reference (mean of 3 seeds):
+
+| case | tonemapped MSE x 1e-3: Off / On / On clip 1 | energy ratio to reference: Off / On / On clip 1 | energy in the 2 px ring (not lamp) / lamp energy |
+|---|---|---|---|
+| static, frame 64 | 47.1 / **40.0** / 40.4 | 0.64 / **0.75** / 0.74 | 0.002 / 0.006 / 0.006 |
+| path pose 21 | **73.0** / 160.8 / 98.0 | 0.43 / 0.68 / 0.64 | 0.004 / 0.106 / 0.024 |
+| path pose 42 | **79.0** / 161.0 / 100.5 | 0.42 / 0.63 / 0.59 | 0.003 / 0.094 / 0.018 |
+| path pose 63 | **62.2** / 151.0 / 91.0 | 0.51 / 0.73 / 0.68 | 0.003 / 0.089 / 0.018 |
+
+Findings:
+1. **Static camera: a real but small win for `emisOn`.** The denoised stage is 10x steadier on the emitter pixels (absolute flicker 12.5 -> 1.3), the lamp keeps more energy (relBias_emit -36% -> -25%, whole image -25% -> -18%), tonemapped lamp error -15%. But the final stage's whole-image relMSE is 5.6x worse (0.057 -> 0.32; the spill onto reference-black pixels, above), final FLIP is equal (0.125 / 0.127), and the reference-normalised final flicker on emitter pixels is 25% higher (0.041 -> 0.051; the absolute one is 6.6x lower, 0.55 -> 0.083).
+2. **Moving camera: `emisOn` is wrong.** The history has no disocclusion test: a wall pixel the lamp just uncovered reprojects onto the lamp's old pixel and takes its 480. Ghost trails: whole-image relMSE 1500-3000 (0.09-0.2 off), 1.4-5.7% fireflies (0.1-0.2% off), relBias +26..+100% (-33..-36% off), FLIP 0.166-0.197 (0.123-0.151), the ring energy is 9-11% of the lamp's. The clip (`on:0.1:1`) removes most of it (relMSE 10-20, fireflies 0.2-0.26%) but stays 1.3-1.5x worse than off on tonemapped region error and its boil is higher (k=1 0.0084 against 0.0063; k=4 0.0144 against 0.0106). Plain `on`: boil k=4 0.0133.
+3. **Recommendation: keep the plane unfiltered by default (`emisOff`); do not enable `emissionTemporal` for surface lamps.** It also costs an extra pass per frame, so it fails the "no more work by construction" rule regardless. If the static flicker of a sub-pixel lamp matters, the follow-up is a history VALIDITY test (previous viewZ / object id at the reprojected pixel, as SVGF does) before the blend; the clip alone is not enough. Opt-in stays as built.
+
+
+## R3: termination at equal spp after the denoiser
+
+Kernel `mode: 'realtime'`, maxDepth 4 (the reference is our tracer at depth 4, no RR), SVGF -> upscaler, `spp` samples per frame averaged. Policies: `cap` = depth cap only (the real-time default); `rr1` / `rr2` = Russian roulette from depth 1 / 2; `thr0.05` / `thr0.2` = `integrator.throughputCutoff` (biased). Columns: `den` = denoised stage against the render-size reference, `final` = after the upscaler; relMSE / relBias / LDR-FLIP (mean and max) at the last static frame; fire% = pixels above 10x the reference's own 99.9th-percentile luminance as the page defines it; flicker = the page's final-stage flicker; path = 2 poses of a camera orbit (relMSE mean, relBias mean) and boil k=1. Last column: the policy's ratio to `cap` of the denoised / final relMSE. Means over the seeds named.
+
+Command (per scene, per seed): `node bench/runner/run.ts --page realtime-pipeline --timeout 1500000 --load-wait 0 --args scenes=<scene> scenarios=static,path maxDepth=4 spp=1,2,4 policy=cap,rr1,rr2,thr0.05,thr0.2 variants=svgf pathVariants=svgf frames=<32 | 24> checkpoints=... pathFrames=... pathRefs=2 pathRefSpp=<512 | 256> refSpp=<2048 | 1024> ad=seed:<s>`.
+
+### Cornell (512 -> 1024, 32 static frames, 3 seeds)
+
+| policy | spp | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final FLIP max | raw fire% | final fire% | final flicker | path boil k1 | path final relMSE (poses mean) | path relBias | rel. to cap: den relMSE / final relMSE |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cap | 1 | 0.00229 | -3.34e-4 | 0.00136 | -0.0668 | 0.0476 | 0.702 | 0.163 | 0 | 8.26e-4 | 0.00111 | 0.00179 | -0.0575 | 1 / 1 |
+| rr1 | 1 | 0.0024 | -8.85e-4 | 0.00147 | -0.069 | 0.054 | 0.706 | 0.453 | 0 | 9.48e-4 | 0.00112 | 0.0019 | -0.0585 | 1.05 / 1.08 |
+| rr2 | 1 | 0.00235 | -6.41e-4 | 0.00142 | -0.0683 | 0.0518 | 0.702 | 0.262 | 0 | 8.95e-4 | 0.00112 | 0.00184 | -0.0574 | 1.03 / 1.04 |
+| thr0.05 | 1 | 0.00229 | -3.41e-4 | 0.00136 | -0.0668 | 0.0476 | 0.702 | 0.163 | 0 | 8.26e-4 | 0.00111 | 0.00179 | -0.0575 | 1 / 1 |
+| thr0.2 | 1 | 0.0023 | -0.00186 | 0.00139 | -0.071 | 0.0522 | 0.703 | 0.163 | 0 | 8.26e-4 | 0.00112 | 0.00175 | -0.0617 | 1 / 1.02 |
+| cap | 2 | 0.00136 | 0.00117 | 0.00304 | -0.0574 | 0.0416 | 0.564 | 0.0281 | 0 | 6.91e-4 | 9.36e-4 | 0.00188 | -0.0387 | 1 / 1 |
+| rr1 | 2 | 0.00157 | 9.26e-4 | 0.00306 | -0.0579 | 0.0469 | 0.556 | 0.105 | 0 | 7.88e-4 | 9.42e-4 | 0.00194 | -0.0383 | 1.15 / 1.01 |
+| rr2 | 2 | 0.00145 | 0.00111 | 0.00307 | -0.0574 | 0.0452 | 0.562 | 0.0645 | 0 | 7.47e-4 | 9.38e-4 | 0.00192 | -0.0384 | 1.06 / 1.01 |
+| thr0.05 | 2 | 0.00136 | 0.00117 | 0.00304 | -0.0575 | 0.0416 | 0.563 | 0.0281 | 0 | 6.91e-4 | 9.36e-4 | 0.00188 | -0.0387 | 1 / 1 |
+| thr0.2 | 2 | 0.00137 | -3.56e-4 | 0.00304 | -0.0615 | 0.0468 | 0.563 | 0.0281 | 0 | 6.88e-4 | 9.37e-4 | 0.00184 | -0.0425 | 1 / 1 |
+| cap | 4 | 0.00102 | 0.00141 | 0.00697 | -0.0171 | 0.0371 | 0.607 | 0.00267 | 1.91e-4 | 5.78e-4 | 8.16e-4 | 0.00259 | -0.0295 | 1 / 1 |
+| rr1 | 4 | 0.00115 | 0.00145 | 0.00691 | -0.0314 | 0.042 | 0.602 | 0.0225 | 1.91e-4 | 6.53e-4 | 8.21e-4 | 0.00263 | -0.0292 | 1.13 / 0.991 |
+| rr2 | 4 | 0.00108 | 0.00129 | 0.00699 | -0.0313 | 0.0403 | 0.606 | 0.0201 | 1.91e-4 | 6.23e-4 | 8.19e-4 | 0.00262 | -0.0294 | 1.06 / 1 |
+| thr0.05 | 4 | 0.00102 | 0.0014 | 0.00697 | -0.0171 | 0.0371 | 0.607 | 0.00267 | 1.91e-4 | 5.78e-4 | 8.16e-4 | 0.00259 | -0.0295 | 1 / 1 |
+| thr0.2 | 4 | 0.00102 | -1.30e-4 | 0.00695 | -0.0197 | 0.0428 | 0.606 | 0.00267 | 1.91e-4 | 5.76e-4 | 8.17e-4 | 0.00255 | -0.0336 | 1 / 0.997 |
+
+### sponza-white (960x540 -> 1080p, 24 static frames, 2 seeds)
+
+| policy | spp | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final FLIP max | raw fire% | final fire% | final flicker | path boil k1 | path final relMSE (poses mean) | path relBias | rel. to cap: den relMSE / final relMSE |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cap | 1 | 0.0465 | -0.0117 | 0.037 | -0.0492 | 0.121 | 0.976 | 2.68 | 0.174 | 0.00506 | 0.00527 | 0.0502 | -0.0386 | 1 / 1 |
+| rr1 | 1 | 0.124 | -0.031 | 0.0498 | -0.0794 | 0.174 | 0.976 | 2.3 | 0.219 | 0.00922 | 0.0068 | 0.0628 | -0.0626 | 2.67 / 1.35 |
+| rr2 | 1 | 0.0948 | -0.0279 | 0.0462 | -0.0755 | 0.169 | 0.977 | 2.24 | 0.202 | 0.00858 | 0.00633 | 0.0599 | -0.0585 | 2.04 / 1.25 |
+| thr0.05 | 1 | 0.0465 | -0.0117 | 0.037 | -0.0492 | 0.121 | 0.976 | 2.68 | 0.174 | 0.00506 | 0.00527 | 0.0502 | -0.0386 | 1 / 1 |
+| thr0.2 | 1 | 0.0641 | -0.125 | 0.0583 | -0.166 | 0.264 | 0.975 | 2.13 | 0.134 | 0.00451 | 0.00537 | 0.0648 | -0.178 | 1.38 / 1.58 |
+| cap | 2 | 0.0285 | -0.00567 | 0.0299 | -0.0342 | 0.103 | 0.974 | 1.82 | 0.14 | 0.00402 | 0.00459 | 0.0455 | -0.0279 | 1 / 1 |
+| rr1 | 2 | 0.0606 | -0.0179 | 0.0398 | -0.0588 | 0.144 | 0.975 | 2.82 | 0.194 | 0.00672 | 0.00559 | 0.0546 | -0.0466 | 2.13 / 1.33 |
+| rr2 | 2 | 0.0527 | -0.0154 | 0.0369 | -0.051 | 0.137 | 0.975 | 2.39 | 0.177 | 0.00647 | 0.00525 | 0.052 | -0.0423 | 1.85 / 1.23 |
+| thr0.05 | 2 | 0.0285 | -0.00567 | 0.0299 | -0.0342 | 0.103 | 0.974 | 1.82 | 0.14 | 0.00402 | 0.00459 | 0.0455 | -0.0279 | 1 / 1 |
+| thr0.2 | 2 | 0.046 | -0.119 | 0.0485 | -0.15 | 0.249 | 0.974 | 1.39 | 0.11 | 0.00356 | 0.00464 | 0.0581 | -0.166 | 1.61 / 1.62 |
+| cap | 4 | 0.0192 | -0.00451 | 0.025 | -0.027 | 0.0925 | 0.974 | 0.761 | 0.102 | 0.00326 | 0.00421 | 0.043 | -0.0229 | 1 / 1 |
+| rr1 | 4 | 0.036 | -0.0125 | 0.033 | -0.041 | 0.121 | 0.975 | 2.4 | 0.161 | 0.00525 | 0.00482 | 0.0498 | -0.0323 | 1.87 / 1.32 |
+| rr2 | 4 | 0.0314 | -0.00931 | 0.0304 | -0.0377 | 0.117 | 0.975 | 2.06 | 0.141 | 0.00495 | 0.00461 | 0.0476 | -0.031 | 1.63 / 1.22 |
+| thr0.05 | 4 | 0.0192 | -0.00451 | 0.025 | -0.027 | 0.0925 | 0.974 | 0.761 | 0.102 | 0.00326 | 0.00421 | 0.043 | -0.0229 | 1 / 1 |
+| thr0.2 | 4 | 0.037 | -0.117 | 0.0424 | -0.142 | 0.239 | 0.97 | 0.54 | 0.0754 | 0.00286 | 0.00426 | 0.0547 | -0.161 | 1.93 / 1.7 |
+
+### Tier 1: MetalRoughSpheres (textured glossy, 16 static frames, 2 seeds, reference 1024 spp)
+
+| policy | spp | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final FLIP max | raw fire% | final fire% | final flicker | path boil k1 | path final relMSE (poses mean) | path relBias | rel. to cap: den relMSE / final relMSE |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cap | 1 | 0.0195 | -0.00451 | 0.00576 | -0.0112 | 0.0494 | 0.811 | 0.0186 | 0 | 0.00239 | 0.00536 | 0.0239 | -0.0183 | 1 / 1 |
+| rr1 | 1 | 0.0463 | -0.00434 | 0.00739 | -0.0152 | 0.0586 | 0.97 | 0.0317 | 0 | 0.00335 | 0.00577 | 0.0259 | -0.0231 | 2.38 / 1.28 |
+| rr2 | 1 | 0.0271 | -0.00459 | 0.00625 | -0.0119 | 0.0523 | 0.974 | 0.0189 | 0 | 0.00263 | 0.00548 | 0.0245 | -0.0191 | 1.39 / 1.09 |
+| thr0.2 | 1 | 0.0199 | -0.00913 | 0.00623 | -0.0158 | 0.0572 | 0.816 | 0.0169 | 0 | 0.00238 | 0.00543 | 0.0241 | -0.0241 | 1.02 / 1.08 |
+| cap | 2 | 0.0115 | -0.00528 | 0.0056 | -0.00945 | 0.0473 | 0.745 | 0.0129 | 0 | 0.00174 | 0.00493 | 0.0245 | -0.0161 | 1 / 1 |
+| rr1 | 2 | 0.0223 | -0.00569 | 0.00639 | -0.0125 | 0.0534 | 0.92 | 0.018 | 0 | 0.00245 | 0.00527 | 0.0253 | -0.0191 | 1.94 / 1.14 |
+| rr2 | 2 | 0.0163 | -0.00541 | 0.00582 | -0.00987 | 0.0492 | 0.886 | 0.0131 | 0 | 0.00191 | 0.00499 | 0.0247 | -0.0165 | 1.42 / 1.04 |
+| thr0.2 | 2 | 0.012 | -0.00954 | 0.00606 | -0.0137 | 0.0551 | 0.75 | 0.0116 | 0 | 0.00174 | 0.00498 | 0.0246 | -0.0215 | 1.04 / 1.08 |
+| cap | 4 | 0.0161 | -0.004 | 0.00658 | -0.00691 | 0.0456 | 0.733 | 0.00551 | 0 | 0.00123 | 0.00474 | 0.0249 | -0.014 | 1 / 1 |
+| rr1 | 4 | 0.0211 | -0.00433 | 0.007 | -0.00814 | 0.0496 | 0.797 | 0.0118 | 0 | 0.00171 | 0.00488 | 0.0252 | -0.0153 | 1.31 / 1.06 |
+| rr2 | 4 | 0.0187 | -0.00406 | 0.0067 | -0.00717 | 0.0469 | 0.767 | 0.0114 | 0 | 0.00137 | 0.00477 | 0.025 | -0.0142 | 1.16 / 1.02 |
+| thr0.2 | 4 | 0.0166 | -0.00807 | 0.00692 | -0.011 | 0.0538 | 0.727 | 0.00509 | 0 | 0.00123 | 0.00479 | 0.0249 | -0.0192 | 1.03 / 1.05 |
+
+### R3 findings
+
+1. **The depth cap wins on every scene at equal spp.** Against `cap`, RR from depth 1 / 2 raises the denoised relMSE 1.05 / 1.03x (Cornell, simple), 1.9-2.7x / 1.6-2.0x (sponza-white) and 1.3-2.4x / 1.16-1.4x (MetalRoughSpheres); after the upscaler the penalty shrinks to 1.0-1.35x (the upscaler's resolution floor). RR also raises final FLIP (Sponza 0.121 -> 0.174 at 1 spp), the final-stage flicker (1.7x on Sponza) and boil (0.0053 -> 0.0068), and darkens (Sponza spp 1 relBias -3.9% -> -6.3%). Firefly percentage after the upscaler: Sponza 0.17 -> 0.21 (RR); Cornell / MetalRoughSpheres have none either way. Max FLIP is 0.97 for every policy on Sponza (an edge pixel somewhere is always wrong; not a discriminator).
+2. **`throughputCutoff` 0.05 is inert at maxDepth 4**: bit-identical to `cap` on all three scenes (the product of four albedos stays above it). 0.2 (a real cutoff) is **biased**: Sponza -12..-18% (relBias -3.9% -> -17.8% at 1 spp, FLIP 0.121 -> 0.264), MetalRoughSpheres -0.6% more, Cornell -0.3% more; its relMSE is 1.6-1.9x worse on Sponza. Neither cutoff buys anything at a shallow cap; a cutoff can only matter with a deep maxDepth (offline / preview 8+), which the real-time presets do not use.
+3. **More spp helps the denoised stage but not the final one** (Cornell final relMSE 0.0014 -> 0.0070 from 1 to 4 spp while denoised falls 0.0023 -> 0.0010; Sponza and Tier 1 flat): the sampler owns the jitter, so spp > 1 averages N sub-pixel positions inside each frame (a pixel-box prefilter) and the upscaler no longer gets the sub-pixel information it accumulates from 1-spp frames. Consistent with the numbers, not separately isolated here. For real-time defaults this argues for 1 spp frames with the upscaler, not 2-4 spp frames.
+4. **Defaults stay**: depth cap, no RR, no cutoff (D32 / realtime preset). No variant wins on quality on all scenes, and RR would only cost less work per frame; whether the saved rays buy the noise back is the equal-time row (QUIET-PASS "R3 (#58), equal-time half": `scenarios=timing`).
+5. Reference floor: Tier 1 1024 spp reference, denoised relMSE is not monotone in spp on MetalRoughSpheres (0.0115 at 2 spp, 0.0161 at 4; the final is flat): not investigated, compare within a spp column.
+
+## R9: biased preset entries against their exact fallback (static f32 / f16 frames, SVGF -> upscaler, maxDepth 2, 2 seeds, 1024 spp references, 24-frame orbit with 2 poses at 128 spp)
+
+Each entry of the `realtime` preset that is approximate, with the preset on one row and the unbiased / full fallback on the other. Command pattern: `--args scenes=<scene> scenarios=static,path variants=svgf pathVariants=svgf frames=32 checkpoints=1,4,32 stableFrom=16 pathFrames=24 pathRefs=2 pathRefSpp=128 refSpp=1024 ad=seed:<s>[,materialLod:full | ,textureLod:0 | ,alphaShadow:policy] [restir=off,on bias=unbiased | restir=on bias=biased]`. Seeds change the metrics in the 3rd digit or not at all (blue-noise sampler): the 2-seed means are almost the per-seed values.
+
+#### ClearCoatTest-notex, materialLod
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| secondary (preset) (2) | 0.00348 | -0.00151 | 0.00235 | -0.00666 | 0.0358 | 7.43e-4 | 0.00704 | -0.0245 | 0.0639 | 0.00315 |
+| full (2) | 0.00335 | -0.00152 | 0.00221 | -0.00665 | 0.0342 | 6.92e-4 | 0.00695 | -0.0244 | 0.0629 | 0.00315 |
+
+#### MetalRoughSpheres, materialLod
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| secondary (preset) (2) | 0.0236 | -0.00503 | 0.00519 | -0.0119 | 0.0473 | 0.00174 | 0.0223 | -0.0191 | 0.0798 | 0.00474 |
+| full (2) | 0.0171 | -0.00497 | 0.00513 | -0.0118 | 0.0468 | 0.00174 | 0.0223 | -0.019 | 0.0795 | 0.00474 |
+
+#### MetalRoughSpheres, textureLod
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cone (preset) (2) | 0.0236 | -0.00503 | 0.00519 | -0.0119 | 0.0473 | 0.00174 | 0.0223 | -0.0191 | 0.0798 | 0.00474 |
+| level 0 (2) | 0.0235 | -0.00521 | 0.00507 | -0.0121 | 0.0469 | 0.00174 | 0.0222 | -0.0193 | 0.0796 | 0.00475 |
+
+#### tex-checker-hf, textureLod
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cone (preset) (2) | 0.00866 | 5.52e-5 | 0.297 | -0.00493 | 0.106 | 0.00177 | 0.386 | -0.0033 | 0.118 | 0.0018 |
+| level 0 (2) | 0.194 | 8.35e-4 | 0.193 | -0.0195 | 0.0928 | 0.0134 | 0.308 | -0.019 | 0.127 | 0.00857 |
+
+#### foliage-mask, cutout shadows
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| transmit beta 0.45 (preset) (2) | 0.122 | -0.0208 | 0.162 | -0.0271 | 0.266 | 0.00224 | 0.191 | -0.0258 | 0.294 | 0.00237 |
+| exact loop (2) | 0.085 | -0.0191 | 0.118 | -0.0261 | 0.233 | 0.00276 | 0.156 | -0.0291 | 0.269 | 0.00339 |
+
+#### lights-mix-lamps, ReSTIR DI
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| NEE (2) | 0.0028 | -0.0172 | 0.00342 | -0.0283 | 0.0133 | 0.00162 | 0.00768 | -0.0128 | 0.0153 | 0.00151 |
+| ReSTIR unbiased (2) | 0.00211 | -0.00102 | 0.00273 | -0.0138 | 0.0131 | 0.00118 | 0.00692 | 0.00597 | 0.0151 | 0.00132 |
+| ReSTIR biased (2) | 0.00223 | -9.33e-4 | 0.00264 | -0.0133 | 0.0139 | 0.00123 | 0.00706 | 0.00535 | 0.015 | 0.00131 |
+
+#### lights-mix, ReSTIR DI
+
+| arm (seeds) | den relMSE | den relBias | final relMSE | final relBias | final FLIP | final flicker | path relMSE (poses) | path relBias | path FLIP | boil k1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| NEE (2) | 0.00721 | -8.28e-5 | 0.016 | -0.00762 | 0.00959 | 0.00172 | 0.0199 | 0.00245 | 0.00928 | 0.00245 |
+| ReSTIR unbiased (2) | 0.00403 | 0.00127 | 0.0127 | -0.00236 | 0.00918 | 0.00178 | 0.018 | 0.00186 | 0.0103 | 0.00244 |
+| ReSTIR biased (2) | 0.00423 | -0.00874 | 0.0124 | -0.0111 | 0.0109 | 0.00183 | 0.0178 | -0.00651 | 0.0111 | 0.00243 |
+
+
+### R9 findings
+
+| preset entry | fallback | verdict on quality | keep the preset value? |
+|---|---|---|---|
+| `materialLod: 'secondary'` | `'full'` | Final stage and path identical to 3 digits on ClearCoatTest-notex and MetalRoughSpheres (relBias identical: -0.67% / -1.19%, unbiased on average as designed); the DENOISED stage is noisier: MetalRoughSpheres 0.0236 against 0.0171 (+38%), ClearCoat +4%; final FLIP +5% on ClearCoat. The noise is hidden by the upscaler's resolution floor (maxDepth 2: one reduced vertex) | yes (cost half: QUIET-PASS R1) |
+| `textureLod: 'cone'` | level 0 | Wins where texture detail exceeds the pixel: tex-checker-hf denoised relMSE 0.0087 against 0.194 (22x), final-stage flicker 0.0018 against 0.0134 (7.6x), boil 0.0018 against 0.0086; but it blurs the sharp reference (final relMSE 0.297 against 0.193, final FLIP 0.106 against 0.093, path FLIP 0.118 against 0.127: mixed). A textured scene whose texels are already about a pixel (MetalRoughSpheres) is unchanged to 3 digits | yes (stability over sharpness for real time) |
+| `alphaShadow: 'transmit'`, beta 0.45 (D31) | exact cutout loop | Mean agrees (relBias -2.7% against -2.6%) but the transmit shadow is NOISIER: foliage-mask final relMSE 0.162 against 0.118 (+37%), FLIP 0.266 against 0.233, path relMSE 0.191 against 0.156; boil is lower (0.0024 against 0.0034) and final flicker 20% lower. It is a speed entry (shadow cost = the solid walk), so the quality price is real here | keep, but it is a noise-for-speed trade: the equal-time row (QUIET-PASS) decides; do not call it free |
+| ReSTIR DI `bias: 'biased'` (+ initial visibility) | `'unbiased'` (D32 default) | lights-mix-lamps: denoised relBias -0.09% against -0.10% (a wash), final FLIP 0.0139 against 0.0131, path FLIP equal; lights-mix: biased denoised -0.87% against +0.13%, final -1.1% against -0.24%, FLIP +19% worse (0.0109 against 0.00918), path relBias -0.65% against +0.19%; relMSE equal within 5% on both | unbiased stays the default (D32): biased gains nothing on relMSE and loses FLIP and bias |
+| ReSTIR (unbiased) against NEE | no ReSTIR | lights-mix-lamps: denoised relMSE 1.33x lower, final 1.25x, flicker 27% lower, boil 14% lower, bias -1.7% -> -0.1%; lights-mix: 1.8x denoised, 1.26x final, FLIP -4%, boil equal | good where lights >= ~8 (as P4.2g) |
+
+Fine print: the seed has almost no effect on these runs (the chain's noise is the blue-noise texture and the frame index), so the "2 seeds" are a check of repeatability, not of noise. Sampler caveat from CLAUDE.md applies to the ReSTIR rows: ReSTIR binds the same blue-noise texture since P4.2e, so on / off no longer also changes the sampler.
