@@ -114,3 +114,60 @@ image's) has no floor correction here. The times are those of the earlier runs (
 ~1.6-1.9x before tgpt and mutracer. tgpt has half our noise per spp on Sponza (Sobol, deterministic) but costs 3.3x the time per spp. The competitors read
 -0.03..-0.05% against our reference, the size of the pbrt / Mitsuba spread. The pbrt / Mitsuba check of our own bias stays open until the Mac PFMs are
 copied (nice to have: our renderer already agrees with both on the Mac, P0 / pt-agreement).
+
+## Second pass after a clean reboot (12:47-14:05 JST)
+
+Conditions: on AC, card idle at 59-62 °C before every run (the queue waits for <= 60 °C), at 81-89 °C within one to two minutes of load in every run, SW thermal slowdown active (power cap not),
+SM median 490-900 MHz under load. Background apps ChatGPT / Codex / Discord / Loom were open until 12:58 (ChatGPT, Codex and Discord closed from W15b on; Loom stayed); turbo fan mode and a propped-up
+chassis from ~13:35 (W13c Sponza on). Every timing row is still marked thermal INVALID by the runner: **best effort**, paired ratios inside one page or one round only.
+
+| Chunk | Result (best effort) |
+|---|---|
+| W13b `trace-timing scene=sponza-white` | primary / bounce / shadow / AO 219 / 99 / 140 / 208 Mrays/s (passes method) |
+| W14 `realtime-pipeline scenarios=timing` | sponza-white NEE 25.2 fps, ReSTIR 15.8; sponza-lamps 15.5 / 12.5 (cool-machine reference 26.6) |
+| W15a `trace-timing --ab nodeFormat=quantized,X --repeat 3` (batch, B/A Mrays/s) | cwbvh8: primary 0.82, bounce 0.86, **shadow 0.53, AO 0.41**; bvh4: 0.96 / 0.91 / 1.07 / 1.07 |
+| W15b megakernel 256 spp, `--repeat 3 --interleave`, ms/spp vs binary (per round) | Cornell cwbvh8 0.67-0.73, bvh4 0.89-0.91; Sponza cwbvh8 1.01-1.03, bvh4 0.96-1.02 |
+| W13c `wf-sched-ab` 5 renderers, 5 rounds | Sponza: megakernel / auto 1.22-1.29, wavefront / auto 0.99-1.15; Cornell (pt_rr=3): all arms within the round spread. `max_rel_pixel` 0 for every arm |
+
+W15a and W15b repeat the 2026-12-02 numbers: binary stays the D3D12 default; bvh4 is about level here.
+
+### #30: is the CWBVH8 any-hit slowdown DXC's handling of an early return? No.
+
+`trace-timing` gained a page-only `tweak=anyflag` (rewrites the `return true` inside `bvhTrianglesAny` / `bvhMeshAny` as a flag + `break`, through the new internal `RtBatchTracer` option
+`wgslTransform`) and `anyHitOrder=`; results carry an FNV checksum (`resultsChecksum`). sponza-white, cwbvh8, batch timing, 3 ABBA pairs, B/A Mrays/s:
+
+| A/B | primary | bounce | shadow | AO |
+|---|---|---|---|---|
+| `tweak=none,anyflag` | 1.13 | 1.00 | 1.05 | 1.03 |
+| `anyHitOrder=far,near` | 0.98 | 1.00 | 1.26 | 1.00 |
+| control: binary quantized absolute | 147-173 | 62-70 | 78-90 | 117-127 |
+
+cwbvh8 shadow / AO stay at 38-40 / 45-47 Mrays/s against 78-90 / 117-127 for binary, whatever the variant. Checksums are bit-identical across all arms (and cwbvh8's shadow / AO answers equal binary's), so the
+rewrite is a faithful one. The early return is not the cause; next suspects for the bvh side: the module-scope stack array (`bvhMeshStackAny`) and register pressure of the 5-vec4 node decode inside the
+any-hit kernel (compare the DXIL of the two kernels' loop bodies, `dump_shaders`).
+
+### #31 finding 3: a vertex tie rule for `rc-interval-check`
+
+`sameOrTie` now also accepts a tie when the two hits' f32 t differ by up to `vertexUlp` ulps (default 1, page arg; `vertexUlp=0` is the old rule) AND one of them is on an edge or vertex.
+Interior hits still need bit-equal t. Intel UHD: `vertexUlp=0` 4 exact failures, `vertexUlp=1` 3 (edges#231, the 1-ulp corner, is a tie now); RTX 3060 passes with 1. The three left are ONE ray
+(cornell `edges#608`, three interval forms): floor interior at t 0.27108198 expected, the box corner standing on the floor (bary 2.3e-8, 1.0) at 0.27108204 returned, 2 ulps. That is finding 1's
+Intel edge-function precision showing at a shared point; see below for `vertexUlp=2`.
+
+`vertexUlp=2`: Intel UHD **PASS** (0 exact failures), RTX 3060 PASS. Suggestion for the maintainer (the interval contract's call, so the default stays 1): accept 2 ulps on a shared edge or vertex.
+Pro: both are mathematically the same point, the t differ only by two plane solves' rounding, and interior hits keep the bit-exact rule. Con: it would also hide a real boundary slip of 1-2 ulps on an edge,
+which `rtClosestInterval`'s `(t0, t1]` exactness promises not to have. The A/B that settles it is the one above (`vertexUlp=0|1|2` on both GPUs).
+
+### #62 N7a on Windows: hash grid continuation on a miss (`nrc-study model=hash infer=tiled ref=ours scenario=unseen res=320x180 warm=64 --ab hgContinue=0,1 --repeat 3`)
+
+Median of 3 ABBA runs (image numbers are clock-independent; the frame time is best effort, card at 85-89 °C). `infer=tiled` is needed on Windows (the page defaults to `sgm`), `ref=ours` because the Mitsuba PFMs are not here.
+
+| | hgContinue 0 | 1 | 1 / 0 |
+|---|---|---|---|
+| cold start relBias t1 / t2 / t4 / t8 | -31.5% / -14.1% / -11.7% / -3.4% | +0.6% / -2.9% / -5.9% / -1.6% | bias 2-50x smaller |
+| cold start relMSE t1 / t2 / t4 / t16 | 5.41 / 5.26 / 5.70 / 5.86 | 14.7 / 8.43 / 6.96 / 5.95 | 2.7 / 1.6 / 1.2 / 1.0 |
+| steady relMSE / relBias | 5.78 / +0.98% | 5.81 / +1.27% | 1.005 |
+| after a cut (t1 .. t64) relMSE | | | 1.06 .. 1.00 |
+| cache frame ms (best effort) | 5.9 | 5.2 | 0.88 |
+
+Continuing a path past an empty cell removes most of the cold-start darkening, at the cost of the first frames' noise (the continued paths are plain path tracing); from ~16 frames on the two arms are
+level. Same shape as the Mac (nrc-experiments.md phase 1); the Windows arm of N7a is done. Spread termination (N-H6) was not run here.
