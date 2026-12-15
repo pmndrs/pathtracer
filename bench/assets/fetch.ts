@@ -2,7 +2,9 @@
  * Download the bench's external assets listed in MANIFEST.json into bench/assets/downloads/ (git-ignored) and verify
  * every file's sha256 and size. Existing files that already verify are kept.
  *
- *   node bench/assets/fetch.ts [--only <asset-id>] [--force] [--check]
+ *   node bench/assets/fetch.ts [--only <asset-id>] [--with-optional] [--force] [--check]
+ *
+ * An asset marked `"optional": true` (the textured Sponza's 43 MB of images) is skipped unless `--only <its id>` or `--with-optional` names it.
  *
  * `--check` verifies what is on disk without downloading (exit code 1 on missing/mismatched files).
  */
@@ -14,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export interface ManifestFile { path: string; url: string; sha256: string; bytes: number }
-export interface ManifestAsset { id: string; name: string; files: ManifestFile[]; usedBy?: string[]; licence?: unknown }
+export interface ManifestAsset { id: string; name: string; files: ManifestFile[]; usedBy?: string[]; licence?: unknown; optional?: boolean }
 export interface Manifest { version: 1; assets: ManifestAsset[] }
 
 export function loadManifest(): Manifest {
@@ -49,9 +51,11 @@ export async function main(argv: string[]): Promise<number> {
   const only = argv.includes('--only') ? argv[argv.indexOf('--only') + 1] : undefined;
   const force = argv.includes('--force');
   const checkOnly = argv.includes('--check');
+  const withOptional = argv.includes('--with-optional');
   let bad = 0;
   for (const asset of loadManifest().assets) {
     if (only && asset.id !== only) continue;
+    if (asset.optional && !only && !withOptional) continue;
     for (const f of asset.files) {
       const state = verifyFile(f);
       if (state === 'ok' && !force) { console.log(`ok       ${f.path}`); continue; }

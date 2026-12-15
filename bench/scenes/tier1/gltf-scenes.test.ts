@@ -185,7 +185,7 @@ describe('Sponza is unchanged by loader v2', () => {
     const s = loadGltfScene(path, { sha256: SPONZA_GLTF.sha256 });
     expect(s.materials.length).toBeGreaterThan(20);
     expect(s.stats.triangles).toBe(262_266);
-    // MANIFEST.json fetches Sponza.gltf + Sponza.bin only (P1.4c3: add its images to fetch Sponza with textures); with them the slots resolve.
+    // The images are the optional MANIFEST asset `sponza-textures` (`node bench/assets/fetch.ts --only sponza-textures`, 43 MB); with them the slots resolve.
     if (s.textures.length === 0) expect(s.notes.filter((n) => /cannot be read/.test(n)).length).toBeGreaterThan(0);
     else expect(generateTexture(Object.values(gltfTextureDescs(s, SPONZA_GLTF.path, SPONZA_GLTF.sha256))[0]!).data.length).toBeGreaterThan(0);
   });

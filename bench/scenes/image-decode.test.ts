@@ -1,5 +1,6 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { decodePng as decodePngAsync } from '@pmndrs/raytracer';
 import { decodeImage, decodeJpeg, decodePng, imageSize } from './image-decode.ts';
 import { JPEG_QUADRANTS_B64, JPEG_QUADRANT_COLOURS } from './image-decode.testdata.ts';
 
@@ -123,6 +124,26 @@ describe('PNG decoder', () => {
       const img = decodePng(makePng({ width: w, height: h, ctype: 6, depth: 8, sample: rgba, interlace: true, filterOf: (y) => y % 5 }));
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) expect(px(img, x, y), `${w}x${h} (${x},${y})`).toEqual([0, 1, 2, 3].map((c) => rgba(x, y, c)));
     }
+  });
+  it('the package decoder (DecompressionStream, what a browser runs) equals the node one on every colour type, depth and interlace', async () => {
+    const specs: PngSpec[] = [
+      { width: 13, height: 9, ctype: 6, depth: 8, sample: rgba, filterOf: (y) => y % 5 },
+      { width: 6, height: 10, ctype: 2, depth: 8, sample: rgba },
+      { width: 9, height: 3, ctype: 0, depth: 4, sample: (x, y) => (x + y * 3) % 16 },
+      { width: 4, height: 2, ctype: 4, depth: 8, sample: (x, y, c) => (c === 0 ? x * 60 : 200 - y * 50) },
+      { width: 3, height: 1, ctype: 2, depth: 16, sample: (x, _y, c) => (x === 0 ? 0 : x === 1 ? 65535 : 257 * (c + 10)) },
+      { width: 4, height: 1, ctype: 3, depth: 4, sample: (x) => x, plte: [255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9], trns: [0, 128] },
+      { width: 17, height: 11, ctype: 6, depth: 8, sample: rgba, interlace: true, filterOf: (y) => y % 5 },
+      // Nearly transparent texels keep their colour (a premultiplying canvas would round (200, 100, 50, 1) to grey-ish values).
+      { width: 2, height: 1, ctype: 6, depth: 8, sample: (x, _y, c) => [[200, 100, 50, 1], [7, 99, 213, 0]][x]![c]! },
+    ];
+    for (const spec of specs) {
+      const png = makePng(spec);
+      const a = decodePng(png), b = await decodePngAsync(png);
+      expect([b.width, b.height]).toEqual([a.width, a.height]);
+      expect(Buffer.from(b.data).equals(Buffer.from(a.data))).toBe(true);
+    }
+    expect(px(await decodePngAsync(makePng(specs[7]!)), 0, 0)).toEqual([200, 100, 50, 1]);
   });
   it('imageSize reads PNG and JPEG headers; unknown data is rejected', () => {
     expect(imageSize(makePng({ width: 21, height: 5, ctype: 2, depth: 8, sample: () => 0 }))).toEqual({ width: 21, height: 5 });
