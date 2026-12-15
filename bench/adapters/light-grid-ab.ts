@@ -67,6 +67,7 @@ const { values } = parseArgs({
     base: { type: 'string', default: 'alias' },
     ref: { type: 'string', default: 'alias' },
     'no-lock': { type: 'boolean', default: false },
+    gpu: { type: 'string' },
   },
 });
 
@@ -74,6 +75,7 @@ function cell(scene: string, spp: number, extra: string[], seed: number): { imag
   const renderer = values.scheduler === 'wavefront' ? 'pt-wavefront' : 'pt-megakernel';
   const args = ['bench/adapters/matrix.ts', '--renderers', renderer, '--scenes', scene, '--spp', String(spp), '--name', values.name!, '--load-wait', '0', '--extra', [...extra, `pt_seed=${seed}`, ...(values.extra ? values.extra.split(',') : [])].join(',')];
   if (values['no-lock']) args.push('--no-lock');
+  if (values.gpu) args.push('--gpu', values.gpu); // Windows: pin the discrete GPU (the default adapter can be the iGPU)
   // matrix.ts exits 0 and writes an EMPTY runs.json when the runner failed to start or the page failed (lock timeout, a device loss): retry once, then throw with the log
   // (the quiet run crashed here with "Cannot read properties of undefined (reading 'runDir')").
   let r = spawnSync('node', args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26 });
