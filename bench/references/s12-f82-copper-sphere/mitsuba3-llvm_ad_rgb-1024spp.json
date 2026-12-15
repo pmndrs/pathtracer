@@ -1,0 +1,36 @@
+{
+  "scene": "s12-f82-copper-sphere",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "version": "mitsuba 3.9.1",
+  "spp": 1024,
+  "seed": 0,
+  "seconds": 1.13,
+  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-qGXIKe/scene.xml bench/references/s12-f82-copper-sphere/mitsuba3-llvm_ad_rgb-1024spp.pfm llvm_ad_rgb 1024",
+  "settings": {
+    "maxDepth": 1,
+    "rrStartDepth": null,
+    "film": {
+      "width": 96,
+      "height": 96,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "variant": "llvm_ad_rgb",
+    "rr": false,
+    "max_depth": 2,
+    "sampler": "multijitter",
+    "filter": "box 0.5",
+    "renderSeconds": 0.6451847553253174,
+    "spectral": false
+  },
+  "approximations": [
+    "mitsuba: material 'm': specular_color [0.95, 0.75, 0.7] (F82 tint) written as the conductor whose exact Fresnel hits F0 and the F82 value (eta [0.4478, 3.0321, 3.9742], k [5.8073, 4.1752, 3.1330]); between the anchors it differs from the F82 model by up to ~0.02 (0.04 at grazing)"
+  ],
+  "host": {
+    "hostname": "Mac.attlocal.net",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-15T05:16:28.969Z"
+}

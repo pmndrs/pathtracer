@@ -9,7 +9,7 @@
  *
  * P5.s6: `spectral=1` runs the film cases in the spectral mode (exact Airy sum per wavelength in the kernel; the metal gate is then the plain `filmtol`).
  * S12 (V840-V842): `s12=1` (default) checks the rough diffuse base (EON), the coat colour and the F82 metal Fresnel against the TS twin by the same integral (`s12tol`, absolute, mu_o > 0.2).
- * Args: spp=256 (per case)  bins=24  tol=0.02 (fuzz relative deviation per bin, mu_o > 0.2)  filmtol=0.012 (film absolute error; metal 5x)  fuzz=1  film=1  s12=1  s12tol=0.012
+ * Args: spp=256 (per case)  bins=24  tol=0.02 (fuzz relative deviation per bin, mu_o > 0.2)  filmtol=0.012 (film absolute error; metal 5x)  fuzz=1  film=1  s12=1  s12tol=0.012  s12sched=megakernel|wavefront
  */
 import { createMaterial, openPbrToRtMaterial, type RtMaterialInput } from '@pmndrs/raytracer';
 import {
@@ -303,10 +303,10 @@ const S12_CASES: S12Case[] = [
   { name: 'f82-dark-tint', material: { baseColor: [0.9, 0.9, 0.9], baseMetalness: 1, specularRoughness: 0.5, specularColor: [0.3, 0.3, 0.3] }, options: { f82: true } },
 ];
 
-async function checkS12(spp: number, bins: number, tol: number): Promise<void> {
+async function checkS12(spp: number, bins: number, tol: number, scheduler: 'megakernel' | 'wavefront'): Promise<void> {
   const size = 96;
   for (const c of S12_CASES) {
-    const adapter = new PtMegakernelAdapter({ layering: 'albedo', ...c.options });
+    const adapter = new PtMegakernelAdapter({ layering: 'albedo', ...(scheduler === 'wavefront' ? { scheduler } : {}), ...c.options });
     await adapter.load(sphereScene(`s12-${c.name}`, c.material, size));
     const result = await adapter.render({ spp });
     const rt = openPbrToRtMaterial({ ...c.material } as never);
@@ -403,7 +403,7 @@ try {
   adapterSummary = summarizeAdapter(gpu);
   if (numberArg(args, 'fuzz', 1)) await checkFuzz(spp, bins, numberArg(args, 'tol', 0.02));
   if (numberArg(args, 'film', 1)) await checkFilm(spp, numberArg(args, 'filmtol', 0.012), !!numberArg(args, 'spectral', 0));
-  if (numberArg(args, 's12', 1)) await checkS12(spp, bins, numberArg(args, 's12tol', 0.012));
+  if (numberArg(args, 's12', 1)) await checkS12(spp, bins, numberArg(args, 's12tol', 0.012), args['s12sched'] === 'wavefront' ? 'wavefront' : 'megakernel');
   if (numberArg(args, 'coat', 0)) await checkCoat(spp, numberArg(args, 'coattol', 0.006));
   const total = Object.entries(metrics).filter(([k]) => k.endsWith('_mismatch')).reduce((sum, [, v]) => sum + v, 0);
   reportResult({ scene: 'lobe-oracle', renderer: 'ours', config: { spp, bins, spectral: numberArg(args, 'spectral', 0) }, valid: total === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } }, { adapter: adapterSummary, deviceErrors: [] });

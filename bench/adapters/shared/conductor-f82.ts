@@ -72,3 +72,63 @@ export function f82Model(f0: number, tint: number, mu: number): number {
   const a = (fb - tint * fb) / (F82_MU * (1 - F82_MU) ** 6);
   return schlick(f0, mu) - a * mu * (1 - mu) ** 6;
 }
+
+/**
+ * S12 (V841): the inverse direction. A conductor (eta, k) whose exact Fresnel reproduces an F82-tint metal at its two anchors, F(1) = `f0` and F(1/7) = `tint * Schlick(f0, 1/7)`, so pbrt and
+ * Mitsuba (which have no F82 metal) can be given the metal our `f82` option renders. Per channel: damped Newton on (eta, k) from the reflectance conductor (eta 1, k = 2 sqrt(f0) / sqrt(1 - f0)),
+ * numerical Jacobian. Between the anchors the exact curve and the F82 model differ by a few thousandths (`conductor-f82.test.ts`); the model reaches `specular_weight` at grazing, the conductor 1,
+ * so `specular_weight` != 1 has no such form. Returns null for a channel whose target the Newton iteration cannot reach (the caller falls back to the reflectance conductor and says so).
+ */
+export function f82ToEtaK(f0: number, tint: number): { eta: number; k: number } | null {
+  const f0c = Math.min(Math.max(f0, 1e-4), 0.9999);
+  const target1 = f0c;
+  const target2 = Math.min(Math.max(tint * schlick(f0c, F82_MU), 0), 1);
+  let eta = 1;
+  let k = (2 * Math.sqrt(f0c)) / Math.sqrt(1 - f0c);
+  const res = (e: number, kk: number): [number, number] => [conductorFresnel(e, kk, 1) - target1, conductorFresnel(e, kk, F82_MU) - target2];
+  let r = res(eta, k);
+  for (let it = 0; it < 80; it++) {
+    if (Math.hypot(r[0], r[1]) < 1e-10) return eta > 0 && k >= 0 ? { eta, k } : null;
+    const h = 1e-6 * Math.max(1, eta, k);
+    const re = res(eta + h, k);
+    const rk = res(eta, k + h);
+    const a = (re[0] - r[0]) / h;
+    const b = (rk[0] - r[0]) / h;
+    const c = (re[1] - r[1]) / h;
+    const d = (rk[1] - r[1]) / h;
+    const det = a * d - b * c;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-14) return null;
+    const de = (d * r[0] - b * r[1]) / det;
+    const dk = (-c * r[0] + a * r[1]) / det;
+    let t = 1;
+    for (let ls = 0; ls < 30; ls++) {
+      const ne = eta - t * de;
+      const nk = k - t * dk;
+      if (ne > 1e-4 && nk >= 0) {
+        const nr = res(ne, nk);
+        if (Math.hypot(nr[0], nr[1]) < Math.hypot(r[0], r[1])) {
+          eta = ne;
+          k = nk;
+          r = nr;
+          break;
+        }
+      }
+      t *= 0.5;
+      if (ls === 29) return null;
+    }
+  }
+  return Math.hypot(r[0], r[1]) < 1e-6 ? { eta, k } : null;
+}
+
+/** Per-channel `f82ToEtaK` for an RGB F0 and tint (null when any channel fails). */
+export function f82RgbToEtaK(f0: readonly number[], tint: readonly number[]): { eta: [number, number, number]; k: [number, number, number] } | null {
+  const eta: number[] = [];
+  const k: number[] = [];
+  for (let c = 0; c < 3; c++) {
+    const s = f82ToEtaK(f0[c] as number, tint[c] as number);
+    if (!s) return null;
+    eta.push(s.eta);
+    k.push(s.k);
+  }
+  return { eta: eta as [number, number, number], k: k as [number, number, number] };
+}

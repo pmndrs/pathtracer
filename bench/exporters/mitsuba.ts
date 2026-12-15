@@ -19,7 +19,7 @@ import { equirectForMitsuba, loadEnvImage } from './envmap.ts';
 import { writePFM } from '../metrics/pfm.ts';
 import { num, roughnessToAlpha, usedTextures, worldMeshes } from './common.ts';
 import { encodePng } from './png.ts';
-import { deriveOpenPbr, reflectanceToEtaK } from './openpbr.ts';
+import { deriveOpenPbr, f82MetalEtaK, reflectanceToEtaK } from './openpbr.ts';
 import { channelLevels, srgbToLinear, TextureSet } from './textures.ts';
 import type { NativeTexture } from './textures.ts';
 import type { HomogeneousAbsorber, NativeCtx } from './openpbr.ts';
@@ -122,8 +122,10 @@ export function mitsubaOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx
   if (tx.mr) note(`metallic-roughness texture: roughness alpha = (${m.specularRoughness} x G)^2 baked into a float PFM (bilinear in alpha, not in G: second-order difference), metalness ${m.baseMetalness} x B as the blendbsdf weight bitmap`);
 
   const metalLeaf = (): string => {
-    if (m.specularColor.some((c) => c !== 1)) note('specular_color != 1 on a metal (F82 tint) is ignored: reflectance = base_color is the F0');
-    const { eta, k } = reflectanceToEtaK(d.base);
+    const f82 = m.coatWeight > 0 || tx.base || tx.mr ? null : f82MetalEtaK(d.base, m.specularColor, m.specularWeight);
+    if (f82) note(f82.note);
+    else if (m.specularColor.some((c) => c !== 1)) note('specular_color != 1 on a metal (F82 tint) is ignored: reflectance = base_color is the F0');
+    const { eta, k } = f82?.eta && f82.k ? { eta: f82.eta, k: f82.k } : reflectanceToEtaK(d.base);
     if (tx.base) {
       // conductor eta = 1 and k per texel from the reflectance (k = 2 sqrt(r) / sqrt(1 - r), r clamped to 0.9999): a float PFM, filtered bilinearly in k (not in r)
       if (m.coatWeight > 0) need('a clear coat on a textured metal', 'the bare textured metal');
