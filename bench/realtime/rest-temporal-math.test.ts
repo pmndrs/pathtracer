@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { newRestState, REST_TEMPORAL_DEFAULTS, restAtrous, restCap, restFrame, restTemporal, type RestFrame } from './rest-temporal-math.ts';
+import { newRestState, REST_TEMPORAL_DEFAULTS, restAtrous, restCap, restFrame, restTemporal, roundF16, type RestFrame } from './rest-temporal-math.ts';
 
 const W = 16;
 const H = 12;
-const O = { ...REST_TEMPORAL_DEFAULTS };
+/** historyStore 2: the twin's f64 arithmetic is exact (the cases below check the arithmetic, not the 16-bit storage; that is the last describe). */
+const O = { ...REST_TEMPORAL_DEFAULTS, historyStore: 2 };
 
 /** A flat wall facing the camera at depth 4 (viewZ -4), zero motion, camera-only flag. */
 function wall(fill: (i: number, c: number) => number, depth = 4): RestFrame {
@@ -84,7 +85,7 @@ describe('restAtrous', () => {
   it('leaves a constant image alone and has no luminance term', () => {
     const fr = wall(() => 0.7);
     const out = restAtrous(fr.cur, fr, O, 2);
-    for (let i = 0; i < W * H; i++) expect(out[i * 4]).toBeCloseTo(0.7, 6);
+    for (let i = 0; i < W * H; i++) expect(out[i * 4]).toBeCloseTo(0.7, 3);
     // a bright and a dark half on one flat wall: the blur crosses the edge (no luminance stopping), unlike a geometry edge
     const edge = wall((i) => ((i % W) < 8 ? 0.1 : 10));
     const o2 = restAtrous(edge.cur, edge, O, 1);
@@ -107,5 +108,46 @@ describe('restAtrous', () => {
     let b = 0;
     for (let i = 0; i < W * H; i++) { a += fr.cur[i * 4] as number; b += out[i * 4] as number; }
     expect(Math.abs(a - b) / a).toBeLessThan(0.03);
+  });
+});
+
+describe('16-bit history storage (V905)', () => {
+  it('roundF16 matches the binary16 grid: nearest-even, toward zero, exact values untouched', () => {
+    expect(roundF16(1 + 2 ** -11, 'rtne')).toBe(1); // a tie goes to the even mantissa
+    expect(roundF16(1 + 3 * 2 ** -11, 'rtne')).toBe(1 + 2 ** -9);
+    expect(roundF16(1 + 2 ** -10 - 2 ** -20, 'rtz')).toBe(1);
+    expect(roundF16(-(1 + 2 ** -10 - 2 ** -20), 'rtz')).toBe(-1);
+    expect(roundF16(0.3333, 'none')).toBe(0.3333);
+    for (const v of [0.5, 1, 1.5, 1024, 2 ** -14, 65504]) expect(roundF16(v, 'rtz')).toBe(v);
+  });
+
+  /** A static pixel fed noisy input for 500 frames, mean over many pixels / seeds of the value after the history saturated, relative to the input mean. */
+  function drift(historyStore: number): number {
+    const o = { ...REST_TEMPORAL_DEFAULTS, historyStore };
+    const st = newRestState(W, H);
+    let s = 1;
+    const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return (s + 0.5) / 4294967296; };
+    let inSum = 0;
+    let histSum = 0;
+    let count = 0;
+    for (let f = 1; f <= 500; f++) {
+      const fr = wall(() => roundF16(0.3 * (1 + 0.5 * (rnd() + rnd() + rnd() - 1.5) * 2), 'rtne'));
+      fr.reset = f === 1;
+      st.hist = restTemporal(st, fr, o);
+      st.prevZ = new Float32Array(fr.viewZ);
+      st.prevN = new Float32Array(fr.normal);
+      st.valid = true;
+      if (f > 100) {
+        for (let i = 0; i < W * H; i++) { inSum += fr.cur[i * 4] as number; histSum += st.hist[i * 4] as number; count++; }
+      }
+    }
+    return histSum / inSum - 1;
+  }
+
+  it('a history written by truncation (the Apple / Metal textureStore) sits about 1.5% below the mean; rounding to nearest does not', () => {
+    expect(drift(0)).toBeLessThan(-0.008);
+    expect(drift(0)).toBeGreaterThan(-0.025);
+    expect(Math.abs(drift(1))).toBeLessThan(0.004);
+    expect(Math.abs(drift(2))).toBeLessThan(0.004);
   });
 });

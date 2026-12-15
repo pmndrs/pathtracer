@@ -1,45 +1,58 @@
-Bias scan (hashed seeds, 8 seeds x 128 frames, split kernel B vs rest kernel C; value = stage mean / own unfiltered mean - 1)
-== fog split
-fog_bias_f1_restDen_vs_restRaw -5.89%  (se 0.39%)
-fog_bias_f1_denoised_vs_raw -3.33%  (se 0.86%)
-fog_bias_f4_restDen_vs_restRaw -9.14%  (se 0.14%)
-fog_bias_f4_denoised_vs_raw -4.82%  (se 0.22%)
-fog_bias_f16_restDen_vs_restRaw -4.56%  (se 0.09%)
-fog_bias_f16_denoised_vs_raw -2.46%  (se 0.14%)
-fog_bias_f64_restDen_vs_restRaw -3.79%  (se 0.10%)
-fog_bias_f64_denoised_vs_raw -2.02%  (se 0.13%)
-fog_bias_f128_restDen_vs_restRaw -3.57%  (se 0.06%)
-fog_bias_f128_denoised_vs_raw -1.75%  (se 0.10%)
-== fog rest
-fog_bias_f1_restDen_vs_restRaw -0.19%  (se 0.50%)
-fog_bias_f1_denoised_vs_raw -0.51%  (se 0.92%)
-fog_bias_f4_restDen_vs_restRaw +0.07%  (se 0.16%)
-fog_bias_f4_denoised_vs_raw -0.25%  (se 0.24%)
-fog_bias_f16_restDen_vs_restRaw +0.09%  (se 0.08%)
-fog_bias_f16_denoised_vs_raw -0.15%  (se 0.13%)
-fog_bias_f64_restDen_vs_restRaw -0.97%  (se 0.09%)
-fog_bias_f64_denoised_vs_raw -0.62%  (se 0.14%)
-fog_bias_f128_restDen_vs_restRaw -1.28%  (se 0.03%)
-fog_bias_f128_denoised_vs_raw -0.61%  (se 0.10%)
-== cloud split
-cloud_bias_f1_restDen_vs_restRaw -13.77%  (se 0.51%)
-cloud_bias_f1_denoised_vs_raw -3.96%  (se 0.16%)
-cloud_bias_f4_restDen_vs_restRaw -16.90%  (se 0.16%)
-cloud_bias_f4_denoised_vs_raw -4.88%  (se 0.04%)
-cloud_bias_f16_restDen_vs_restRaw -10.20%  (se 0.20%)
-cloud_bias_f16_denoised_vs_raw -2.95%  (se 0.06%)
-cloud_bias_f64_restDen_vs_restRaw -8.09%  (se 0.18%)
-cloud_bias_f64_denoised_vs_raw -2.34%  (se 0.05%)
-cloud_bias_f128_restDen_vs_restRaw -7.87%  (se 0.19%)
-cloud_bias_f128_denoised_vs_raw -2.28%  (se 0.05%)
-== cloud rest
-cloud_bias_f1_restDen_vs_restRaw -0.38%  (se 0.84%)
-cloud_bias_f1_denoised_vs_raw -0.10%  (se 0.25%)
-cloud_bias_f4_restDen_vs_restRaw +0.07%  (se 0.23%)
-cloud_bias_f4_denoised_vs_raw +0.01%  (se 0.06%)
-cloud_bias_f16_restDen_vs_restRaw -0.39%  (se 0.25%)
-cloud_bias_f16_denoised_vs_raw -0.12%  (se 0.07%)
-cloud_bias_f64_restDen_vs_restRaw -1.18%  (se 0.10%)
-cloud_bias_f64_denoised_vs_raw -0.35%  (se 0.03%)
-cloud_bias_f128_restDen_vs_restRaw -1.67%  (se 0.11%)
-cloud_bias_f128_denoised_vs_raw -0.50%  (se 0.03%)
+V905 bias scan (hashed seeds, 'rest' = the rest plane after the filter vs its own unfiltered mean, 'frame' = the whole composite). historyStore 0 = the old rgba16float store (hardware truncation, 8 seeds), 1 = round-to-nearest (default), 2 = rgba32float history (8 seeds: bit-identical to 1, the blur output is the same f16).
+
+fog historyStore 0
+  f1 rest -0.19% (se 0.50) frame -0.51% (se 0.92)
+  f4 rest +0.07% (se 0.16) frame -0.25% (se 0.24)
+  f16 rest +0.09% (se 0.08) frame -0.15% (se 0.13)
+  f64 rest -0.97% (se 0.09) frame -0.62% (se 0.14)
+  f128 rest -1.28% (se 0.03) frame -0.61% (se 0.10)
+fog historyStore 1
+  f1 rest -0.09% (se 0.50) frame -0.45% (se 0.92)
+  f4 rest +0.23% (se 0.16) frame -0.16% (se 0.24)
+  f16 rest +0.47% (se 0.08) frame +0.04% (se 0.13)
+  f64 rest +0.16% (se 0.09) frame -0.05% (se 0.14)
+  f128 rest +0.30% (se 0.03) frame +0.18% (se 0.10)
+fog historyStore 2
+  f1 rest -0.09% (se 0.50) frame -0.45% (se 0.92)
+  f4 rest +0.23% (se 0.16) frame -0.16% (se 0.24)
+  f16 rest +0.47% (se 0.08) frame +0.04% (se 0.13)
+  f64 rest +0.16% (se 0.09) frame -0.05% (se 0.14)
+  f128 rest +0.30% (se 0.03) frame +0.18% (se 0.10)
+cloud historyStore 0
+  f1 rest -0.38% (se 0.84) frame -0.10% (se 0.25)
+  f4 rest +0.07% (se 0.23) frame +0.01% (se 0.06)
+  f16 rest -0.39% (se 0.25) frame -0.12% (se 0.07)
+  f64 rest -1.18% (se 0.10) frame -0.35% (se 0.03)
+  f128 rest -1.67% (se 0.11) frame -0.50% (se 0.03)
+cloud historyStore 1
+  f1 rest -0.28% (se 0.85) frame -0.07% (se 0.25)
+  f4 rest +0.24% (se 0.23) frame +0.06% (se 0.06)
+  f16 rest -0.00% (se 0.25) frame -0.01% (se 0.07)
+  f64 rest -0.02% (se 0.10) frame -0.02% (se 0.03)
+  f128 rest -0.06% (se 0.11) frame -0.03% (se 0.03)
+cloud historyStore 2
+  f1 rest -0.28% (se 0.85) frame -0.07% (se 0.25)
+  f4 rest +0.24% (se 0.23) frame +0.06% (se 0.06)
+  f16 rest -0.00% (se 0.25) frame -0.01% (se 0.07)
+  f64 rest -0.02% (se 0.10) frame -0.02% (se 0.03)
+  f128 rest -0.06% (se 0.11) frame -0.03% (se 0.03)
+
+## 32 seeds, historyStore 1
+fog historyStore 1
+  f1 rest -0.13% (se 0.25) frame +0.16% (se 0.34)
+  f4 rest +0.15% (se 0.13) frame -0.00% (se 0.16)
+  f16 rest +0.54% (se 0.07) frame +0.14% (se 0.07)
+  f64 rest +0.20% (se 0.04) frame -0.13% (se 0.07)
+  f128 rest +0.26% (se 0.03) frame -0.06% (se 0.04)
+cloud historyStore 1
+  f1 rest -1.02% (se 0.54) frame -0.27% (se 0.16)
+  f4 rest -0.18% (se 0.18) frame -0.06% (se 0.05)
+  f16 rest -0.20% (se 0.11) frame -0.07% (se 0.03)
+  f64 rest -0.14% (se 0.06) frame -0.05% (se 0.02)
+  f128 rest -0.16% (se 0.05) frame -0.06% (se 0.01)
+
+## 32 seeds, historyStore 1, NO blur (blurIterations 0, extraIterations 0, specularIterations 0): the history alone
+fog f1 -0.65% (se 0.26) f4 -0.32% (se 0.13) f16 +0.06% (se 0.07) f64 -0.07% (se 0.04) f128 -0.01% (se 0.04)
+cloud f1 -1.00% (se 0.54) f4 -0.16% (se 0.18) f16 -0.19% (se 0.11) f64 -0.14% (se 0.06) f128 -0.15% (se 0.05)
+
+## cloud, 32 seeds, no blur: historyStore 2 (f32), and historyStore 1 with the disocclusion test off (depthTol 1000, normalTol -2), both read exactly the same as historyStore 1 (f128 -0.15% (se 0.05); f1 -1.00% is one frame against the zero line: the zero line's own noise): the residual is neither storage nor rejection. The blur adds +0.27% on fog (+0.26% with, -0.01% without) and nothing measurable on the cloud.

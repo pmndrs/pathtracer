@@ -19,7 +19,17 @@ export { REST_TEMPORAL_DEFAULTS } from './rest-temporal-math.ts';
 
 const MAX_ITERATIONS = 7;
 
-const TEMPORAL_WGSL = /* wgsl */ `
+/** Round to the nearest binary16 value in the shader: a storage-texture store of an f32 truncates toward zero on Apple / Metal (V905), pack2x16float rounds to nearest even. */
+const ROUND_WGSL = /* wgsl */ `
+fn r16(v: vec4f) -> vec4f {
+  return vec4f(unpack2x16float(pack2x16float(v.xy)), unpack2x16float(pack2x16float(v.zw)));
+}
+`;
+const noRound = /* wgsl */ `
+fn r16(v: vec4f) -> vec4f { return v; }
+`;
+
+const temporalWgsl = (histFormat: string, round: boolean) => /* wgsl */ `${round ? ROUND_WGSL : noRound}
 struct P { w: u32, h: u32, cap: f32, reset: u32, depthTol: f32, normalTol: f32, minWeight: f32, _a: f32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var curD: texture_2d<f32>;
@@ -31,8 +41,8 @@ struct P { w: u32, h: u32, cap: f32, reset: u32, depthTol: f32, normalTol: f32, 
 @group(0) @binding(7) var prevN: texture_2d<f32>;
 @group(0) @binding(8) var histD: texture_2d<f32>;
 @group(0) @binding(9) var histS: texture_2d<f32>;
-@group(0) @binding(10) var outD: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(11) var outS: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var outD: texture_storage_2d<${histFormat}, write>;
+@group(0) @binding(11) var outS: texture_storage_2d<${histFormat}, write>;
 
 fn tapOk(t: vec2i, expectedDepth: f32, n: vec3f) -> bool {
   let z = textureLoad(prevZ, t, 0).r;
@@ -83,13 +93,13 @@ fn restTemporal(@builtin(global_invocation_id) gid: vec3u) {
       rS = vec4f(mix(aS / ws, cS, b), cnt);
     }
   }
-  textureStore(outD, q, rD);
-  textureStore(outS, q, rS);
+  textureStore(outD, q, r16(rD));
+  textureStore(outS, q, r16(rS));
 }
 `;
 
 /** One a-trous iteration of one signal; the frame uniform carries the camera (projection entries + the view matrix's 3 x 3 rows), the step its own small uniform. */
-const SPATIAL_WGSL = /* wgsl */ `
+const spatialWgsl = (round: boolean) => /* wgsl */ `${round ? ROUND_WGSL : noRound}
 struct F { w: u32, h: u32, planeSigma: f32, normalPower: f32, proj: vec4f, r0: vec4f, r1: vec4f, r2: vec4f }
 struct S { step: i32, maxN: f32, _b: u32, _c: u32 }
 @group(0) @binding(0) var<uniform> f: F;
@@ -133,7 +143,7 @@ fn restAtrous(@builtin(global_invocation_id) gid: vec3u) {
     ws += wt;
     acc += wt * textureLoad(src, t, 0).xyz;
   }
-  textureStore(dst, q, vec4f(acc / ws, c.w));
+  textureStore(dst, q, r16(vec4f(acc / ws, c.w)));
 }
 `;
 
@@ -168,8 +178,8 @@ export class RestTemporalArm implements DenoiserArm {
     if (o.blurIterations + o.extraIterations > MAX_ITERATIONS || o.specularIterations > MAX_ITERATIONS) throw new Error(`RestTemporalArm: at most ${MAX_ITERATIONS} a-trous iterations`);
     const mod = (code: string, label: string) => device.createShaderModule({ label: `rest temporal ${label}`, code });
     const [temporalPipe, atrousPipe] = await Promise.all([
-      device.createComputePipelineAsync({ label: 'rest temporal', layout: 'auto', compute: { module: mod(TEMPORAL_WGSL, 'temporal'), entryPoint: 'restTemporal' } }),
-      device.createComputePipelineAsync({ label: 'rest atrous', layout: 'auto', compute: { module: mod(SPATIAL_WGSL, 'atrous'), entryPoint: 'restAtrous' } }),
+      device.createComputePipelineAsync({ label: 'rest temporal', layout: 'auto', compute: { module: mod(temporalWgsl(o.historyStore === 2 ? 'rgba32float' : 'rgba16float', o.historyStore !== 0), 'temporal'), entryPoint: 'restTemporal' } }),
+      device.createComputePipelineAsync({ label: 'rest atrous', layout: 'auto', compute: { module: mod(spatialWgsl(o.historyStore !== 0), 'atrous'), entryPoint: 'restAtrous' } }),
     ]);
     return new RestTemporalArm(device, temporalPipe, atrousPipe, o);
   }
@@ -182,7 +192,9 @@ export class RestTemporalArm implements DenoiserArm {
     const mk = (name: string, format: GPUTextureFormat, usage: number) => d.createTexture({ label: `rest temporal ${name}`, size: { width, height }, format, usage });
     const rw = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
     const pair = (name: string): [GPUTexture, GPUTexture] => [mk(`${name} a`, 'rgba16float', rw), mk(`${name} b`, 'rgba16float', rw)];
-    this.hist = { d: pair('history diffuse'), s: pair('history specular') };
+    const histFormat: GPUTextureFormat = this.options.historyStore === 2 ? 'rgba32float' : 'rgba16float';
+    const histPair = (name: string): [GPUTexture, GPUTexture] => [mk(`${name} a`, histFormat, rw), mk(`${name} b`, histFormat, rw)];
+    this.hist = { d: histPair('history diffuse'), s: histPair('history specular') };
     this.tmp = { d: pair('blur diffuse'), s: pair('blur specular') };
     this.prevZ = mk('previous viewZ', 'r32float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST);
     this.prevN = mk('previous normal', 'rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST);
