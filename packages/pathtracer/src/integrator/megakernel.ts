@@ -19,7 +19,7 @@
  *     pt.setCamera(cam0);  encode(1);  ...  pt.nextFrame(cam1);  pt.encode(encoder, 1);     // the old camera is the previous one (motion)
  *     const { accum, planes } = pt.frameBuffers;                                              // or: const frame = await pt.readFrame();
  */
-import { ptTileCompactWgsl, ptTileGrid, ptTileTable, ptTileTailVec4, ptRenderAllocatedTiled, type PtTiledOptions, type PtTiledResult } from './tiles.ts';
+import { ptTileCompactWgsl, ptTileReduceWgsl, ptTileGrid, ptTileTable, ptTileTailVec4, ptRenderAllocatedTiled, type PtTiledOptions, type PtTiledResult } from './tiles.ts';
 import { ptRenderAllocated, ptRenderUntil, type PtAllocatedOptions, type PtAllocatedResult, type PtRenderUntilResult, type PtStopOptions } from './render-until.ts';
 import { loadBlueNoise, rtModuleWgsl, rtOwenSobolWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, type SceneCopyPacking, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtMinifyWgsl, rtCreateComputePipelineAsync, rtSceneBindGroupEntries, sceneFormatOf, rtTransformWgsl, rtWalkEntries, stripWgslComments, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
 import type { RtTripLog, RtWgslBuild } from '@pmndrs/raytracer';
@@ -389,6 +389,7 @@ export class PtMegakernel {
   /** V810 (`volumes.tiles`): the indirect args the compaction kernel writes, its pipelines keyed on (film, step) and bind group. */
   private tileArgs: GPUBuffer | null = null;
   private tilePipelines = new Map<string, GPUComputePipeline>();
+  private tileReducePipeline: GPUComputePipeline | null = null;
   private width = 0;
   private height = 0;
   private camera: PtLookAtCamera | null = null;
@@ -613,9 +614,13 @@ export class PtMegakernel {
     this.frameBuffer = null;
     // The AOVs (when on) live in the tail of the accumulator: width * height radiance sums, then PT_AOV_VEC4 vec4 per pixel.
     const vec4PerPixel = this.options.integrator?.aovs ? 1 + PT_AOV_VEC4 : this.options.integrator?.volumes?.outputs ? 1 + PT_VOLUME_OUTPUT_VEC4 : this.options.integrator?.volumes?.guiding === 'vspg' ? 2 : 1;
-    const tileVec4 = this.options.integrator?.volumes?.tiles ? ptTileTailVec4(width, height) : 0;
-    this.accum = this.device.createBuffer({ label: 'pt accum', size: (width * height * vec4PerPixel + tileVec4) * 16, usage: STORAGE | COPY_SRC | COPY_DST });
+    const tileSplit = this.options.integrator?.volumes?.tiles ? this.options.integrator.volumes.tileSplit : undefined;
+    const tileVec4 = this.options.integrator?.volumes?.tiles ? ptTileTailVec4(width, height, tileSplit) : 0;
+    const accumBytes = (width * height * vec4PerPixel + tileVec4) * 16;
+    if (tileSplit && accumBytes > this.device.limits.maxStorageBufferBindingSize) throw new RangeError(`PtMegakernel.setFilm: tileSplit '${tileSplit.mode}' max ${tileSplit.max} needs an accumulator of ${accumBytes} bytes, past maxStorageBufferBindingSize (${this.device.limits.maxStorageBufferBindingSize}); use a smaller film or max, or mode 'lanes' (no slices)`);
+    this.accum = this.device.createBuffer({ label: 'pt accum', size: accumBytes, usage: STORAGE | COPY_SRC | COPY_DST });
     this.tilePipelines.clear();
+    this.tileReducePipeline = null;
     if (this.options.integrator?.frame) {
       const bytes = width * height * 16 * PT_FRAME_PLANES;
       if (bytes > this.device.limits.maxStorageBufferBindingSize) throw new RangeError(`PtMegakernel.setFilm: the per-frame planes need ${bytes} bytes, past maxStorageBufferBindingSize (${this.device.limits.maxStorageBufferBindingSize}); render a smaller film`);
@@ -825,7 +830,7 @@ export class PtMegakernel {
     const key = `${this.width}x${this.height}/${step}`;
     let pipeline = this.tilePipelines.get(key);
     if (!pipeline) {
-      pipeline = this.device.createComputePipeline({ label: 'pt tile compact', layout: 'auto', compute: { module: this.device.createShaderModule({ label: 'pt tile compact', code: ptTileCompactWgsl(this.width, this.height, step) }), entryPoint: 'ptTileCompact' } });
+      pipeline = this.device.createComputePipeline({ label: 'pt tile compact', layout: 'auto', compute: { module: this.device.createShaderModule({ label: 'pt tile compact', code: ptTileCompactWgsl(this.width, this.height, step, this.options.integrator?.volumes?.tileSplit) }), entryPoint: 'ptTileCompact' } });
       this.tilePipelines.set(key, pipeline);
     }
     const group = this.device.createBindGroup({ label: 'pt tile compact', layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.accum } }, { binding: 1, resource: { buffer: this.tileArgs } }] });
@@ -836,13 +841,35 @@ export class PtMegakernel {
     pass.end();
   }
 
-  /** V810: writes the tile table (budgets, counts 0). The accumulator must be fresh (`restartFresh`), which clears the table. */
-  writeTileBudgets(budgets: ArrayLike<number>): void {
+  /**
+   * V875 (`tileSplit: 'slices'`): adds every split tile's slice accumulators into the main one and clears them (`ptTileReduceWgsl`); `runTiles` calls it after each submit's passes.
+   * Anything that encodes passes itself (`encode`) must call it before a read.
+   */
+  encodeTileReduce(encoder: GPUCommandEncoder): void {
+    const split = this.options.integrator?.volumes?.tileSplit;
+    if (!split || split.mode !== 'slices' || !this.accum) return;
+    this.tileReducePipeline ??= this.device.createComputePipeline({ label: 'pt tile reduce', layout: 'auto', compute: { module: this.device.createShaderModule({ label: 'pt tile reduce', code: ptTileReduceWgsl(this.width, this.height, split) }), entryPoint: 'ptTileReduce' } });
+    const group = this.device.createBindGroup({ label: 'pt tile reduce', layout: this.tileReducePipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.accum } }] });
+    const pass = encoder.beginComputePass({ label: 'pt tile reduce' });
+    pass.setPipeline(this.tileReducePipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil((this.width * this.height) / 256));
+    pass.end();
+  }
+
+  /** V810: writes the tile table (budgets, counts 0). The accumulator must be fresh (`restartFresh`), which clears the table. `splits` (V875, `tileSplit`): K per tile. */
+  writeTileBudgets(budgets: ArrayLike<number>, splits?: ArrayLike<number>): void {
     if (!this.accum) throw new Error('PtMegakernel: setFilm() first');
     if (!this.options.integrator?.volumes?.tiles) throw new Error('PtMegakernel.writeTileBudgets: the kernel was built without integrator.volumes.tiles');
     const t = ptTileGrid(this.width, this.height).count;
     if (budgets.length !== t) throw new RangeError(`PtMegakernel.writeTileBudgets: ${budgets.length} budgets for ${t} tiles`);
-    this.device.queue.writeBuffer(this.accum, this.width * this.height * 16 * (1 + PT_VOLUME_OUTPUT_VEC4), ptTileTable(budgets));
+    const tileSplit = this.options.integrator.volumes.tileSplit;
+    if (splits) {
+      if (!tileSplit) throw new Error('PtMegakernel.writeTileBudgets: splits need a kernel built with integrator.volumes.tileSplit');
+      if (splits.length !== t) throw new RangeError(`PtMegakernel.writeTileBudgets: ${splits.length} splits for ${t} tiles`);
+      for (let i = 0; i < t; i++) if (!(splits[i] as number >= 1 && splits[i] as number <= tileSplit.max && Number.isInteger(Math.log2(splits[i] as number)))) throw new RangeError(`PtMegakernel.writeTileBudgets: split ${splits[i]} of tile ${i} is not a power of two in [1, ${tileSplit.max}]`);
+    }
+    this.device.queue.writeBuffer(this.accum, this.width * this.height * 16 * (1 + PT_VOLUME_OUTPUT_VEC4), ptTileTable(budgets, splits));
   }
 
   /**
@@ -855,6 +882,7 @@ export class PtMegakernel {
       let n = Math.min(left, perSubmit);
       left -= n;
       while (n > 0) { const c = Math.min(step, n); this.encode(encoder, c); n -= c; }
+      this.encodeTileReduce(encoder);
       this.device.queue.submit([encoder.finish()]);
       await this.device.queue.onSubmittedWorkDone();
     }
@@ -866,7 +894,7 @@ export class PtMegakernel {
    */
   async renderAllocatedTiled(options: PtTiledOptions): Promise<PtTiledResult> {
     if (!this.options.integrator?.volumes?.tiles) throw new Error('PtMegakernel.renderAllocatedTiled: the kernel was built without integrator.volumes.tiles');
-    return ptRenderAllocatedTiled({ restart: (seed) => this.restartFresh(seed), writeTileBudgets: (b) => this.writeTileBudgets(b), runTiles: (p, st) => this.runTiles(p, st), read: () => this.readVolumeOutputs() }, this.width, this.height, options);
+    return ptRenderAllocatedTiled({ restart: (seed) => this.restartFresh(seed), writeTileBudgets: (b, sp) => this.writeTileBudgets(b, sp), runTiles: (p, st) => this.runTiles(p, st), read: () => this.readVolumeOutputs() }, this.width, this.height, options);
   }
 
   /** Copies the accumulator, maps it and averages. The caller keeps this out of timed regions. */

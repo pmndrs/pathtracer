@@ -464,6 +464,13 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
     }
     if (o.volumes.adaptive && !o.volumes.outputs) throw new Error('integrator.volumes.adaptive needs integrator.volumes.outputs (the done flag lives in its accumulator tail)');
     if (o.volumes.tiles && !o.volumes.adaptive) throw new Error('integrator.volumes.tiles needs integrator.volumes.adaptive (the per-pixel sample counts decode the tile-retired image)');
+    if (o.volumes.tileSplit) {
+      const ts = o.volumes.tileSplit;
+      if (!o.volumes.tiles) throw new Error('integrator.volumes.tileSplit needs integrator.volumes.tiles');
+      if (ts.mode !== 'slices' && ts.mode !== 'lanes') throw new Error(`integrator.volumes.tileSplit.mode must be 'slices' or 'lanes', got ${String(ts.mode)}`);
+      if (![2, 4, 8].includes(ts.max)) throw new RangeError(`integrator.volumes.tileSplit.max must be 2, 4 or 8, got ${ts.max}`);
+      if (o.walkTripBudget != null) throw new Error('integrator.volumes.tileSplit cannot be combined with walkTripBudget');
+    }
     if (o.volumes.outputs && o.accumulate === false) throw new Error('integrator.volumes.outputs needs accumulate (the outputs are sums over samples)');
   }
   const nonFinite = o.nonFinite ?? 'keep';
@@ -921,6 +928,7 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const volOut = vol && !!o.volumes!.outputs;
   const volAdaptive = volOut && !!o.volumes!.adaptive;
   const volTiles = volAdaptive && !!o.volumes!.tiles;
+  const volSplit = volTiles ? o.volumes!.tileSplit : undefined;
   const sd = vol && !!o.volumes!.separateDepth;
   const equi = vol && !!o.volumes!.equiangular;
   const marchN = vol ? ptMarchCount(o.volumes ?? undefined) : 1;
@@ -1510,9 +1518,58 @@ ${forced ? `    radiance += ptVoLate;
 ` : ''}    return PtRadiance(${spec ? 'ptSpecToRgb(radiance)' : emit ? 'radiance + fEmit' : 'radiance'}, 0.0);
 }
 
-@compute @workgroup_size(${PT_WORKGROUP[0]}, ${PT_WORKGROUP[1]})
+${volSplit && volSplit.mode === 'lanes' ? `var<workgroup> ptSplitA: array<vec4f, ${PT_WORKGROUP[0] * PT_WORKGROUP[1]}>;
+var<workgroup> ptSplitB: array<vec4f, ${PT_WORKGROUP[0] * PT_WORKGROUP[1]}>;
+var<workgroup> ptSplitC: array<vec4f, ${PT_WORKGROUP[0] * PT_WORKGROUP[1]}>;
+
+` : ''}@compute @workgroup_size(${PT_WORKGROUP[0]}, ${PT_WORKGROUP[1]})
 fn ptMain(${volTiles ? '@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u' : '@builtin(global_invocation_id) id: vec3u'}) {
-    let dims = ptParams.dims;
+${volSplit ? `    let dims = ptParams.dims;
+    let tilesX = (dims.x + ${PT_WORKGROUP[0] - 1}u) / ${PT_WORKGROUP[0]}u;
+    let tileCount = tilesX * ((dims.y + ${PT_WORKGROUP[1] - 1}u) / ${PT_WORKGROUP[1]}u);
+    let pxCount = dims.x * dims.y;
+    let entry = ptAccum[${1 + PT_VOLUME_OUTPUT_VEC4}u * pxCount + tileCount + wid.x];
+    let tile = u32(entry.x);
+    let slice = u32(entry.y);
+    let splitK = max(1u, u32(ptAccum[${1 + PT_VOLUME_OUTPUT_VEC4}u * pxCount + tile].z));
+${volSplit && volSplit.mode === 'slices' ? `    let id = vec3u((tile % tilesX) * ${PT_WORKGROUP[0]}u + lid.x, (tile / tilesX) * ${PT_WORKGROUP[1]}u + lid.y, 0u);
+    if (id.x >= dims.x || id.y >= dims.y) {
+        return;
+    }
+    let l = ptPath(id.xy, dims.z * splitK + slice);
+    let index = id.y * dims.x + id.x + select(0u, (${1 + PT_VOLUME_OUTPUT_VEC4}u * pxCount + tileCount * ${(volSplit?.max ?? 1) + 1}u) + (slice - 1u) * ${1 + PT_VOLUME_OUTPUT_VEC4}u * pxCount, slice > 0u);
+    ptAccum[index] = ptAccum[index] + vec4f(l.xyz, 1.0);
+    ptVoAccumulate(index, pxCount, l.xyz);
+` : `    let li = lid.y * ${PT_WORKGROUP[0]}u + lid.x;
+    let lane = li % splitK;
+    let pp = slice * (${PT_WORKGROUP[0] * PT_WORKGROUP[1]}u / splitK) + li / splitK;
+    let id = vec3u((tile % tilesX) * ${PT_WORKGROUP[0]}u + pp % ${PT_WORKGROUP[0]}u, (tile / tilesX) * ${PT_WORKGROUP[1]}u + pp / ${PT_WORKGROUP[0]}u, 0u);
+    let inside = id.x < dims.x && id.y < dims.y;
+    var l = PtRadiance(vec3f(0.0), 0.0);
+    if (inside) {
+        l = ptPath(id.xy, dims.z * splitK + lane);
+    }
+    ptSplitA[li] = select(vec4f(0.0), vec4f(l.xyz, ptVoT), inside);
+    ptSplitB[li] = select(vec4f(0.0), vec4f(ptVoRad01, ptVoDist), inside);
+    ptSplitC[li] = select(vec4f(0.0), vec4f(l.xyz * l.xyz, ptVoHas), inside);
+    workgroupBarrier();
+    if (lane == 0u && inside) {
+        var a = vec4f(0.0);
+        var b = vec4f(0.0);
+        var c = vec4f(0.0);
+        for (var j = 0u; j < splitK; j++) {
+            a += ptSplitA[li + j];
+            b += ptSplitB[li + j];
+            c += ptSplitC[li + j];
+        }
+        let index = id.y * dims.x + id.x;
+        ptAccum[index] = ptAccum[index] + vec4f(a.xyz, f32(splitK));
+        ptAccum[pxCount + index] = ptAccum[pxCount + index] + vec4f(b.xyz, a.w);
+        ptAccum[2u * pxCount + index] = ptAccum[2u * pxCount + index] + vec4f(c.xyz, b.w);
+        ptAccum[3u * pxCount + index] = ptAccum[3u * pxCount + index] + vec4f(c.w, 0.0, 0.0, 0.0);
+    }
+`}}
+` : `    let dims = ptParams.dims;
 ${volTiles ? `    let tilesX = (dims.x + ${PT_WORKGROUP[0] - 1}u) / ${PT_WORKGROUP[0]}u;
     let tileCount = tilesX * ((dims.y + ${PT_WORKGROUP[1] - 1}u) / ${PT_WORKGROUP[1]}u);
     let tile = u32(ptAccum[${1 + PT_VOLUME_OUTPUT_VEC4}u * dims.x * dims.y + tileCount + wid.x].x);
@@ -1529,5 +1586,5 @@ ${volAdaptive && !volTiles ? `    if (ptAccum[3u * dims.x * dims.y + id.y * dims
     ptVoAccumulate(index, dims.x * dims.y, l.xyz);` : ''}${o.walkTripBudget !== null ? `
     ptTripFlush(index);` : ''}
 }
-`;
+`}`;
 }
