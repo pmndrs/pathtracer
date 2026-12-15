@@ -15,7 +15,7 @@ function declared(wgsl: string): string[] {
 
 describe('integrator WGSL', () => {
   it('resolves defaults: Owen-Sobol, NEE on, uniform env sampling, sun invisible to camera', () => {
-    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, throughputCutoff: 0, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, envSampler: 'cdf', texturedEmitters: false, punctual: false, lightGrid: false, lightTree: false, secondaryRis: 0, sunVisible: false, textures: false, textureLod: 0, alphaMask: false, alphaBlend: false, alphaPolicy: 'exact', cutoutLod: 'cone', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, walkTripBudget: null, countWalk: false, aovs: false, nonFinite: 'keep', sampleClamp: 'none', sampleClampMax: 10, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
+    expect(resolveIntegratorOptions()).toEqual({ sampler: 'owen-sobol', blueNoise: {}, frame: false, frameEmission: 'none', frameMedia: false, throughputCutoff: 0, accumulate: true, nee: true, envSampling: 'uniform', envMap: false, envSampler: 'cdf', texturedEmitters: false, punctual: false, lightGrid: false, lightTree: false, secondaryRis: 0, sunVisible: false, textures: false, textureLod: 0, texFilter: null, alphaMask: false, alphaBlend: false, alphaPolicy: 'exact', cutoutLod: 'cone', alphaShadow: 'exact', alphaRoulette: 0.25, alphaFirstK: 1, alphaCoverage: [], alphaMixedMask: 4, alphaTransmit: 0.5, materials: null, hooks: null, counters: false, walkTripBudget: null, countWalk: false, aovs: false, nonFinite: 'keep', sampleClamp: 'none', sampleClampMax: 10, primary: 'trace', cameraJitter: 'sampler', lod: 'off', lodDepth: 1, restir: false, restirShared: false, restirGi: false, volumes: null, spectral: null, mtlx: false, mtlxNormal: false });
   });
 
   it('bakes the settings in as module constants', () => {
@@ -250,6 +250,30 @@ describe('integrator WGSL', () => {
       const readable = (textureLod: 0 | 'cone') => ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures, integrator: { textureLod }, minify: false, shortenNames: false });
       expect(readable(0)).toContain('PT_TEX_CONE: bool = false');
       expect(readable('cone')).toContain('PT_TEX_CONE: bool = true');
+    });
+
+    it('texture filter (issue #52, V885-V889): off is the same text; curvature and aniso add their calls, need the cone, and reach the module', () => {
+      const rd = (integrator: object) => ptMegakernelWgsl(caps, { format: {}, layout: texLayout, textures, integrator: { textureLod: 'cone', ...integrator }, minify: false, shortenNames: false });
+      const plain = rd({});
+      expect(rd({ textureFilter: {} })).toBe(plain);
+      expect(rd({ textureFilter: { curvature: false } })).toBe(plain);
+      for (const name of ['rtTexSetFootprint', 'rtSurfaceCurvature', 'rtTexGrad', 'textureSampleGrad', 'dpdu']) expect(plain, name).not.toContain(name);
+      const curv = rd({ textureFilter: { curvature: true } });
+      expect(curv).toContain('2.0 * rtSurfaceCurvature(hit) * coneW');
+      expect(curv).toContain('max(cone.spread + coneAdd, 0.0)'); // no focusing below parallel
+      expect(curv).not.toContain('rtTexSetFootprint(coneW');
+      const taps = rd({ textureFilter: { aniso: 'taps', anisoMax: 6 } });
+      expect(taps).toContain('rtTexSetFootprint(coneW');
+      expect(taps).toContain('ceil(pmax / pmin), 1.0, 6.0)');
+      expect(taps).not.toContain('textureSampleGrad');
+      expect(taps).not.toContain('rtSurfaceCurvature');
+      const grad = rd({ textureFilter: { aniso: 'grad' } });
+      expect(grad).toContain('textureSampleGrad');
+      expect(grad).not.toContain('ceil(pmax / pmin)');
+      expect(resolveIntegratorOptions({ textures: true, textureLod: 'cone', textureFilter: { curvature: true, aniso: 'taps' } }).texFilter).toEqual({ curvature: true, aniso: 'taps', anisoMax: 8 });
+      expect(resolveIntegratorOptions({ textures: false, textureLod: 'cone', textureFilter: { curvature: true } }).texFilter).toBeNull();
+      expect(() => resolveIntegratorOptions({ textures: true, textureLod: 0, textureFilter: { curvature: true } })).toThrow(/textureLod: 'cone'/);
+      expect(() => resolveIntegratorOptions({ textures: true, textureLod: 'cone', textureFilter: { aniso: 'taps', anisoMax: 64 } })).toThrow();
     });
 
     it('textured emitters (P1.4c6): the default kernel is the same text, the option adds the textured light entry points and the MIS factor at an emitter hit', () => {

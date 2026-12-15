@@ -146,6 +146,13 @@ export interface SurfaceWgslOptions {
   /** The layout stores a second uv set (`SurfaceLayout.uvs1`) and its float offset; only read with `uvSets`. */
   uvs1?: boolean;
   uv1Offset?: number;
+  /**
+   * Anisotropic texture footprints (tex-lod, V885-V889): `RtSurface` also carries `dpdu` / `dpdv` (world, unnormalised, of the hit triangle's uv map), the 2x2 that
+   * `rtTexSetFootprint` inverts to turn a world ellipse into uv gradients. Needs the texture frame (`RT_SURFACE_TEXFRAME`). Default false: the text is unchanged.
+   */
+  uvJacobian?: boolean;
+  /** Emit `rtSurfaceCurvature(hit)` (cone curvature spread): the mean curvature of the hit triangle from its vertex normals. Default false: the text is unchanged. */
+  curvature?: boolean;
   /** The layout stores no vertex positions (`positions: 'ray'`): `rtSurface` then reports the scene-wide `positionError` (V1.7, see `rtSceneErr`). Default false: the text is unchanged. */
   rayPositionError?: boolean;
   /** vec4u units before the first instance record: the scene header (`SCENE_HEADER_VEC4S`). Default `SURFACE_TABLE.HEADER_VEC4S`. */
@@ -211,7 +218,9 @@ struct RtSurface {
 #if RT_SURFACE_TEXFRAME
     uvDensity: f32,        // sqrt(uv area / world area) of the triangle (uv units per metre), 0 without uvs; RT_SURF_TEXFRAME
     tangent: vec4f,        // world dp/du (unit) and the bitangent handedness; RT_SURF_TEXFRAME
-#endif
+${o.uvJacobian ? `    dpdu: vec3f,           // world dp/du and dp/dv of the triangle's uv map (zero without uvs); RT_SURF_TEXFRAME
+    dpdv: vec3f,
+` : ''}#endif
 ${o.tangents ? `    vertexTangent: vec4f,  // interpolated vertex tangent, world space, unit (zero without data), w = bitangent sign; RT_SURF_TANGENT
 ` : ''}}
 ${bindings}
@@ -273,6 +282,58 @@ fn rtUvFrame(n: vec3f, tu0: vec3f, bv0: vec3f, tu1: vec3f, bv1: vec3f) -> vec4f 
     return vec4f(dot(t1, t0), dot(b1, t0), dot(t1, b0), dot(b1, b0));
 }
 
+` : ''}${o.curvature ? `// Mean normal curvature of the hit triangle from its vertex normals (cone curvature spread; twin: triangleMeanCurvature in scene/texture.ts), positive when the visible side is
+// convex (a ball seen from outside), 0 without vertex normals or on a flat-shaded mesh. Per edge: (n_i - n_j) . (p_i - p_j) / |p_i - p_j|^2 in world space, averaged over the three.
+fn rtSurfaceCurvature(hit: RtHit) -> f32 {
+    let header = rtSTable(0u);
+    if (hit.instance >= header.x) {
+        return 0.0;
+    }
+    let vbase = header.w;
+    let record = RT_TABLE_HEADER_VEC4S + hit.instance * RT_INSTANCE_VEC4S;
+    let meshIndex = rtSTable(record + ${SURFACE_TABLE.INSTANCE_META}u).x;
+    let mesh = rtSTable(header.y + meshIndex);
+    if ((mesh.z & RT_MESH_HAS_NORMALS) == 0u) {
+        return 0.0;
+    }
+    let first = mesh.x + hit.triangle * 3u;
+    let v0 = (rtSIndex(first) + mesh.y) * RT_SV_STRIDE;
+    let v1 = (rtSIndex(first + 1u) + mesh.y) * RT_SV_STRIDE;
+    let v2 = (rtSIndex(first + 2u) + mesh.y) * RT_SV_STRIDE;
+    let q0 = rtTableRow(record + ${SURFACE_TABLE.INSTANCE_O2W}u).xyz;
+    let q1 = rtTableRow(record + ${SURFACE_TABLE.INSTANCE_O2W + 1}u).xyz;
+    let q2 = rtTableRow(record + ${SURFACE_TABLE.INSTANCE_O2W + 2}u).xyz;
+    let m0 = rtTableRow(record + ${SURFACE_TABLE.INSTANCE_NORMAL}u).xyz;
+    let m1 = rtTableRow(record + ${SURFACE_TABLE.INSTANCE_NORMAL + 1}u).xyz;
+    let m2 = rtTableRow(record + ${SURFACE_TABLE.INSTANCE_NORMAL + 2}u).xyz;
+    let p0 = rtVertex3(vbase, v0 + RT_SV_POSITION);
+    let p1 = rtVertex3(vbase, v1 + RT_SV_POSITION);
+    let p2 = rtVertex3(vbase, v2 + RT_SV_POSITION);
+    let e01 = vec3f(dot(q0, p1 - p0), dot(q1, p1 - p0), dot(q2, p1 - p0));
+    let e12 = vec3f(dot(q0, p2 - p1), dot(q1, p2 - p1), dot(q2, p2 - p1));
+    let e20 = -(e01 + e12);
+    let a0 = rtVertex3(vbase, v0 + RT_SV_NORMAL);
+    let a1 = rtVertex3(vbase, v1 + RT_SV_NORMAL);
+    let a2 = rtVertex3(vbase, v2 + RT_SV_NORMAL);
+    let n0 = normalize(vec3f(dot(m0, a0), dot(m1, a0), dot(m2, a0)));
+    let n1 = normalize(vec3f(dot(m0, a1), dot(m1, a1), dot(m2, a1)));
+    let n2 = normalize(vec3f(dot(m0, a2), dot(m1, a2), dot(m2, a2)));
+    var k = 0.0;
+    let l01 = dot(e01, e01);
+    let l12 = dot(e12, e12);
+    let l20 = dot(e20, e20);
+    if (l01 > 1.0e-30) {
+        k += dot(n1 - n0, e01) / l01;
+    }
+    if (l12 > 1.0e-30) {
+        k += dot(n2 - n1, e12) / l12;
+    }
+    if (l20 > 1.0e-30) {
+        k += dot(n0 - n2, e20) / l20;
+    }
+    return select(-k, k, hit.frontFace) * (1.0 / 3.0);
+}
+
 ` : ''}fn rtSurface(hit: RtHit, ray: RtRay, want: u32) -> RtSurface {
     var s: RtSurface;
     s.geometricNormal = hit.normal;
@@ -285,7 +346,9 @@ fn rtUvFrame(n: vec3f, tu0: vec3f, bv0: vec3f, tu1: vec3f, bv1: vec3f) -> vec4f 
 #if RT_SURFACE_TEXFRAME
     s.uvDensity = 0.0;
     s.tangent = vec4f(1.0, 0.0, 0.0, 1.0);
-#endif
+${o.uvJacobian ? `    s.dpdu = vec3f(0.0);
+    s.dpdv = vec3f(0.0);
+` : ''}#endif
 ${o.tangents ? `    s.vertexTangent = vec4f(0.0, 0.0, 0.0, 1.0);
 ` : ''}${o.uvSets ? `    rtUv1 = vec4f(0.0, 0.0, 1.0, 0.0);
     rtUv1Frame = vec4f(1.0, 0.0, 0.0, 1.0);
@@ -385,7 +448,9 @@ ${o.uvs1 ? `        if ((mesh.z & RT_MESH_HAS_UVS1) != 0u) {
             let tu = (f1 * d2.y - f2 * d1.y) * inv;
             let bv = (f1 * d2.x - f2 * d1.x) * inv;
             s.tangent = vec4f(normalize(tu), select(1.0, -1.0, dot(cross(hit.normal, tu), bv) < 0.0));
-${o.uvSets && o.uvs1 ? `            if ((mesh.z & RT_MESH_HAS_UVS1) != 0u) {
+${o.uvJacobian ? `            s.dpdu = tu;
+            s.dpdv = -bv;
+` : ''}${o.uvSets && o.uvs1 ? `            if ((mesh.z & RT_MESH_HAS_UVS1) != 0u) {
                 let a1 = vec2f(rtSVertex(vbase, v0 + RT_SV_UV1), rtSVertex(vbase, v0 + RT_SV_UV1 + 1u));
                 let d11 = vec2f(rtSVertex(vbase, v1 + RT_SV_UV1), rtSVertex(vbase, v1 + RT_SV_UV1 + 1u)) - a1;
                 let d21 = vec2f(rtSVertex(vbase, v2 + RT_SV_UV1), rtSVertex(vbase, v2 + RT_SV_UV1 + 1u)) - a1;

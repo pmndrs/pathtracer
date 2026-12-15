@@ -26,7 +26,7 @@
  * Not yet (P3.3+): compaction, octant binning, material sorting, subgroup-aggregated appends. Refill and layers (P3.2) are the `PtwfConfig` variants of the
  * kernels: inline refill restarts a finished slot in the shade kernel, batch refill dispatches the camera kernel over the film from the args kernel's decision.
  */
-import { PT_ESCAPED_WGSL, ptCutoffWgsl, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptRisSelectWgsl, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
+import { PT_ESCAPED_WGSL, ptConeCurvatureAdd, ptCutoffWgsl, PT_LOD_TEX_BIAS, PT_MIS_WGSL, PT_PARAMS_WGSL, ptCommonHeadWgsl, ptLodSnippets, ptMaskIndirect, ptMaskShadow, ptRisSelectWgsl, ptShadowNeedsScene, ptShadowWeighted, ptShadowWeightWgsl, ptVisibleMaskedWgsl, resolveIntegratorOptions, type PtIntegratorOptions, type ResolvedIntegratorOptions } from '../integrator/integrator-wgsl.ts';
 import { PT_COUNTER, ptCountersWgsl, ptFrameAddWgsl, ptHookVertexExpr, ptHooksWgsl, ptHookWantsRadiance } from '../integrator/outputs-wgsl.ts';
 import { PT_RESTIR_OCT_WGSL, PT_RESTIR_SHADE_BINDING, PT_RESTIR_UNPACK_WGSL } from '../restir/restir-wgsl.ts';
 import { PT_RESTIR_GI_SHADE_BINDING, ptRestirGiShadeWgsl } from '../restir/restir-gi-wgsl.ts';
@@ -641,7 +641,8 @@ ${o.primary === 'vbuffer' ? `    var hit: RtHit;
 ${tex ? `        let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_UV | RT_SURF_TEXFRAME);
         let coneW = rtConeAt(RtCone(st.coneWidth, st.coneSpread), hit.t);
         let fp = select(0.0, coneW * surf.uvDensity / max(abs(dot(hit.normal, ray.direction)), 0.001)${wf.lodTexDepth !== undefined ? ` * select(1.0, ${PT_LOD_TEX_BIAS}, st.depth >= ${wf.lodTexDepth}u)` : ''}, PT_TEX_CONE);
-        let a = rtApplyMaterialTextures(m, surf.uv, fp);
+${o.texFilter?.aniso ? `        rtTexSetFootprint(coneW${wf.lodTexDepth !== undefined ? ` * select(1.0, ${PT_LOD_TEX_BIAS}, st.depth >= ${wf.lodTexDepth}u)` : ''}, hit.normal, ray.direction, surf.dpdu, surf.dpdv);
+` : ''}        let a = rtApplyMaterialTextures(m, surf.uv, fp);
 ` : `        let surf = rtSurface(hit, ray, RT_SURF_POSITION);
         let a = m;
 `}        if (!(${blend ? `(m.alphaMode == RT_ALPHA_MASK && a.opacity < a.alphaCutoff) || (m.alphaMode == RT_ALPHA_BLEND && ${blendRand} >= a.opacity)` : 'a.opacity < a.alphaCutoff'})) {
@@ -1327,7 +1328,8 @@ ${o.volumes?.mediumStack ? `    let enterV = dot(ray.direction, hit.normal) < 0.
 `}` : ''}${lodS.decl}${tex ? `    let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL | RT_SURF_UV | RT_SURF_TEXFRAME${aniso ? ' | RT_SURF_TANGENT' : ''});
     let coneW = rtConeAt(cone, hit.t);
     let fp = select(0.0, coneW * surf.uvDensity / max(abs(dot(hit.normal, ray.direction)), 0.001)${lodS.texBias}, PT_TEX_CONE);
-    let mat = ${spec ? 'ptSpecMaterial(' : ''}${o.mtlx ? 'ptMtlxApply(' : ''}rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, fp)${o.mtlx ? ', hit.material, surf.uv, surf.position, surf.shadingNormal, surf.tangent.xyz, fp)' : ''}${spec ? ', hit.material)' : ''};
+${o.texFilter?.aniso ? `    rtTexSetFootprint(coneW${lodS.texBias}, hit.normal, ray.direction, surf.dpdu, surf.dpdv);
+` : ''}    let mat = ${spec ? 'ptSpecMaterial(' : ''}${o.mtlx ? 'ptMtlxApply(' : ''}rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, fp)${o.mtlx ? ', hit.material, surf.uv, surf.position, surf.shadingNormal, surf.tangent.xyz, fp)' : ''}${spec ? ', hit.material)' : ''};
     var shadingN = surf.shadingNormal;
     if (mat.normalTexture != RT_TEXTURE_NONE) {
         let nr = rtTexRecord(mat.normalTexture);
@@ -1435,8 +1437,13 @@ ${end(5)}        return;
     beta = beta * s.f * (abs(s.wi.z) / s.pdf);
     specularBounce = (s.flags & PT_FLAG_DELTA) != 0u;
 ${emitMode && o.frameEmission === 'mirror' ? `    let nextImpure = !ptFramePureNext(!st.impure, specularBounce, bp.kind);
-` : ''}${tex ? `    cone = RtCone(coneW, cone.spread + select(PT_CONE_DIFFUSE_SPREAD, 0.0, specularBounce));
-` : ''}    if ((s.flags & PT_FLAG_TRANSMISSION) != 0u) {
+` : ''}${tex ? (o.texFilter?.curvature ? `    var coneAdd = PT_CONE_DIFFUSE_SPREAD;
+    if (specularBounce) {
+        coneAdd = ${ptConeCurvatureAdd('s.flags')};
+    }
+    cone = RtCone(coneW, max(cone.spread + coneAdd, 0.0));
+` : `    cone = RtCone(coneW, cone.spread + select(PT_CONE_DIFFUSE_SPREAD, 0.0, specularBounce));
+`) : ''}    if ((s.flags & PT_FLAG_TRANSMISSION) != 0u) {
         etaScale = etaScale * s.etap * s.etap;
 ${medium ? `        sigma = select(vec3f(0.0), ptMediumSigma(mat), wo.z > 0.0);
 ` : ''}    }

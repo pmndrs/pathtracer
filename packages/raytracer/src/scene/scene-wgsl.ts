@@ -56,6 +56,9 @@ export interface SceneWgslOptions {
   lightGuide?: boolean;
   /** Emit the texture arrays and lookups (needs `materials`). Bindings follow the buffers (two, or one packed): textures, then samplers (`rtSceneCopyLayoutEntries`). */
   textures?: TextureLayout | null;
+  /** Anisotropic texture lookups (tex-lod, V885-V889; needs `textures`, and `uvJacobian` surfaces): `'grad'` = `textureSampleGrad` (hardware anisotropy when the sampler has `maxAnisotropy`), `'taps'` = trilinear taps along the footprint's major axis (at most `texAnisoMax`, default 8). Default off. */
+  texAniso?: 'grad' | 'taps';
+  texAnisoMax?: number;
   /** Also emit the light tree walk (`light-tree.ts`: `rtSampleLightTree(u, p)`, `rtLightPmfTree(index, p)`; P2.35). Needs `lights`; the scene copy must be built with `lightSelection: 'tree'`. Default false. */
   lightTree?: boolean;
   /** `split`: `rtSceneTable` + `rtSceneData`; `packed` (default `DEFAULT_SCENE_PACKING`, D32): one `rtScene` binding; `shared` (issue #36): no binding of its own, the text reads the walk's `rtShared` buffer (declared with the walk, `walkPacking: 'shared'`). */
@@ -565,26 +568,30 @@ const EXT_APPLY = [
  * the slot's bucket. `table` (P1.4c2): no bindings; the bucket indexes a resource table (`getResource`), its sampler sits `buckets` entries later.
  * The `table` text needs the resource-table `enable` line first (`rtModuleWgsl` adds it).
  */
-export function rtTexturesWgsl(o: { group: number; firstBinding: number; layout: TextureLayout; packing?: SceneCopyBinding }): string {
+export function rtTexturesWgsl(o: { group: number; firstBinding: number; layout: TextureLayout; packing?: SceneCopyBinding; aniso?: 'grad' | 'taps'; anisoMax?: number }): string {
   const n = o.layout.buckets.length;
   const first = o.firstBinding + rtSceneBufferBindings(o.packing);
   const decls: string[] = [];
-  let lookup: string;
-  if (o.layout.binding === 'table') {
-    // A `getResource` of the wrong type returns a default resource (no error): every bucket is inserted as a '2d-array' view, even with one layer.
-    lookup = `    return textureSampleLevel(getResource<texture_2d_array<f32>>(r.x), getResource<sampler>(${n}u + r.x), uv, i32(r.y), lod);`;
-  } else {
-    for (let i = 0; i < n; i++) decls.push(`@group(${o.group}) @binding(${first + i}) var rtTex${i}: texture_2d_array<f32>;`);
-    for (let i = 0; i < n; i++) decls.push(`@group(${o.group}) @binding(${first + n + i}) var rtSmp${i}: sampler;`);
-    const cases = Array.from({ length: n }, (_, i) => `        case ${i}u: {\n            return textureSampleLevel(rtTex${i}, rtSmp${i}, uv, layer, lod);\n        }`).join('\n');
-    lookup = `    let layer = i32(r.y);
+  // `mk('textureSampleLevel', 'lod')` is the single-tap lookup; `mk('textureSampleGrad', 'g.xy, g.zw')` the hardware-anisotropic one (tex-lod).
+  const mk = (fn: string, extra: string): string => {
+    if (o.layout.binding === 'table') {
+      // A `getResource` of the wrong type returns a default resource (no error): every bucket is inserted as a '2d-array' view, even with one layer.
+      return `    return ${fn}(getResource<texture_2d_array<f32>>(r.x), getResource<sampler>(${n}u + r.x), uv, i32(r.y), ${extra});`;
+    }
+    const cases = Array.from({ length: n }, (_, i) => `        case ${i}u: {\n            return ${fn}(rtTex${i}, rtSmp${i}, uv, layer, ${extra});\n        }`).join('\n');
+    return `    let layer = i32(r.y);
     switch (r.x) {
 ${cases}
         default: {
             return vec4f(1.0);
         }
     }`;
+  };
+  if (o.layout.binding !== 'table') {
+    for (let i = 0; i < n; i++) decls.push(`@group(${o.group}) @binding(${first + i}) var rtTex${i}: texture_2d_array<f32>;`);
+    for (let i = 0; i < n; i++) decls.push(`@group(${o.group}) @binding(${first + n + i}) var rtSmp${i}: sampler;`);
   }
+  const lookup = mk('textureSampleLevel', 'lod');
   // P1.4c1: with uv transforms a slot is three vec4u (base record, then the 2x3 matrix, then (m4 m5, magnification, flags)); `rtTexRecord` returns the base record
   // with the table index of the matrix in `.w` (the mip count, which no shader code reads), so every caller keeps passing the record it got.
   const xf = !!o.layout.transforms;
@@ -636,7 +643,96 @@ fn rtTexUv(r: vec4u, uv: vec2f) -> vec2f {
     }
 `;
   let sampleFn: string;
-  if (sets) {
+  const aniso = o.aniso;
+  if (aniso) {
+    // tex-lod (V885-V889): an elliptical footprint. `rtTexGrad` = (major, minor) uv-space axes of the current hit's footprint (`rtTexSetFootprint`, called where the
+    // cone width is known; zero = none). `lod` (the isotropic level of the same footprint) <= 0 marks a level-0 lookup (a footprint within a texel, or the cutout test at fp 0):
+    // plain single tap, as without the option.
+    const gradFn = `fn rtTexFetchGrad(r: vec4u, uv: vec2f, g: vec4f) -> vec4f {
+${mk('textureSampleGrad', 'g.xy, g.zw')}
+}
+
+fn rtTexFetchA(r: vec4u, uv: vec2f, lod: f32, g: vec4f) -> vec4f {
+    if (lod <= 0.0 || dot(g, g) == 0.0) {
+        return rtTexFetch(r, uv, lod);
+    }
+    return rtTexFetchGrad(r, uv, g);
+}`;
+    const tapMax = Math.max(1, Math.min(32, Math.floor(o.anisoMax ?? 8)));
+    const tapsFn = `fn rtTexFetchA(r: vec4u, uv: vec2f, lod: f32, g: vec4f) -> vec4f {
+    let wh = vec2f(f32(r.z & 0xffffu), f32(r.z >> 16u));
+    let lx = length(g.xy * wh);
+    let ly = length(g.zw * wh);
+    let pmax = max(lx, ly);
+    if (lod <= 0.0) {
+        return rtTexFetch(r, uv, lod);
+    }
+    if (!(pmax > 1.0)) {
+        return rtTexFetch(r, uv, 0.0);
+    }
+    let pmin = max(min(lx, ly), 1.0e-6);
+    let n = clamp(ceil(pmax / pmin), 1.0, ${tapMax}.0);
+    let l = log2(max(max(pmax / n, pmin), 1.0));
+    let major = select(g.zw, g.xy, lx >= ly);
+    let count = u32(n);
+    var acc = vec4f(0.0);
+    for (var i = 0u; i < ${tapMax}u; i++) {
+        if (i >= count) {
+            break;
+        }
+        acc += rtTexFetch(r, uv + major * ((f32(i) + 0.5) / n - 0.5), l);
+    }
+    return acc / n;
+}`;
+    const setUv = sets ? `    var uv = select(uvMesh, rtUv1.xy, (r.w & 0x80000000u) != 0u);\n    var g = select(rtTexGrad, rtTexGrad * rtUv1.z, (r.w & 0x80000000u) != 0u);\n` : `    var uv = uvMesh;\n    var g = rtTexGrad;\n`;
+    const gradXf = xf ? `fn rtTexGradXf(r: vec4u, g: vec4f) -> vec4f {
+    let a = bitcast<vec4f>(rtSceneTable[${widx}]);
+    let b = bitcast<vec4f>(rtSceneTable[${widx1}]);
+    return vec4f(a.x * g.x + a.y * g.y, a.w * g.x + b.x * g.y, a.x * g.z + a.y * g.w, a.w * g.z + b.x * g.w);
+}
+
+` : '';
+    sampleFn = `${sets ? 'var<private> rtUv1: vec4f;\nvar<private> rtUv1Frame: vec4f;\n' : ''}var<private> rtTexGrad: vec4f;
+
+fn rtTexFetch(r: vec4u, uv: vec2f, lod: f32) -> vec4f {
+${lookup}
+}
+
+${aniso === 'grad' ? gradFn : tapsFn}
+
+${gradXf}fn rtTexSampleRecord(r: vec4u, uvMesh: vec2f, lod: f32) -> vec4f {
+${setUv}${xf ? '    uv = rtTexUv(r, uv);\n    g = rtTexGradXf(r, g);\n' : ''}    var t = rtTexFetchA(r, uv, lod, g);
+${xf ? xfNormal : ''}${sets ? set1Normal : ''}    return t;
+}
+
+// The footprint of a ray cone of width w (metres, across the ray) at a hit with geometric normal n and ray direction d: an ellipse with the minor axis w across the
+// ray's trace on the surface and the major one w / |cos| along it (Akenine-Moller et al. 2021). The two axes go through the inverse of the triangle's uv map
+// (dpdu, dpdv: world, in the triangle's plane); twin: coneFootprintUv in scene/texture.ts. A degenerate uv map leaves the footprint empty (isotropic lookup).
+fn rtTexSetFootprint(w: f32, n: vec3f, d: vec3f, dpdu: vec3f, dpdv: vec3f) {
+    let nd = dot(n, d);
+    var a = d - n * nd;
+    let al = dot(a, a);
+    if (al > 1.0e-12) {
+        a = a * inverseSqrt(al);
+    } else {
+        a = normalize(dpdu);
+    }
+    let axisMajor = a * (w / max(abs(nd), 0.001));
+    let axisMinor = cross(n, a) * w;
+    let g11 = dot(dpdu, dpdu);
+    let g12 = dot(dpdu, dpdv);
+    let g22 = dot(dpdv, dpdv);
+    let det = g11 * g22 - g12 * g12;
+    if (!(abs(det) > 1.0e-30)) {
+        rtTexGrad = vec4f(0.0);
+        return;
+    }
+    let inv = 1.0 / det;
+    let m1 = vec2f(dot(axisMajor, dpdu), dot(axisMajor, dpdv));
+    let m2 = vec2f(dot(axisMinor, dpdu), dot(axisMinor, dpdv));
+    rtTexGrad = vec4f((g22 * m1.x - g12 * m1.y) * inv, (g11 * m1.y - g12 * m1.x) * inv, (g22 * m2.x - g12 * m2.y) * inv, (g11 * m2.y - g12 * m2.x) * inv);
+}`;
+  } else if (sets) {
     sampleFn = `var<private> rtUv1: vec4f;
 var<private> rtUv1Frame: vec4f;
 
@@ -732,7 +828,7 @@ export function rtSceneWgsl(o: SceneWgslOptions): string {
   if ((o.lights ?? true) && o.lightTree) source += rtLightTreeWgsl();
   if (o.textures) {
     if (!(o.materials ?? true)) throw new Error('rtSceneWgsl: textures need materials');
-    source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.packing ? { packing: o.packing } : {}) });
+    source += rtTexturesWgsl({ group: o.group, firstBinding: o.firstBinding, layout: o.textures, ...(o.texAniso ? { aniso: o.texAniso, ...(o.texAnisoMax ? { anisoMax: o.texAnisoMax } : {}) } : {}), ...(o.packing ? { packing: o.packing } : {}) });
   }
   return rtApplyScenePacking(source, o.packing ?? DEFAULT_SCENE_PACKING);
 }

@@ -137,6 +137,7 @@ describe('ReSTIR DI G-buffer (P4.2c)', () => {
     // P1.4c1: the G-buffer stores one uv per pixel, so a texture that reads the second uv set is refused.
     const bucket = { width: 4, height: 4, colorSpace: 'srgb' as const, wrap: 'repeat' as const, layers: 1, mipLevels: 3 };
     expect(ptRestirUnsupported({ integrator: { restir: {} }, textures: { buckets: [bucket] } })).toBeNull();
+    expect(ptRestirUnsupported({ integrator: { restir: {}, textures: true, textureLod: 'cone', textureFilter: { curvature: true } }, textures: { buckets: [bucket] } })).toMatch(/textureFilter|texture filter|footprint/i);
     expect(ptRestirUnsupported({ integrator: { restir: {} }, textures: { buckets: [bucket], uvSets: true } })).toMatch(/second uv set/);
     const base = { mix: true, thin: true, layered: true, medium: true };
     expect(ptRestirUnsupported({ integrator: { restir: {}, materials: { features: base, layered: { layering: 'albedo' } } } })).toBeNull();

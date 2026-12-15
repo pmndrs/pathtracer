@@ -131,6 +131,8 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   guideBuckets?: number;
   /** `textureLod: 'cone'` only: scale of the ray cone's starting spread. `'auto'` (default) = pbrt-v4's `max(1/8, 1/sqrt(spp))` of the render's spp; or a number (1 = a full pixel). */
   textureConeScale?: number | 'auto';
+  /** `textureLod: 'cone'` only (issue #52, V885-V889): `curvature` widens the cone after curved specular reflectors, `aniso` filters an ellipse (`'grad'` = hardware `textureSampleGrad` with a max-anisotropy sampler, `'taps'` = trilinear taps along the major axis, `anisoMax` taps / ratio). Page args `pt_tex_curvature=1`, `pt_tex_aniso=grad|taps`, `pt_tex_aniso_max=N`. Off by default (kernels stay byte-identical). */
+  textureFilter?: { curvature?: boolean; aniso?: 'grad' | 'taps'; anisoMax?: number };
   /**
    * OpenPBR layering (P2.21; only scenes with an `openpbr` material read these). `layering` default `'stochastic'`, pbrt's `coateddiffuse` walk,
    * the reference mode (the class B scenes agree with the reference only this way: `albedo` OpenPBR scaling is ~0.2 brighter on a bright
@@ -450,6 +452,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.coatColor ? { coatColor: true } : {}),
         ...(settings.f82 ? { f82: true } : {}),
         ...(settings.textureLod === 'cone' ? { textureConeScale: settings.textureConeScale ?? 'auto' } : {}),
+        ...(settings.textureFilter ? { textureFilter: JSON.stringify(settings.textureFilter) } : {}),
       },
     };
   }
@@ -542,7 +545,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     const textureOptions = { ...(this.settings.mips === 'cpu' ? { mips: 'cpu' as const } : {}), ...(this.settings.textureBinding === 'table' ? { binding: 'table' as const } : {}) };
     const copy = buildSceneCopy({ ...input, options: { ...input.options, ...(Object.keys(textureOptions).length ? { textures: { ...input.options?.textures, ...textureOptions } } : {}), ...(this.settings.lightSelection ? { lightSelection: this.settings.lightSelection } : {}), ...(this.settings.envSampling === 'compensated' ? { envCompensated: true } : {}), ...(this.settings.lightSampler === 'guide' ? { lightSampler: 'guide' as const, ...(this.settings.guideBuckets ? { guideBuckets: this.settings.guideBuckets } : {}) } : {}), ...(this.settings.lightSelection === 'grid' && this.settings.lightGridOptions ? { lightGrid: this.settings.lightGridOptions } : {}), ...(this.settings.texEmitters && this.settings.texEmitters !== 'off' ? { texturedEmitters: this.settings.texEmitters, ...(this.settings.texEmitterGrid ? { texturedEmitterGrid: this.settings.texEmitterGrid } : {}) } : {}), ...(this.settings.envSampler ? { envSampler: this.settings.envSampler } : {}), surface: { ...input.options?.surface, positions: (this.settings.positions ?? 'barycentric') === 'barycentric' } } });
     this.packing = this.settings.sceneChunkLog2 !== undefined ? chooseSceneCopyPacking(device, copy, { chunkWordsLog2: this.settings.sceneChunkLog2, ...(this.settings.scenePacking ? { base: this.settings.scenePacking } : {}) }) : this.settings.scenePacking;
-    this.sceneBuffers = uploadSceneCopy(device, copy, { label: `${scene.name} scene`, ...(this.packing ? { packing: this.packing } : {}) });
+    this.sceneBuffers = uploadSceneCopy(device, copy, { label: `${scene.name} scene`, ...(this.packing ? { packing: this.packing } : {}), ...(this.settings.textureFilter?.aniso === 'grad' ? { textureAnisotropy: 16 } : {}) });
     this.lastLoad = { caps, copy, input };
     const loadMs = performance.now() - t0;
 
