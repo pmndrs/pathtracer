@@ -1,0 +1,35 @@
+# V7.7b (#27): luminanceWeightFloor A/B on the rest plane (pmndrs/denoiser#77, SVGF a-trous weight = max(exp(-|dL|/denom), floor)). Static camera, split chain (svgf-split), 4 hashed seeds (lowbias32 of 31000..31003: 242797594, 858264787, 1837798297, 607353913), frames 4/16/64, fog + WDAS cloud, our own 2048 spp reference rendered in this run (upload=1), load ~4 (quality only, best effort, --no-lock).
+# Control: Denoiser origin/main (no option) and the floor build with no dn= read the SAME per-seed metrics as floor 0 (max |diff| 0.0 over 48 metrics): the option is a no-op at 0.
+# Floor 0 here reads darker than V7.7's default (fog f64 -2.14% vs -1.40%, cloud -2.39% vs -2.0%) with the same seeds: V7.7 ran against the maintainer's Denoiser checkout (branch sprint/realtime-mac) and its own reference (seed 4242); this run uses Denoiser origin/main and a fresh reference. Compare floors only within this file.
+
+| floor | scene | frame | relMSE | relBias % (sd) | relMSE vs 0 |
+| 0 | fog | 4 | 0.00771 | -4.75 (0.55, n=4) | 1.00x |
+| 0 | fog | 16 | 0.00362 | -2.64 (0.55, n=4) | 1.00x |
+| 0 | fog | 64 | 0.00332 | -2.14 (0.52, n=4) | 1.00x |
+| 0 | cloud | 4 | 0.00959 | -4.84 (0.16, n=4) | 1.00x |
+| 0 | cloud | 16 | 0.00592 | -2.92 (0.17, n=4) | 1.00x |
+| 0 | cloud | 64 | 0.00564 | -2.39 (0.21, n=4) | 1.00x |
+| 0.05 | fog | 4 | 0.00770 | -4.74 (0.55, n=4) | 1.00x |
+| 0.05 | fog | 16 | 0.00362 | -2.64 (0.55, n=4) | 1.00x |
+| 0.05 | fog | 64 | 0.00332 | -2.13 (0.52, n=4) | 1.00x |
+| 0.05 | cloud | 4 | 0.01145 | -4.90 (0.16, n=4) | 1.19x |
+| 0.05 | cloud | 16 | 0.00740 | -2.91 (0.17, n=4) | 1.25x |
+| 0.05 | cloud | 64 | 0.00703 | -2.37 (0.21, n=4) | 1.25x |
+| 0.1 | fog | 4 | 0.00768 | -4.72 (0.55, n=4) | 1.00x |
+| 0.1 | fog | 16 | 0.00362 | -2.62 (0.55, n=4) | 1.00x |
+| 0.1 | fog | 64 | 0.00333 | -2.12 (0.53, n=4) | 1.00x |
+| 0.1 | cloud | 4 | 0.01432 | -4.87 (0.16, n=4) | 1.49x |
+| 0.1 | cloud | 16 | 0.00995 | -2.85 (0.18, n=4) | 1.68x |
+| 0.1 | cloud | 64 | 0.00946 | -2.30 (0.22, n=4) | 1.68x |
+| 0.2 | fog | 4 | 0.00768 | -4.65 (0.55, n=4) | 1.00x |
+| 0.2 | fog | 16 | 0.00366 | -2.56 (0.55, n=4) | 1.01x |
+| 0.2 | fog | 64 | 0.00337 | -2.06 (0.53, n=4) | 1.01x |
+| 0.2 | cloud | 4 | 0.02081 | -4.69 (0.16, n=4) | 2.17x |
+| 0.2 | cloud | 16 | 0.01628 | -2.67 (0.19, n=4) | 2.75x |
+| 0.2 | cloud | 64 | 0.01569 | -2.12 (0.22, n=4) | 2.78x |
+| 0.3 | fog | 4 | 0.00771 | -4.56 (0.55, n=4) | 1.00x |
+| 0.3 | fog | 16 | 0.00373 | -2.48 (0.55, n=4) | 1.03x |
+| 0.3 | fog | 64 | 0.00345 | -1.97 (0.52, n=4) | 1.04x |
+| 0.3 | cloud | 4 | 0.02624 | -4.49 (0.16, n=4) | 2.74x |
+| 0.3 | cloud | 16 | 0.02204 | -2.47 (0.19, n=4) | 3.72x |
+| 0.3 | cloud | 64 | 0.02147 | -1.92 (0.22, n=4) | 3.80x |
