@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PT_VOLUME_OUTPUT_VEC4, type PtVolumeOptions, type PtVolumeOutputs } from '../volume/volume.ts';
 import { resolveIntegratorOptions } from './integrator-wgsl.ts';
 import { ptMegakernelBuild } from './megakernel.ts';
-import { PT_TILE, ptCapBudgets, ptRenderAllocatedTiled, ptTileBudgets, ptTileCompactSim, ptTileCompactWgsl, ptTileGrid, ptTileTable, ptTileTailVec4, type PtTileKernel } from './tiles.ts';
+import { PT_TILE, ptCapBudgets, ptRenderAllocatedTiled, ptTileBudgets, ptTileCompactSim, ptTileCompactSplitSim, ptTileCompactWgsl, ptTileGrid, ptTileReduceWgsl, ptTileSplits, ptTileTable, ptTileTailVec4, type PtTileKernel } from './tiles.ts';
 
 const caps = buildCaps({ features: new Set(['subgroups', 'shader-f16', 'timestamp-query']), limits: {} }, new Set());
 const layout = { normals: true, uvs: false, positions: true };
@@ -136,5 +136,75 @@ describe('ptRenderAllocatedTiled (driver with a fake kernel)', () => {
     const seeds = k.log.filter((l) => l.startsWith('restart ')).map((l) => l.slice(8));
     expect(new Set(seeds).size).toBe(2);
     expect(seeds[1]).toBe('123');
+  });
+});
+
+describe('V875 tile split', () => {
+  const plain = build({ adaptive: true, tiles: true });
+
+  it('off by default: the tile kernel text is unchanged; the option needs tiles and a power-of-two max', () => {
+    expect(build({ adaptive: true, tiles: true, tileSplit: undefined })).toBe(plain);
+    expect(() => resolveIntegratorOptions({ volumes: volumes({ adaptive: true, tileSplit: { mode: 'slices', max: 4 } }) } as never)).toThrow(/tileSplit needs/);
+    expect(() => resolveIntegratorOptions({ volumes: volumes({ adaptive: true, tiles: true, tileSplit: { mode: 'slices', max: 3 } }) } as never)).toThrow(/2, 4 or 8/);
+    expect(() => resolveIntegratorOptions({ volumes: volumes({ adaptive: true, tiles: true, tileSplit: { mode: 'x', max: 4 } }) } as never)).toThrow(/slices. or .lanes/);
+    expect(plain).not.toContain('ptSplitA');
+  });
+
+  it('kernel text: slices writes its own slice, lanes reduces in workgroup memory', () => {
+    const sl = build({ adaptive: true, tiles: true, tileSplit: { mode: 'slices', max: 4 } }).replace(/\s+/g, '');
+    expect(sl).toContain('ptPath(id.xy,dims.z*splitK+slice)');
+    expect(sl).toContain(`select(0u,(${1 + PT_VOLUME_OUTPUT_VEC4}u*pxCount+tileCount*5u)+(slice-1u)*${1 + PT_VOLUME_OUTPUT_VEC4}u*pxCount,slice>0u)`);
+    expect(sl).not.toContain('workgroupBarrier');
+    const ln = build({ adaptive: true, tiles: true, tileSplit: { mode: 'lanes', max: 4 } }).replace(/\s+/g, '');
+    expect(ln).toContain('var<workgroup>ptSplitA:array<vec4f,64>');
+    expect(ln).toContain('ptPath(id.xy,dims.z*splitK+lane)');
+    expect(ln).toContain('workgroupBarrier()');
+  });
+
+  it('tail size and tile splits (power of two, passes multiple of step, never fewer samples than asked)', () => {
+    expect(ptTileTailVec4(64, 64)).toBe(128);
+    expect(ptTileTailVec4(64, 64, { mode: 'lanes', max: 4 })).toBe(64 * 5);
+    expect(ptTileTailVec4(64, 64, { mode: 'slices', max: 4 })).toBe(64 * 5 + 3 * 4 * 4096);
+    const b = Float32Array.from([0, 16, 64, 160, 512]);
+    const { splits, passes } = ptTileSplits(b, 16, { max: 4 }); // target = 512 / 4 = 128
+    expect(Array.from(splits)).toEqual([1, 1, 1, 2, 4]);
+    expect(Array.from(passes)).toEqual([0, 16, 64, 80, 128]);
+    for (let i = 0; i < b.length; i++) expect((passes[i] as number) * (splits[i] as number)).toBeGreaterThanOrEqual(b[i] as number);
+    expect(Array.from(ptTileSplits(b, 16, { max: 4, targetPasses: 32 }).splits)).toEqual([1, 1, 2, 4, 4]);
+    expect(Array.from(ptTileSplits(b, 16, { max: 1 }).passes)).toEqual([0, 16, 64, 160, 512]);
+  });
+
+  it('split compaction twin: K entries per live tile, K = 1 equals the plain list', () => {
+    const t = ptTileTable([32, 0, 16], [4, 0, 1]);
+    const r = ptTileCompactSplitSim(t, 16);
+    expect(r.entries).toEqual([[0, 0], [0, 1], [0, 2], [0, 3], [2, 0]]);
+    expect(r.table[1]).toBe(16);
+    expect(r.table[2]).toBe(4); // K is kept
+    const ones = ptTileCompactSplitSim(ptTileTable([16, 32]), 16);
+    expect(ones.entries.map((e) => e[0])).toEqual(ptTileCompactSim(ptTileTable([16, 32]), 16).live);
+  });
+
+  it('compaction and reduction kernel text', () => {
+    expect(ptTileCompactWgsl(64, 64, 16)).not.toContain('kk');
+    const c = ptTileCompactWgsl(64, 64, 16, { mode: 'lanes', max: 4 });
+    expect(c).toContain('atomicAdd(&live, kk)');
+    expect(c).toContain('e.z');
+    const r = ptTileReduceWgsl(64, 64, { mode: 'slices', max: 4 });
+    expect(r).toContain(`const SLICES = ${4 * 4096 + 64 * 5}u;`);
+    expect(r).toContain(`const BASE = ${4 * 4096}u;`);
+  });
+
+  it('the driver writes passes and splits, and runs the largest pass count', async () => {
+    const w = 32, h = 32;
+    const writes: Array<[number[], number[] | undefined]> = [];
+    const k = fakeKernel(w, h, (x, y) => (x < 8 && y < 8 ? 4 : 1));
+    const wrap: PtTileKernel = { ...k, restart: k.restart, read: k.read, runTiles: k.runTiles, writeTileBudgets(b, sp) { writes.push([Array.from(b), sp ? Array.from(sp) : undefined]); k.writeTileBudgets(b); } };
+    const r = await ptRenderAllocatedTiled(wrap, w, h, { pixelRelSe: { below: 0.1, quantile: 0.99 }, pilotSamples: 32, minSamples: 16, maxSamples: 4096, firstBatch: 16, seed: 7, split: { max: 4 } });
+    const last = writes[writes.length - 1] as [number[], number[]];
+    expect(last[1][0]).toBe(4); // the hot tile (1600 samples) is split 4 ways: 400 passes -> 400 (multiple of 16 is 400)
+    expect(last[0][0]).toBe(400);
+    expect(last[1].slice(1).every((v) => v === 1 || v === 2 || v === 4)).toBe(true);
+    expect(r.tiles.maxPasses).toBe(400);
+    expect(r.tiles.pixelSamples).toBeGreaterThanOrEqual(1600 * 64);
   });
 });

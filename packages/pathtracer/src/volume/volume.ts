@@ -197,6 +197,14 @@ export interface PtVolumeOptions {
    */
   tiles?: boolean;
   /**
+   * V875 (megakernel, needs `tiles`): split a hot tile's remaining budget over `max` times more GPU threads, so a pass costs less latency (issue #22). A tile with K <= `max` (a power of two) gets
+   * K x 64 paths per pass: every pixel takes K samples per pass (sample index `pass * K + j`), so the tile needs budget / K passes. `mode: 'slices'` (option a) runs K workgroups per tile that each take
+   * one sample of all 64 pixels and write their own accumulator slice (WGSL has no f32 atomics); `PtMegakernel.runTiles` sums the slices in one reduction dispatch before a read. `mode: 'lanes'` (option b)
+   * runs K workgroups per tile of 64 / K pixels x K samples each and reduces the K samples of a pixel in workgroup memory (no slices, no reduction dispatch). K per tile comes from the tile table
+   * (`ptTileSplits`); K = 1 everywhere equals the plain tile kernel per pixel. Default off: the kernel text is unchanged. Refuses `walkTripBudget`.
+   */
+  tileSplit?: { mode: 'slices' | 'lanes'; max: number };
+  /**
    * V4.2 (megakernel only): forced in-scatter next-event estimation in HOMOGENEOUS media (grid media are left alone). Every free-flight segment in a homogeneous medium adds one light
    * sample at a distance drawn from the truncated exponential on the segment, and a real collision of that segment no longer samples a light itself (the estimate is replaced, not
    * added): unbiased, and in thin media (most rays never scatter) it turns god rays from noise into a smooth estimate. Derivation and twin: `volume/forced-wgsl.ts`. Needs `nee`;

@@ -37,6 +37,9 @@ try {
     maxSamples: args.bias === '1' || args.skipbase === '1' ? 64 : numberArg(args, 'max', 16384),
     firstBatch: numberArg(args, 'first', 64),
   };
+  // V875 (issue #22): `split=slices|lanes` builds the tile kernels with `volumes.tileSplit` (`splitmax` 2 | 4 | 8, default 4) and the tiled renders split hot tiles (`splittarget` = passes a split tile should need at most).
+  const splitArg = args.split === 'slices' || args.split === 'lanes' ? { mode: args.split, max: numberArg(args, 'splitmax', 4) } : undefined;
+  const splitRun = splitArg ? { split: { max: splitArg.max, ...(args.splittarget ? { targetPasses: numberArg(args, 'splittarget', 0) } : {}) } } : {};
   const kernel = await adapter.createKernel();
   const t0 = performance.now();
   const r = await kernel.renderUntil(target);
@@ -167,7 +170,7 @@ try {
     if (pixel <= 0) throw new Error('tiles=1 needs pixel=<target>');
     const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
     const ak = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true } } as never });
-    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true, ...(splitArg ? { tileSplit: splitArg } : {}) } } as never });
     const px = o.width * o.height, seeds = numberArg(args, 'seeds', 3), uni = numberArg(args, 'uni', 256), q = { below: pixel, quantile: numberArg(args, 'pixelq', 0.99) };
     const hs = (v: number) => { let x = v >>> 0; x = Math.imul(x ^ (x >>> 16), 0x7feb352d); x = Math.imul(x ^ (x >>> 15), 0x846ca68b); return (x ^ (x >>> 16)) >>> 0; };
     const opts = { pixelRelSe: q, pilotSamples: numberArg(args, 'pilot', 64), minSamples: numberArg(args, 'amin', 16), maxSamples: numberArg(args, 'max', 4096), firstBatch: numberArg(args, 'agrid', 16), budgetScale: numberArg(args, 'budgetscale', 1) };
@@ -184,7 +187,7 @@ try {
           m.a = { ms: performance.now() - t, spp: a.totalWithPilot / px, p99: ptStopMeasure(a.outputs, { pixelRelSe: q }).pixelRelSe, mean: ptStopMeasure(a.outputs, { pixelRelSe: q }).meanRelSe };
         } else if (kind === 't') {
           await tk.restartFresh(hs(1 + k));
-          const a = await tk.renderAllocatedTiled({ ...opts, seed: hs(5000 + k), tileQuantile: numberArg(args, 'tileq', 1), ...(args.capq ? { capQuantile: numberArg(args, 'capq', 0.99) } : {}) });
+          const a = await tk.renderAllocatedTiled({ ...opts, seed: hs(5000 + k), tileQuantile: numberArg(args, 'tileq', 1), ...splitRun, ...(args.capq ? { capQuantile: numberArg(args, 'capq', 0.99) } : {}) });
           m.t = { ms: performance.now() - t, spp: a.totalWithPilot / px, p99: ptStopMeasure(a.outputs, { pixelRelSe: q }).pixelRelSe, mean: ptStopMeasure(a.outputs, { pixelRelSe: q }).meanRelSe };
           acc.tilePix += a.tiles.pixelSamples / px + opts.pilotSamples; acc.pilotMs += a.phases.pilotMs; acc.renderMs += a.phases.renderMs; acc.readMs += a.phases.readMs;
         } else {
@@ -207,7 +210,7 @@ try {
     // V810 per-pixel check: a uniform render through the tile list (every tile `n` samples, same seed) must equal the plain adaptive kernel's uniform render per pixel (same sample indices, same pixels).
     const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
     const ak = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true } } as never });
-    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true, ...(splitArg ? { tileSplit: splitArg } : {}) } } as never });
     const n = numberArg(args, 'n', 32), px = o.width * o.height;
     await ak.restartFresh(77);
     const ur = await ak.renderUntil({ pixelRelSe: { below: 0 }, firstBatch: n, maxSamples: n });
@@ -221,10 +224,58 @@ try {
     Object.assign(metrics, { tilecheck_max_rel: maxRel, tilecheck_values_differing: differing, tilecheck_values: px * 3, tilecheck_bad_counts: countBad });
     console.log(`tilecheck n=${n}: max rel diff ${maxRel}, ${differing}/${px * 3} values differ, ${countBad} pixels with a wrong sample count`);
   }
+  if (args.splitcheck === '1') {
+    // V875 per-pixel check: for every K up to `splitmax`, a uniform render of n samples through the split kernel (n / K passes, K slices or lanes per tile) against the plain adaptive kernel's n samples (same seed, same
+    // sample indices per pixel). Only the f32 summation order may differ; K = 1 must equal the plain tile kernel bit for bit.
+    if (!splitArg) throw new Error('splitcheck=1 needs split=slices|lanes');
+    const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
+    const ak = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true, tileSplit: splitArg } } as never });
+    const n = numberArg(args, 'n', 32), step = numberArg(args, 'step', 4), px = o.width * o.height, tn = Math.ceil(o.width / 8) * Math.ceil(o.height / 8);
+    await ak.restartFresh(77);
+    const ur = await ak.renderUntil({ pixelRelSe: { below: 0 }, firstBatch: n, maxSamples: n });
+    for (let K = 1; K <= splitArg.max; K *= 2) {
+      await tk.restartFresh(77);
+      tk.writeTileBudgets(new Float32Array(tn).fill(n / K), new Float32Array(tn).fill(K));
+      await tk.runTiles(n / K, Math.min(step, n / K));
+      const tr = await tk.readVolumeOutputs();
+      let maxRel = 0, differing = 0, countBad = 0, maxRelStd = 0, maxRelO = 0;
+      for (let i = 0; i < px * 3; i++) {
+        const a = ur.outputs.radiance[i] as number, b = tr.radiance[i] as number; const d = Math.abs(a - b) / Math.max(1e-6, Math.abs(a)); if (d > 0) differing++; if (d > maxRel) maxRel = d;
+        const sa = ur.outputs.stdError[i] as number, sb = tr.stdError[i] as number; maxRelStd = Math.max(maxRelStd, Math.abs(sa - sb) / Math.max(1e-3, Math.abs(a))); // stderr relative to the pixel's mean (a zero-variance pixel's m2 - mean^2 is f32 cancellation noise in either order)
+        const oa = ur.outputs.order01[i] as number, ob = tr.order01[i] as number; maxRelO = Math.max(maxRelO, Math.abs(oa - ob) / Math.max(1e-6, Math.abs(oa)));
+      }
+      for (let i = 0; i < px; i++) if (tr.sampleCount[i] !== n) countBad++;
+      let tMax = 0; for (let i = 0; i < px; i++) tMax = Math.max(tMax, Math.abs((ur.outputs.transmittance[i] as number) - (tr.transmittance[i] as number)), Math.abs((ur.outputs.scatterFraction[i] as number) - (tr.scatterFraction[i] as number)));
+      Object.assign(metrics, { [`splitcheck_k${K}_max_rel`]: maxRel, [`splitcheck_k${K}_values_differing`]: differing, [`splitcheck_k${K}_bad_counts`]: countBad, [`splitcheck_k${K}_max_rel_stderr`]: maxRelStd, [`splitcheck_k${K}_max_rel_order01`]: maxRelO, [`splitcheck_k${K}_max_abs_transmittance_scatter`]: tMax });
+      console.log(`splitcheck ${splitArg.mode} K=${K} n=${n}: max rel diff ${maxRel} (${differing}/${px * 3} values), stderr ${maxRelStd}, order01 ${maxRelO}, T/scatter abs ${tMax}, wrong counts ${countBad}`);
+    }
+    Object.assign(metrics, { splitcheck_values: px * 3 });
+  }
+  if (args.splitlat === '1') {
+    // V875 pass latency: ONE hot tile (the film's centre) with a budget of n samples per pixel, run as n passes (K = 1) or n / K passes of K slices / lanes. Wall time of the whole run (no readback), best of `reps`;
+    // `all` = every tile hot (the film saturated: splitting should gain nothing there). Also the corner tile (cold). The same samples are traced in every K.
+    if (!splitArg) throw new Error('splitlat=1 needs split=slices|lanes');
+    const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true, tileSplit: splitArg } } as never });
+    const tx = Math.ceil(o.width / 8), ty = Math.ceil(o.height / 8), n = numberArg(args, 'n', 64), reps = numberArg(args, 'reps', 5), step = numberArg(args, 'step', 4);
+    const centre = Math.floor(ty / 2) * tx + Math.floor(tx / 2);
+    const res: Record<string, number[]> = {};
+    for (let r = 0; r < reps; r++) for (const which of ['centre', 'all'] as const) for (let K = 1; K <= splitArg.max; K *= 2) {
+      await tk.restartFresh(9 + r);
+      tk.writeTileBudgets(Float32Array.from({ length: tx * ty }, (_, i) => (which === 'all' || i === centre ? n / K : 0)), Float32Array.from({ length: tx * ty }, () => K));
+      const t = performance.now();
+      await tk.runTiles(n / K, Math.min(step, n / K));
+      await tk.readVolumeOutputs();
+      (res[`${which}_k${K}`] ??= []).push(performance.now() - t);
+    }
+    for (const [name, v] of Object.entries(res)) { v.sort((a, b) => a - b); metrics[`splitlat_${name}_ms_min`] = v[0]!; metrics[`splitlat_${name}_ms_med`] = v[Math.floor(v.length / 2)]!; }
+    console.log(`splitlat ${splitArg.mode} n=${n} (ms for n samples per pixel of the hot tile(s), incl. one readback): ` + Object.entries(res).map(([k, v]) => `${k}: min ${v[0]!.toFixed(1)} med ${v[Math.floor(v.length / 2)]!.toFixed(1)}`).join(' | '));
+  }
   if (args.tilelat === '1') {
     // V810 why tile retirement does not buy wall time on a small film: ms per pass with all tiles live, with only the film's centre tile live (a hot one on the sphere / cloud) and only a corner tile live (cold).
     const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
-    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true, ...(splitArg ? { tileSplit: splitArg } : {}) } } as never });
     const tx = Math.ceil(o.width / 8), ty = Math.ceil(o.height / 8), n = numberArg(args, 'n', 64), reps = numberArg(args, 'reps', 5);
     const cases: Record<string, (i: number) => number> = { all: () => n, centre: (i) => (i === Math.floor(ty / 2) * tx + Math.floor(tx / 2) ? n : 0), corner: (i) => (i === 0 ? n : 0), half: (i) => (i % 2 === 0 ? n : 0) };
     const res: Record<string, number[]> = {};
@@ -242,11 +293,11 @@ try {
     // V810 mean test: the tile-retired render's image mean against uniform (control pair: two uniform seed blocks). HASHED seeds. z = (mean difference) / sqrt(sd1^2/N + sd2^2/N).
     if (pixel <= 0) throw new Error('tilebias=1 needs pixel=<target>');
     const base = (adapter as unknown as { lastKernelOptions: { integrator: { volumes: object } } }).lastKernelOptions.integrator.volumes;
-    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true } } as never });
+    const tk = await adapter.createKernel({ integrator: { volumes: { ...base, adaptive: true, tiles: true, ...(splitArg ? { tileSplit: splitArg } : {}) } } as never });
     const px = o.width * o.height, seeds = numberArg(args, 'seeds', 24), uni = numberArg(args, 'uni', 256), q = { below: pixel, quantile: numberArg(args, 'pixelq', 0.99) };
     const hs = (v: number) => { let x = v >>> 0; x = Math.imul(x ^ (x >>> 16), 0x7feb352d); x = Math.imul(x ^ (x >>> 15), 0x846ca68b); return (x ^ (x >>> 16)) >>> 0; };
     const imageMean = (x: { radiance: Float32Array }) => { let t = 0; for (let i = 0; i < px; i++) t += lum(x, i); return t / px; };
-    const opts = { pixelRelSe: q, pilotSamples: numberArg(args, 'pilot', 64), minSamples: numberArg(args, 'amin', 16), maxSamples: numberArg(args, 'max', 4096), firstBatch: numberArg(args, 'agrid', 16), tileQuantile: numberArg(args, 'tileq', 1), ...(args.capq ? { capQuantile: numberArg(args, 'capq', 0.99) } : {}) };
+    const opts = { pixelRelSe: q, pilotSamples: numberArg(args, 'pilot', 64), minSamples: numberArg(args, 'amin', 16), maxSamples: numberArg(args, 'max', 4096), firstBatch: numberArg(args, 'agrid', 16), tileQuantile: numberArg(args, 'tileq', 1), ...splitRun, ...(args.capq ? { capQuantile: numberArg(args, 'capq', 0.99) } : {}) };
     const sets: Record<string, number[]> = { uniform: [], control: [], tiled: [] };
     let tiledSpp = 0;
     for (let k = 0; k < seeds; k++) {
