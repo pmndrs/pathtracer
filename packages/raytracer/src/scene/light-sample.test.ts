@@ -369,7 +369,7 @@ describe('WGSL', () => {
     const code = rtModuleWgsl(caps, { scene: { ...scene, sampling: true } });
     expect(code).toContain('fn rtSampleLightLi');
     expect(code).toContain('fn rtLight(');
-    expect(code.length).toBeLessThan(50_000);
+    expect(code.length).toBeLessThan(50_000 + 6_500); // bvh4 default walk (D42)
     expect(rtModuleWgsl(caps, { scene })).not.toContain('fn rtSampleLightLi');
     // `true` is the default options; the module places the text, once, whatever the route (`sampling` options or `shade`)
     const count = (c: string): number => c.split('fn rtSampleLightLi').length - 1;

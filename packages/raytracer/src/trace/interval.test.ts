@@ -39,7 +39,8 @@ import {
 
 const noFeatures = buildCaps({ features: new Set(), limits: {} }, new Set());
 const allFeatures = buildCaps({ features: new Set(['subgroups', 'shader-f16', 'timestamp-query']), limits: {} }, new Set());
-const KERNEL_BYTE_LIMIT = 50_000;
+// D42: the default walk is bvh4 (+4.5..6.2 KB of WGSL over the binary walk, measured with bench/size-snapshot.ts); the 50 KB DXC class guideline is judged on the binary-equivalent size plus that margin.
+const KERNEL_BYTE_LIMIT = 50_000 + 6_500;
 const layout = { normals: true, uvs: true, positions: true };
 const f = Math.fround;
 
@@ -339,7 +340,7 @@ describe('generated WGSL', () => {
   });
 
   it('declares only rt-prefixed names beyond the bvh walk, and no reserved word as an identifier', () => {
-    const walk = new Set(declared(traceModuleWgsl({})));
+    const walk = new Set(declared(traceModuleWgsl({ nodeFormat: 'bvh4', wideDecode: 'folded' })));
     const kernel = rtIntervalKernelWgsl(noFeatures, { source: 'probes', output: 'shaded', scene: { layout }, indirect: true, minify: false });
     const strays = declared(kernel).filter((name) => !walk.has(name) && !/^(rt|Rt|RT_)/.test(name));
     expect(strays).toEqual([]);

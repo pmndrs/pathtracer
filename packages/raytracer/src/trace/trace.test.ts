@@ -11,7 +11,7 @@ import {
   traceModuleWgsl,
 } from '@pmndrs/bvh';
 import { RESERVED } from '../wgsl-names.testutil.ts';
-import { rtPruneWgsl, rtShortenWgsl } from './modules.ts';
+import { RT_DEFAULT_NODE_FORMAT, rtPruneWgsl, rtShortenWgsl } from './modules.ts';
 import { buildCaps } from '../caps/index.ts';
 import { BVH_LAYOUT_VERSION, BVH_MAX_MATERIAL, HIT_BYTES, HIT_COMPACT_BYTES, RAY_BYTES, RAY_CONE_BYTES } from '../contract/ray.ts';
 import {
@@ -125,8 +125,10 @@ describe('contract against bvh layout v2', () => {
     expect(HIT_WORD).toEqual(HIT_RECORD_WORD);
   });
 
-  it('scene format defaults are bvh defaults', () => {
-    expect(sceneFormatOf({})).toEqual({ nodeFormat: DEFAULT_NODE_FORMAT, triangleLeaves: 'records', positionLayout: 'vec4' });
+  it('scene format defaults: bvh4 with the folded decode (D42), record leaves, vec4 positions; bvh\'s own default stays quantized', () => {
+    expect(RT_DEFAULT_NODE_FORMAT).toBe('bvh4');
+    expect(sceneFormatOf({})).toEqual({ nodeFormat: 'bvh4', triangleLeaves: 'records', positionLayout: 'vec4', wideDecode: 'folded' });
+    expect(sceneFormatOf({ nodeFormat: DEFAULT_NODE_FORMAT })).toEqual({ nodeFormat: 'quantized', triangleLeaves: 'records', positionLayout: 'vec4' });
   });
 });
 
@@ -168,7 +170,7 @@ describe('generated WGSL', () => {
   });
 
   it('declares nothing outside the rt prefix beyond what the bvh walk declares', () => {
-    const walk = declaredNames(traceModuleWgsl({}));
+    const walk = declaredNames(traceModuleWgsl({ nodeFormat: 'bvh4', wideDecode: 'folded' }));
     const scene = { slot: { group: 2, firstBinding: 0 }, layout: { normals: true, uvs: true, positions: true } };
     const ours = new Set([...declaredNames(rtModuleWgsl(noFeatures, { scene })), ...declaredNames(rtBatchKernelWgsl(noFeatures, { mode: 'closest', cones: true, indirect: true, rayLayout: 'soa' })), ...declaredNames(rtBatchArgsKernelWgsl(noFeatures))]);
     const strays = [...ours].filter((name) => !walk.has(name) && !/^(rt|Rt|RT_)/.test(name));

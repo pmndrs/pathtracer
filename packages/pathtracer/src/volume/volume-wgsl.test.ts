@@ -204,7 +204,7 @@ describe('integrator.volumes (P5)', () => {
   it('shortened and minified kernels still build and stay below 50 KB', () => {
     for (const volumes of [homog, gridded, bricked]) {
       const { code } = ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes } });
-      expect(code.length).toBeLessThan(50_500);
+      expect(code.length).toBeLessThan(53_500); // bvh4 default (D42): measured 53,018
     }
   });
 
@@ -237,7 +237,7 @@ describe('P5.v14 phase lobes and P5.v15 / P5.v16 outputs at the kernel-text leve
     expect(balanced(text)).toBe(true);
     expect([...declaredIdentifiers(ptVolumeWgsl(twoLobe))].filter((n) => RESERVED.has(n))).toEqual([]);
     const { code } = ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: { ...twoLobe, majorant: 'brick' } } });
-    expect(code.length).toBeLessThan(52_000);
+    expect(code.length).toBeLessThan(55_000); // bvh4 default (D42): measured 54,374
   });
   it('the wavefront shade kernel takes the lobes too', () => {
     expect(ptwfUnsupported({ volumes: twoLobe })).toBeNull();
@@ -256,8 +256,8 @@ describe('P5.v14 phase lobes and P5.v15 / P5.v16 outputs at the kernel-text leve
     expect(ptwfUnsupported({ volumes: withOut })).toBeNull(); // V5.2: the wavefront (plain scheduler) has them too
     expect(() => ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: withOut, accumulate: false } })).toThrow(/needs accumulate/);
     // grid + brick + outputs is 50.5 KB, with the two-lobe phase 51.5 KB: just over the ~50 KB DXC class (a Windows compile-time concern; these are reference kernels)
-    expect(ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: { ...withOut, majorant: 'brick' } } }).code.length).toBeLessThan(52_600); // V756 re-aim: +~250 bytes
-    expect(ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: { ...withOut, majorant: 'brick', media: twoLobe.media } } }).code.length).toBeLessThan(54_000);
+    expect(ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: { ...withOut, majorant: 'brick' } } }).code.length).toBeLessThan(55_600); // V756 re-aim: +~250 bytes
+    expect(ptMegakernelBuild(caps, { format: {}, layout, integrator: { volumes: { ...withOut, majorant: 'brick', media: twoLobe.media } } }).code.length).toBeLessThan(57_000);
   });
 });
 

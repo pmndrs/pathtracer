@@ -13,7 +13,7 @@
  */
 import { benchAssets, blueNoiseAssets } from '../../site-paths.ts';
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type NodeFormat, type TraceSceneBuffers } from '@pmndrs/bvh';
-import { ALPHA_MODE, rtAssertTraceScene, chooseSceneCopyPacking, fetchBlueNoise, createMaterial, detectCaps, requestDeviceForCaps, sceneFormatOf, uploadSceneCopy, buildSceneCopy, lightSelectionName, DEFAULT_LIGHT_SELECTION, type Caps, type EnvSampler, type LightSelection, type LightGridOptions, type SceneCopy, type SceneCopyBuffers, type SceneCopyInput } from '@pmndrs/raytracer';
+import { ALPHA_MODE, rtAssertTraceScene, chooseSceneCopyPacking, fetchBlueNoise, createMaterial, detectCaps, requestDeviceForCaps, sceneFormatOf, RT_DEFAULT_NODE_FORMAT, uploadSceneCopy, buildSceneCopy, lightSelectionName, DEFAULT_LIGHT_SELECTION, type Caps, type EnvSampler, type LightSelection, type LightGridOptions, type SceneCopy, type SceneCopyBuffers, type SceneCopyInput } from '@pmndrs/raytracer';
 import { sceneDensityFiles, sceneVolumes } from '../../scenes/volumes.ts';
 import type { NanovdbBuild } from '../../scenes/volumes/vdb-nanovdb.ts';
 
@@ -177,7 +177,7 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   scenePacking?: 'split' | 'packed';
   /** P1.4e (page arg `pt_scene_chunk=<log2>`): force the chunked scene copy with data chunks of `2^N` words (`chooseSceneCopyPacking`, table placement = `scenePacking`): a check of the chunked addressing on a scene that would fit one binding. */
   sceneChunkLog2?: number;
-  /** bvh scene options (X1.i, D25; page args `pt_bvh`, `pt_bvh_decode`, `pt_bvh_walk`): `nodeFormat` `quantized` (default) | `f32` | the experimental wide `bvh4` | `cwbvh8` (hits are the same, tie order aside); `decode` `exact` | `folded` (wide only, default folded); `walk` `nested` | `single` (bvh4 only). */
+  /** bvh scene options (X1.i, D25; page args `pt_bvh`, `pt_bvh_decode`, `pt_bvh_walk`): `nodeFormat` `bvh4` (default since D42) | `quantized` (binary) | `f32` | the experimental `cwbvh8` (hits are the same, tie order aside); `decode` `exact` | `folded` (wide only, default folded); `walk` `nested` | `single` (bvh4 only). */
   /** Texture mip levels (X5, page arg `pt_mips`): `gpu` (default since D34: level 0 only on the CPU, levels 1+ by `@pmndrs/downsampler` in `uploadSceneCopy`; codes differ from the CPU chain by up to 2) or `cpu` (every level built in `buildSceneTextures`). */
   mips?: 'cpu' | 'gpu';
   /** Texture binding (P1.4c2, page arg `pt_tex_binding`): `arrays` (default, every device) or `table` (resource table, Tier 3; megakernel only; Chrome on Metal fails compute passes with a table, V296). Same texels: images equal `arrays` unless `arrays` had to merge buckets. */
@@ -518,7 +518,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     const data = await buildTraceScene(
       input.meshes.map((mesh) => ({ positions: mesh.positions, indices: mesh.indices ? Uint32Array.from(mesh.indices) : null })),
       input.instances.map((instance) => ({ ...instance, static: true })),
-      { build: (geometry) => builder.build(geometry), mergeStaticInstances: true, ...(this.settings.bvh?.nodeFormat ? { nodeFormat: this.settings.bvh.nodeFormat } : {}) },
+      { build: (geometry) => builder.build(geometry), mergeStaticInstances: true, nodeFormat: this.settings.bvh?.nodeFormat ?? (this.settings.counters && this.settings.countWalk ? 'quantized' : RT_DEFAULT_NODE_FORMAT) }, // bvh's counted walk exists for the binary format only
     );
     builder.dispose();
     // P1.13b: check the tree before it reaches the GPU (a cyclic one hangs the dispatch); the cost goes to the stats.

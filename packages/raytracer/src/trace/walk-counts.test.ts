@@ -9,14 +9,14 @@ const caps = buildCaps({ features: new Set(), limits: {} }, new Set());
 
 describe('walkCounts (R4)', () => {
   it('off by default: the module text has no counted walk and equals the explicit false', () => {
-    const plain = rtModuleWgsl(caps, { rayMasks: false });
+    const plain = rtModuleWgsl(caps, { rayMasks: false, nodeFormat: 'quantized' });
     expect(plain).not.toMatch(/Counted|rtWalkSteps|rtWalkAccount/);
-    expect(rtModuleWgsl(caps, { rayMasks: false, walkCounts: false })).toBe(plain);
+    expect(rtModuleWgsl(caps, { rayMasks: false, walkCounts: false, nodeFormat: 'quantized' })).toBe(plain);
   });
 
   it('on: bvh counted entry points are declared and both queries account for them; the production calls stay', () => {
     for (const rayMasks of [false, true]) {
-      const code = rtModuleWgsl(caps, { rayMasks, walkCounts: true });
+      const code = rtModuleWgsl(caps, { rayMasks, walkCounts: true, nodeFormat: 'quantized' });
       expect(code).toContain('struct BvhWalkCounts');
       expect(code).toContain('var<private> rtWalkSteps: u32');
       expect(code).toContain('var<private> rtWalkTriTests: u32');

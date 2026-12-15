@@ -10,7 +10,7 @@ import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene } from '@pmndrs
 import type { NodeFormat, TraceSceneBuffers } from '@pmndrs/bvh';
 import { rtAssertTraceScene } from '../trace/validate.ts';
 import type { RtTraceValidateOptions } from '../trace/validate.ts';
-import { rtSceneStorageBuffers, sceneFormatOf } from '../trace/modules.ts';
+import { RT_DEFAULT_NODE_FORMAT, rtSceneStorageBuffers, sceneFormatOf } from '../trace/modules.ts';
 import { DEFAULT_WALK_PACKING, rtPackShared, rtPackWalk, type RtPackedWalk, type RtSharedBuffer, type WalkPacking } from '../trace/walk-packing.ts';
 import type { ResolvedSceneFormat } from '../trace/modules.ts';
 import { chooseSceneCopyPacking, uploadSceneCopy } from './gpu.ts';
@@ -91,7 +91,7 @@ export async function buildGpuScene(device: GPUDevice, input: SceneCopyInput, op
     data = await buildTraceScene(
       input.meshes.map((mesh) => ({ positions: mesh.positions, indices: mesh.indices ? Uint32Array.from(mesh.indices) : null })),
       input.instances.map((instance) => ({ ...instance, static: true })),
-      { build: (geometry) => builder.build(geometry), mergeStaticInstances: true, ...(options.nodeFormat ? { nodeFormat: options.nodeFormat } : {}) },
+      { build: (geometry) => builder.build(geometry), mergeStaticInstances: true, nodeFormat: options.nodeFormat ?? RT_DEFAULT_NODE_FORMAT },
     );
   } finally {
     builder.dispose();
