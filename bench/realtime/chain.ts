@@ -665,10 +665,15 @@ export class PipelineArm {
     const dw = display ? Math.round(display.width) : this.s.displayWidth;
     const dh = display ? Math.round(display.height) : this.s.displayHeight;
     if (!(width >= 1 && height >= 1 && dw >= 1 && dh >= 1)) throw new Error(`PipelineArm.setRenderSize: sizes must be at least 1 (got ${width}x${height} -> ${dw}x${dh})`);
-    const sameRender = width === this.s.width && height === this.s.height;
-    const sameDisplay = dw === this.s.displayWidth && dh === this.s.displayHeight;
+    // The arms of one session may share one settings object (the session's), so what an arm holds is read from its own textures, never from `s`.
+    const sameRender = width === this.tex.raw.width && height === this.tex.raw.height;
+    const sameDisplay = dw === this.display.width && dh === this.display.height;
     if (sameRender && sameDisplay) return;
     const s = this.s;
+    s.width = width;
+    s.height = height;
+    s.displayWidth = dw;
+    s.displayHeight = dh;
     const label = this.tex.raw.label.replace(/ raw$/, '');
     if (!sameRender) {
       for (const b of [this.sums, this.packBuf, this.oidnProg]) b.destroy();
@@ -709,7 +714,7 @@ export class PipelineArm {
       this.display = this.device.createTexture({ label: `${label} display`, size: { width: dw, height: dh }, format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | TEX | COPY_SRC_T });
     }
     const settings = { ...this.upscaler.settings };
-    this.upscaler.configure({ displayWidth: dw, displayHeight: dh, renderWidth: s.width, renderHeight: s.height, path: this.activePath, jitter: s.jitter === 'upscaler' });
+    this.upscaler.configure({ displayWidth: dw, displayHeight: dh, renderWidth: width, renderHeight: height, path: this.activePath, jitter: s.jitter === 'upscaler' });
     await this.upscaler.prepare();
     Object.assign(this.upscaler.settings, settings);
     this.tonemapGroup = null;

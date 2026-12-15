@@ -23,9 +23,14 @@ import { getScene } from '../scenes/index.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { readTextureRgba16f, type DenoiserKind, type PipelineStage } from '../realtime/chain.ts';
 import { RealtimePipelineSession, type RealtimeSessionOptions } from '../realtime/session.ts';
+import { NrcPipelineSession } from '../nrc/pipeline-session.ts';
+import { phase10Settings } from '../nrc/phase10.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
+/** Every session has its own device: all of them are watched. */
+const watched: string[][] = [];
+const allErrors = (): string[] => watched.flat();
 
 type Img = { width: number; height: number; channels: number; data: Float32Array };
 const STAGES: PipelineStage[] = ['raw', 'denoised', 'final'];
@@ -129,6 +134,10 @@ try {
   const reactive = numberArg(args, 'reactive', 0) === 1;
   const emission = numberArg(args, 'emission', 0) === 1;
   const spp = numberArg(args, 'spp', 1);
+  const nrcMode = numberArg(args, 'nrc', 0) === 1;
+  const model = (args.model ?? 'mlp') as 'mlp' | 'hash';
+  const trainFrames = numberArg(args, 'trainFrames', 24);
+  const clampMax = numberArg(args, 'clamp', 0);
 
   const options = (width: number, height: number): RealtimeSessionOptions => ({
     scene,
@@ -147,10 +156,8 @@ try {
   const mark = (): number => order;
   const create = async (width: number, height: number): Promise<RealtimePipelineSession> => {
     const s = await RealtimePipelineSession.create(options(width, height));
-    if (!adapterSummary) {
-      adapterSummary = s.adapter.gpuContext!.summary;
-      deviceErrors = watchDevice(s.device);
-    }
+    adapterSummary ??= s.adapter.gpuContext!.summary;
+    watched.push(watchDevice(s.device));
     return s;
   };
   const base = scene.camera as PtLookAtCamera;
@@ -186,6 +193,155 @@ try {
     }
     return worst;
   };
+
+  if (nrcMode) {
+    // The same three checks for the NRC session (issue #40 item 4): `NrcPipelineSession.setRenderSize` over `NrcCache.resize`. The cache arm renders with the network of the session's
+    // start (no training: `train: false`), so a resized session and one created at that size hold the same weights and the frames must agree per pixel.
+    const metrics: Record<string, number> = {};
+    const notes: Record<string, string> = {};
+    const verdicts: string[] = [];
+    const cacheSettings = (): Record<string, unknown> => ({ ...phase10Settings(model === 'hash' ? 'rgb' : 'mlp'), stepsPerFrame: 2 });
+    const mk = async (width: number, height: number): Promise<NrcPipelineSession> => {
+      const sess = await NrcPipelineSession.create({ scene, width, height, displayWidth: dw, displayHeight: dh, cache: cacheSettings() as never, ...(clampMax > 0 ? { movingClamp: { max: clampMax } } : {}) });
+      adapterSummary ??= sess.adapter.gpuContext!.summary;
+      watched.push(watchDevice(sess.device));
+      await sess.arms.plain.ready();
+      sess.setGate(0);
+      if (clampMax > 0) sess.setMovingClamp(true);
+      sess.plainSpp = 1;
+      sess.cutNext();
+      return sess;
+    };
+    const armName = (args.arm ?? 'nrc') as 'plain' | 'nrc';
+    const base0 = scene.camera as PtLookAtCamera;
+    const cam = (f: number): PtLookAtCamera => yawed(base0, deg * Math.sin(0.7 * f));
+    const runN = async (sess: NrcPipelineSession, from: number, to: number, train: boolean): Promise<Record<PipelineStage, Img>[]> => {
+      const out: Record<PipelineStage, Img>[] = [];
+      for (let f = from; f < to; f++) {
+        await sess.frame(cam(f), { arms: [armName], train });
+        await sess.device.queue.onSubmittedWorkDone();
+        const one = {} as Record<PipelineStage, Img>;
+        for (const st of STAGES) one[st] = await readTextureRgba16f(sess.device, sess.arms[armName].stage(st));
+        out.push(one);
+      }
+      return out;
+    };
+    const cmp = (name: string, a: Record<PipelineStage, Img>[], b: Record<PipelineStage, Img>[]): number => {
+      let worst = 0;
+      for (const st of STAGES) {
+        let max = 0;
+        for (let f = 0; f < a.length; f++) max = Math.max(max, diff((a[f] as Record<PipelineStage, Img>)[st], (b[f] as Record<PipelineStage, Img>)[st]).max);
+        metrics[`${name}_${st}_max`] = max;
+        for (const f of [0, a.length - 1]) {
+          const ia = (a[f] as Record<PipelineStage, Img>)[st];
+          const ib = (b[f] as Record<PipelineStage, Img>)[st];
+          const m = (img: Img): number => img.data.reduce((t, v, i) => (i % 4 === 3 ? t : t + v), 0) / (img.data.length * 0.75);
+          metrics[`${name}_${st}_f${f}_mean_a`] = m(ia);
+          metrics[`${name}_${st}_f${f}_mean_b`] = m(ib);
+          metrics[`${name}_${st}_f${f}_differing`] = diff(ia, ib).differing;
+        }
+        worst = Math.max(worst, max);
+      }
+      return worst;
+    };
+    {
+      const a = await mk(w1, h1);
+      const ra = await runN(a, 0, frames, false);
+      a.destroy();
+      const b = await mk(w1, h1);
+      const r0 = await runN(b, 0, frames >> 1, false);
+      await b.setRenderSize(w1, h1);
+      const r1 = await runN(b, frames >> 1, frames, false);
+      b.destroy();
+      const worst = cmp('nrc_same', ra, [...r0, ...r1]);
+      verdicts.push(`nrc same-size: ${worst === 0 ? 'PASS bit-equal' : 'FAIL'} (worst ${worst.toExponential(2)})`);
+    }
+    for (const [name, fw, fh, tw, th] of [['down', w1, h1, w2, h2], ['up', w2, h2, w1, h1]] as [string, number, number, number, number][]) {
+      const fresh = await mk(tw, th);
+      const rf = await runN(fresh, 0, frames, false);
+      fresh.destroy();
+      const s2 = await mk(fw, fh);
+      await runN(s2, 0, warm, false);
+      await s2.device.queue.onSubmittedWorkDone();
+      const e0 = allErrors().length;
+      await s2.setRenderSize(tw, th);
+      await s2.device.queue.onSubmittedWorkDone();
+      const e1 = allErrors().length;
+      const rs = await runN(s2, 0, frames, false);
+      notes[`errs_${name}`] = `before ${e0} after-resize ${e1} after-frames ${allErrors().length}`;
+      const worst = cmp(`nrc_resize_${name}`, rf, rs);
+      verdicts.push(`nrc resize ${name} ${fw}x${fh} -> ${tw}x${th}: worst |diff| ${worst.toExponential(2)} (${worst === 0 ? 'PASS bit-equal' : worst <= 1e-4 ? 'PASS within 1e-4' : 'FAIL'})`);
+    }
+    {
+      // trained network survives: train at size 1, resize, keep training; the network and its counters carry on, the image stays finite and of the same brightness.
+      const s2 = await mk(w1, h1);
+      await runN(s2, 0, trainFrames, true);
+      const stepsBefore = s2.cache.trained.steps;
+      const before = await runN(s2, trainFrames, trainFrames + 2, false);
+      const mean = (img: Img): number => {
+        let t = 0;
+        let n = 0;
+        for (let i = 0; i < img.data.length; i += 4) {
+          t += (img.data[i] as number) + (img.data[i + 1] as number) + (img.data[i + 2] as number);
+          n += 3;
+        }
+        return t / n;
+      };
+      const mBefore = mean((before[before.length - 1] as Record<PipelineStage, Img>).denoised);
+      await s2.setRenderSize(w2, h2);
+      await runN(s2, 0, 4, true);
+      const after = await runN(s2, 4, 8, false);
+      const mAfter = mean((after[after.length - 1] as Record<PipelineStage, Img>).denoised);
+      const stepsAfter = s2.cache.trained.steps;
+      metrics.nrc_trained_steps_before = stepsBefore;
+      metrics.nrc_trained_steps_after = stepsAfter;
+      metrics.nrc_mean_before = mBefore;
+      metrics.nrc_mean_after = mAfter;
+      const ok = Number.isFinite(mAfter) && stepsAfter > stepsBefore && mAfter / mBefore > 0.7 && mAfter / mBefore < 1.4;
+      verdicts.push(`nrc trained network kept: steps ${stepsBefore} -> ${stepsAfter}, denoised mean ${mBefore.toFixed(4)} -> ${mAfter.toFixed(4)} (${ok ? 'PASS' : 'FAIL'})`);
+      s2.destroy();
+    }
+    {
+      const m0 = mark();
+      const s2 = await mk(w1, h1);
+      await runN(s2, 0, 3, true);
+      const first = liveSince(m0);
+      const trail: number[] = [];
+      for (let c = 0; c < cycles; c++) {
+        await s2.setRenderSize(w2, h2);
+        await runN(s2, 0, 2, true);
+        await s2.setRenderSize(w1, h1);
+        await runN(s2, 0, 2, true);
+        trail.push(liveSince(m0).count);
+      }
+      const back = liveSince(m0);
+      await s2.setRenderSize(w2, h2);
+      await runN(s2, 0, 2, true);
+      const at2 = liveSince(m0);
+      s2.destroy();
+      const m1 = mark();
+      const f2 = await mk(w2, h2);
+      await runN(f2, 0, 3, true);
+      const fresh2 = liveSince(m1);
+      f2.destroy();
+      const growth = trail.length > 1 ? (trail[trail.length - 1] as number) - (trail[0] as number) : 0;
+      metrics.nrc_leak_first_count = first.count;
+      metrics.nrc_leak_after_count = back.count;
+      metrics.nrc_leak_size2_bytes = at2.bytes;
+      metrics.nrc_leak_fresh2_bytes = fresh2.bytes;
+      notes.nrc_leak_trail = trail.join(', ');
+      verdicts.push(`nrc leaks: after ${cycles} cycles ${back.count} live (${(back.bytes / 1048576).toFixed(2)} MiB) vs ${first.count} at start (${(first.bytes / 1048576).toFixed(2)} MiB); growth ${growth}; size 2 ${(at2.bytes / 1048576).toFixed(2)} MiB vs fresh ${(fresh2.bytes / 1048576).toFixed(2)} MiB (${growth === 0 && back.bytes === first.bytes && at2.bytes === fresh2.bytes ? 'PASS' : 'FAIL'})`);
+    }
+    notes.verdicts = verdicts.join(' | ');
+    deviceErrors = allErrors();
+    notes.device_errors = deviceErrors.slice(0, 3).join(' || ').slice(0, 1500);
+    console.log(verdicts.join('\n'));
+    reportResult(
+      { scene: scene.name, renderer: 'render-size-check-nrc', config: { w1, h1, w2, h2, dw, dh, warm, frames, cycles, deg, model, trainFrames }, valid: deviceErrors.length === 0 && !verdicts.some((v) => v.includes('FAIL')), metrics, notes },
+      { adapter: adapterSummary, deviceErrors },
+    );
+    throw new Error('__done__');
+  }
 
   const metrics: Record<string, number> = {};
   const notes: Record<string, string> = {};
@@ -297,6 +453,8 @@ try {
     verdicts.push(`leaks: after ${cycles} cycles ${back.count} live (${(back.bytes / 1048576).toFixed(2)} MiB) vs ${first.count} at start; growth over the cycles ${growth}; size 2 ${at2.count} live / ${(at2.bytes / 1048576).toFixed(2)} MiB vs a fresh session ${fresh2.count} / ${(fresh2.bytes / 1048576).toFixed(2)} MiB (${growth === 0 && back.bytes === first.bytes && at2.bytes === fresh2.bytes ? 'PASS' : 'FAIL'})`);
   }
 
+  deviceErrors = allErrors();
+  notes.device_errors = deviceErrors.slice(0, 3).join(' || ').slice(0, 1500);
   notes.verdicts = verdicts.join(' | ');
   console.log(verdicts.join('\n'));
   console.log(JSON.stringify(metrics, null, 1));
@@ -305,5 +463,8 @@ try {
     { adapter: adapterSummary, deviceErrors },
   );
 } catch (error) {
+  if (error instanceof Error && error.message === '__done__') {
+    // the NRC branch reported already
+  } else
   reportError(error, { adapter: adapterSummary, deviceErrors });
 }

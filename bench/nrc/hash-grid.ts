@@ -705,7 +705,7 @@ export class HashGrid {
   private updateGroup: GPUBindGroup | null = null;
   private queryCap = 0;
   private recordCap = 0;
-  private readonly pixelAngle: number;
+  private pixelAngle: number;
   private readonly paramWords = new ArrayBuffer(64);
 
   private constructor(init: Record<string, unknown>) {
@@ -787,6 +787,12 @@ export class HashGrid {
     });
     grid.clear();
     return grid;
+  }
+
+  /** The film's pixel footprint for the LOD rule changed (issue #40 item 4, `NrcCache.resize`): the cells and the counts are kept. */
+  setView(yFovDeg: number, filmHeight: number): void {
+    this.pixelAngle = (2 * Math.tan((yFovDeg * Math.PI) / 360)) / filmHeight;
+    this.writeParams();
   }
 
   /** Optional group 3 extension for an inline display decision. */

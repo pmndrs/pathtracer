@@ -76,7 +76,8 @@ export class MlpEngine {
   readonly shape: MlpShape;
   readonly precision: Precision;
   readonly capacity: number;
-  readonly inferCapacity: number;
+  /** Clamp of `encodeInfer`'s record count; the NRC cache raises or lowers it when its film is resized (nothing is allocated from it). */
+  inferCapacity: number;
   readonly weightCount: number;
 
   /** f32 master weights (Adam). */

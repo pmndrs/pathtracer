@@ -26,6 +26,7 @@ import { phase10Settings } from '../nrc/phase10.ts';
 import { sponzaWhite } from '../scenes/tier2/sponza-white.ts';
 import { NrcPipelineSession, type ArmName } from '../nrc/pipeline-session.ts';
 import { readTextureRgba16f, type PipelineStage } from '../realtime/chain.ts';
+import { DynamicResolutionController } from '../realtime/dynamic-resolution.ts';
 import { FlyCamera, flyInputFromCodes } from '../realtime/fly-camera.ts';
 import { materialArgs } from '../nrc/cache.ts';
 import { hasSubgroupMatrix, networkArg } from './mlp-common.ts';
@@ -238,6 +239,7 @@ async function build(): Promise<void> {
     lastSaveAt = performance.now();
     framesSinceBuild = 0;
     autoResTimes = [];
+    dynRes = args.get('dynRes') === '1' ? new DynamicResolutionController({ maxWidth: w, maxHeight: h, targetMs: Number(args.get('dynTarget') ?? 16.7) }) : null;
     session.cutNext();
     setStatus('');
   } catch (error) {
@@ -343,8 +345,43 @@ function autoResolution(l: Live): void {
   rememberResolution(res, false);
   console.info(`nrc: median frame ${median.toFixed(1)} ms at 960 x 540 -> ${res}`);
   if (res === value('res')) return;
-  $<HTMLSelectElement>('res').value = res;
-  void build();
+  const [w, h] = res.split('x').map(Number) as [number, number];
+  // Issue #40 item 4: the same session at the new render size (no reload, no recompile, the network and the display size stay); history is cut by it.
+  void applyRenderSize(w, h);
+}
+
+/** Resizes the render film of the running session (display size unchanged) and keeps the controls, the counters and the automatic choice in step. */
+async function applyRenderSize(w: number, h: number): Promise<void> {
+  const l = live;
+  if (!l || building) return;
+  building = true;
+  try {
+    while (busy) await new Promise((r) => setTimeout(r, 5));
+    await l.session.setRenderSize(w, h);
+    const res = `${w}x${h}`;
+    const sel = $<HTMLSelectElement>('res');
+    if (![...sel.options].some((o) => o.value === res)) sel.add(new Option(`${w} × ${h}`, res));
+    sel.value = res;
+    framesSinceBuild = 0;
+    autoResTimes = [];
+    dynRes?.reset();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : String(error), true);
+    console.error(error);
+  } finally {
+    building = false;
+  }
+}
+
+/** ?dynRes=1[&dynTarget=<ms>] (default off): a frame-time controller (`bench/realtime/dynamic-resolution.ts`) picks the render size between 50% and 100% of the chosen one. */
+let dynRes: DynamicResolutionController | null = null;
+function dynamicResolution(l: Live): void {
+  if (!dynRes || l.session.cache.warming) return;
+  const choice = dynRes.update(lastFrameMs);
+  if (choice) {
+    console.info(`nrc: dynamic resolution median ${choice.medianMs.toFixed(1)} ms -> ${choice.width} x ${choice.height} (scale ${choice.scale.toFixed(3)})`);
+    void applyRenderSize(choice.width, choice.height);
+  }
 }
 
 /** A size picked by hand is kept for later visits; the automatic choice only for this tab, so a busy moment does not stick. */
@@ -409,6 +446,7 @@ function frame(now: number): void {
       lastFrameMs = end - t0;
       if (end - lastSaveAt > SAVE_EVERY_MS && !cameraMoving(end)) saveTrainedNetwork(l);
       autoResolution(l);
+      dynamicResolution(l);
       if (lastFrameEnd) fps = fps ? 0.9 * fps + 0.1 * (1000 / (end - lastFrameEnd)) : 1000 / (end - lastFrameEnd);
       lastFrameEnd = end;
       const den = l.session.arms.nrc.lastDenoiser || l.session.arms.plain.lastDenoiser;
@@ -657,4 +695,4 @@ async function step(n: number): Promise<void> {
     building = false;
   }
 }
-(window as unknown as { __nrcPipeline: unknown }).__nrcPipeline = { step, benchmark, saveAB, saveNetwork: () => { if (live) saveTrainedNetwork(live); }, pause: (p: boolean) => { paused = p; }, get fps() { return fps; }, status: () => statusEl.textContent, get live() { return live; }, fly };
+(window as unknown as { __nrcPipeline: unknown }).__nrcPipeline = { step, benchmark, saveAB, saveNetwork: () => { if (live) saveTrainedNetwork(live); }, pause: (p: boolean) => { paused = p; }, setRenderSize: applyRenderSize, get dynRes() { return dynRes; }, get fps() { return fps; }, status: () => statusEl.textContent, get live() { return live; }, fly };
