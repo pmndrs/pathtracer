@@ -92,4 +92,25 @@ penalty, megakernel stays the media default; NanoVDB megakernels 3.3-4.3 s (W18'
 
 ## W13a against our own reference
 
-PENDING
+The Mac's pbrt / Mitsuba PFMs are not on this machine, so the gate runs from earlier sessions (reports `p3-gate-3060` and `p3-gate-3060-rr3`) are scored
+against OUR OWN 4096 spp render of each scene, a different seed (`pt_seed=91573`, reports `w13a-ownref`, `w13a-ownref-sponza`; copied to
+`bench/references/<scene>/pt-megakernel-4096spp.pfm`, git-ignored). Command: `node bench/adapters/baseline.ts --report <r> --ref pt-megakernel` (the
+columns still say "Mitsuba"; with `--ref` they mean that reference). What this can and cannot show: time to equal error and noise per spp are measured
+properly. Our own rows cannot show a bias by construction (same estimator as the reference). The reference's own noise (about a quarter of a 1024 spp
+image's) has no floor correction here. The times are those of the earlier runs (loaded, best effort), not today's throttled ones.
+
+| scene | renderer | time to relMSE 1e-2 | time to relMSE 1e-3 | relMSE at final spp | relBias vs our reference |
+|---|---|---|---|---|---|
+| cornell (all with roulette, `-rr3`) | pt-megakernel | 269 ms | **0.95 s** | 1.41e-4 @1024 | (0 by construction) |
+| | mutracer | 319 ms | 1.4 s | 1.36e-4 @1024 | -0.03% |
+| | pt-auto | 664 ms | 2.1 s | 1.41e-4 @1024 | (0) |
+| sponza-white (512 spp) | pt-auto | ~2.3 min (extrapolated) | ~29 min | 1.67e-2 | (0) |
+| | pt-megakernel | ~2.7 min | ~35 min | 1.67e-2 | (0) |
+| | tgpt-megakernel | 4.4 min | ~45 min | 8.61e-3 | -0.04% |
+| | mutracer | ~4.3 min | ~66 min | 1.70e-2 | -0.05% |
+| | tgpt-wavefront | ~5.1 min | ~56 min | 1.07e-2 | -0.04% |
+
+**Verdict (best effort):** on the 3060 we reach equal error first on both scenes: Cornell 1.5x before mutracer (with matched roulette), Sponza
+~1.6-1.9x before tgpt and mutracer. tgpt has half our noise per spp on Sponza (Sobol, deterministic) but costs 3.3x the time per spp. The competitors read
+-0.03..-0.05% against our reference, the size of the pbrt / Mitsuba spread. The pbrt / Mitsuba check of our own bias stays open until the Mac PFMs are
+copied (nice to have: our renderer already agrees with both on the Mac, P0 / pt-agreement).
