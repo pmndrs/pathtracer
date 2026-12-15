@@ -53,13 +53,14 @@ describe('optional integrator outputs (R10 hooks, R4 counters, AOVs)', () => {
     const emissive = { ...volumes, media: [{ ...media[0], emission: [1, 1, 1] }] };
     expect(mk({ volumes: emissive, frame: true }, false)).toMatch(/if \(fPure\) \{\s*fEmit \+= ptVolEmitTake\(\);/);
     expect(() => mk({ volumes: { ...volumes, outputs: true }, frame: true })).toThrow(/frame.*volumes.outputs/);
-    expect(ptwfUnsupported({ volumes, frame: true } as never)).toBeNull(); // V5.1d: the plain wavefront writes the same planes
+    expect(ptwfUnsupported({ volumes, frame: true, frameMedia: false } as never)).toBeNull(); // V5.1d: the plain wavefront writes the same planes (V830: with frameMedia off)
+    expect(ptwfUnsupported({ volumes, frame: true } as never)).toMatch(/frameMedia/); // V830: frameMedia defaults on and has no wavefront form
   });
 
   it('volumes + frame on the wavefront (V5.1d): scatter planes in shade, first-bounce distance and flight emission from intersect, transmittance-weighted NEE in the planes', () => {
     const media = [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }];
     const materials = [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }];
-    const wf = (volumes: object, frameEmission?: string) => ptWavefrontBuild(caps, { format: {}, layout, integrator: { volumes, frame: true, ...(frameEmission ? { frameEmission } : {}) }, minify: false, shortenNames: false } as never);
+    const wf = (volumes: object, frameEmission?: string) => ptWavefrontBuild(caps, { format: {}, layout, integrator: { volumes, frame: true, frameMedia: false, ...(frameEmission ? { frameEmission } : {}) }, minify: false, shortenNames: false } as never);
     const plain = wf({ media, materials }, 'mirror');
     expect(plain.shade.code).toContain('ptVolMedium(curMed).albedo, vec3f(1.0)');
     expect(plain.shade.code).toContain('ptFrameBounce(path, n, bitcast<f32>(h2.w))');
