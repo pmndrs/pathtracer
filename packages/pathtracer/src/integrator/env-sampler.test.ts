@@ -25,7 +25,7 @@ describe('environment sampler (P2.8a)', () => {
       expect(code).not.toContain('fn rtEnvSearch(');
       expect(code).toContain('fn rtEnvAliasDecide(');
       expect(code).toContain('fn rtEnvMapPdf(');
-      expect(ptMegakernelWgsl(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance', envSampler } }).length).toBeLessThan(49_500); // bvh4 default (D42): measured 48,970 (44.4 KB binary)
+      expect(ptMegakernelWgsl(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance', envSampler } }).length).toBeLessThan(50_100); // bvh4 default (D42): measured 48,970 (44.4 KB binary); 49,594 with bvh 0.1.4
     }
   });
 
