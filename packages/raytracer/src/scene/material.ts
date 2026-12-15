@@ -20,7 +20,7 @@
  *
  *     w0-2    baseColor f32 x3        w3  ior f32
  *     w4-6    emissionColor f32 x3    w7  emissionLuminance f32
- *     w8      transmissionDepth f32   w9  coatIor f32       w10 flags       w11 (baseColor, roughnessMetal) texture slots u16 x2
+ *     w8      transmissionDepth f32   w9  coatIor f32       w10 flags (bits 0-6) + `baseDiffuseRoughness` as unorm16 in bits 8-23 (S12)   w11 (baseColor, roughnessMetal) texture slots u16 x2
  *     w12     (normal, emission) texture slots u16 x2
  *     w13-15  conductorEta, conductorK as f16 x6
  *     w16-28  26 unorm16 values, two per word, low half first (`U16_SLOT`; the last is the P5 dispersion)
@@ -35,6 +35,8 @@ export type Rgb3 = [number, number, number];
 export const MATERIAL_RECORD_VEC4S = 8;
 export const MATERIAL_RECORD_WORDS = 32;
 export const MATERIAL_RECORD_BYTES = 128;
+/** S12: `baseDiffuseRoughness` is a unorm16 in bits 8-23 of the flags word (the flags are only ever tested with masks, so a record without it keeps its bytes). */
+export const MATERIAL_DIFFUSE_ROUGHNESS_SHIFT = 8;
 /** The three thin-film words (weight, thickness, ior). */
 export const MATERIAL_THIN_FILM_WORDS = { first: 29, count: 3 } as const;
 
@@ -163,6 +165,11 @@ export interface RtMaterial {
   subsurfaceWeight: number;
   /** OpenPBR `subsurface_color` / glTF `diffuseTransmissionColorFactor`: the transmitted light's colour (unorm16 in the record). Only read when `subsurfaceWeight > 0`. */
   subsurfaceColor: Rgb3;
+  /**
+   * OpenPBR `base_diffuse_roughness` [0, 1] (S12): the roughness sigma of the energy-preserving Oren-Nayar diffuse lobe; 0 = Lambert. unorm16 in bits 8-23 of the flags word, not in the
+   * WGSL `RtMaterial` (a new member would change every kernel): the path tracer reads it through `ptMaterialDiffRough` only when `PtMaterialFeatures.diffRough` is on.
+   */
+  baseDiffuseRoughness: number;
 }
 
 /** Every field optional; absent ones take the OpenPBR defaults (`defaultMaterial`). `emissionLuminance` defaults to the luminance of `emissionColor`. */
@@ -222,6 +229,7 @@ export function defaultMaterial(): RtMaterial {
     thinFilmIor: 1.4,
     subsurfaceWeight: 0,
     subsurfaceColor: [1, 1, 1],
+    baseDiffuseRoughness: 0,
   };
 }
 
@@ -354,7 +362,8 @@ export function packMaterial(material: RtMaterial, words: Uint32Array, wordOffse
       (material.conductorEtaK ? MATERIAL_FLAG.conductorEtaK : 0) |
       (material.emissionTwoSided ? MATERIAL_FLAG.emissionTwoSided : 0) |
       (material.doubleSided ? MATERIAL_FLAG.doubleSided : 0) |
-      (material.subsurfaceWeight > 0 ? MATERIAL_FLAG.subsurface : 0),
+      (material.subsurfaceWeight > 0 ? MATERIAL_FLAG.subsurface : 0) |
+      (toUnorm16(finite(material.baseDiffuseRoughness, 'baseDiffuseRoughness')) << MATERIAL_DIFFUSE_ROUGHNESS_SHIFT),
   );
   w(MATERIAL_WORD.texturesA, textureSlot(material.baseColorTexture, 'baseColorTexture') | (textureSlot(material.roughnessMetalTexture, 'roughnessMetalTexture') << 16));
   w(MATERIAL_WORD.texturesB, textureSlot(material.normalTexture, 'normalTexture') | (textureSlot(material.emissionTexture, 'emissionTexture') << 16));
@@ -434,6 +443,7 @@ export function unpackMaterial(words: ArrayLike<number>, wordOffset = 0): RtMate
     thinFilmIor: film ? f(MATERIAL_THIN_FILM_WORDS.first + 2) : 1.4,
     subsurfaceWeight: sub ? f(MATERIAL_THIN_FILM_WORDS.first) : 0,
     subsurfaceColor: sub ? [q(MATERIAL_THIN_FILM_WORDS.first + 1, false), q(MATERIAL_THIN_FILM_WORDS.first + 1, true), q(MATERIAL_THIN_FILM_WORDS.first + 2, false)] : [1, 1, 1],
+    baseDiffuseRoughness: fromUnorm16((flags >>> MATERIAL_DIFFUSE_ROUGHNESS_SHIFT) & 0xffff),
   };
 }
 

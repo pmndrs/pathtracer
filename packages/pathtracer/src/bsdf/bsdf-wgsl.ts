@@ -8,12 +8,20 @@
  */
 
 import type { PtBsdfOptions } from './bsdf.ts';
+import { ptEonWgsl } from './eon-wgsl.ts';
 import { ptMsCompWgsl } from './ms-comp.ts';
+import { PT_F82_MU } from './bsdf.ts';
 
 export function ptBsdfWgsl(options: PtBsdfOptions = {}): string {
-  const code = ptBsdfWgslBase(options);
+  let code = ptBsdfWgslBase(options);
   // P2.27: the conductor's three Fresnel calls go through `ptFrConductor` (thinfilm-wgsl.ts); the layered BSDF's own calls (`cEta`) are not touched.
-  return options.thinFilm ? code.replace(/ptFrComplex\((dwo|c), p\.eta, p\.k\)/g, 'ptFrConductor($1, p.eta, p.k)') : code;
+  if (options.thinFilm) code = code.replace(/ptFrComplex\((dwo|c), p\.eta, p\.k\)/g, 'ptFrConductor($1, p.eta, p.k)');
+  // S12 (V841): a conductor whose `ior` is 0 takes the F0 / F82-tint Fresnel of `reflectance`, `eta` (tint) and `k.x` (weight) instead of the complex one.
+  if (options.f82) {
+    code = code.replace(/(ptFrComplex|ptFrConductor)\((dwo|c), p\.eta, p\.k\)/g, '(p.ior == 0.0 ? ptFrF82($2, p.reflectance, p.eta, p.k.x) : $1($2, p.eta, p.k))');
+    code = code.replace(/ptFrComplex\(1\.0, p\.eta, p\.k\)/g, '(p.ior == 0.0 ? p.reflectance : ptFrComplex(1.0, p.eta, p.k))');
+  }
+  return code;
 }
 
 function ptBsdfWgslBase(options: PtBsdfOptions): string {
@@ -23,6 +31,8 @@ function ptBsdfWgslBase(options: PtBsdfOptions): string {
   const aniso = options.aniso ?? false;
   const ms = options.msCompensation === 'turquin';
   const dt = options.diffTrans ?? false;
+  const dr = options.diffRough ?? false;
+  const f82 = options.f82 ?? false;
   return /* wgsl */ `
 const PT_PI: f32 = 3.14159265358979323846;
 const PT_BSDF_DIFFUSE: u32 = 0u;
@@ -210,7 +220,17 @@ fn ptGgxSampleWm(alpha: vec2f, w: vec3f, u0: f32, u1: f32) -> vec3f {
   return normalize(vec3f(alpha.x * nh.x, alpha.y * nh.y, max(1e-6, nh.z)));
 }
 
-fn ptBsdfIsDelta(p: PtBsdfParams) -> bool {
+${f82 ? `fn ptFrF82(cosI: f32, f0: vec3f, tint: vec3f, weight: f32) -> vec3f {
+  let mu = clamp(cosI, 0.0, 1.0);
+  let w5 = pow(1.0 - mu, 5.0);
+  let wb = pow(${1 - PT_F82_MU}, 5.0);
+  let k = mu * pow(1.0 - mu, 6.0) / (${PT_F82_MU} * pow(${1 - PT_F82_MU}, 6.0));
+  let fb = f0 + (vec3f(1.0) - f0) * wb;
+  return weight * clamp(f0 + (vec3f(1.0) - f0) * w5 - k * (vec3f(1.0) - tint) * fb, vec3f(0.0), vec3f(1.0));
+}
+
+` : ''}${dr ? `${ptEonWgsl()}
+` : ''}fn ptBsdfIsDelta(p: PtBsdfParams) -> bool {
   if (p.kind == PT_BSDF_CONDUCTOR) { return ptIsSmooth(p.alpha); }
   if (p.kind == PT_BSDF_DIELECTRIC) { return p.ior == 1.0 || ptIsSmooth(p.alpha); }
 ${thin ? `  if (p.kind == PT_BSDF_THIN) { return true; }
@@ -247,7 +267,7 @@ fn ptBsdfEval(p: PtBsdfParams, wo: vec3f, wi: vec3f) -> PtBsdfEval {
   var none = PtBsdfEval(vec3f(0.0), 0.0);
   if (p.kind == PT_BSDF_DIFFUSE) {
     if (!ptSameHemisphere(wo, wi)) { return none; }
-    return PtBsdfEval(p.reflectance / PT_PI, abs(wi.z) / PT_PI);
+    return PtBsdfEval(${dr ? 'ptDiffuseF(p, wo, wi)' : 'p.reflectance / PT_PI'}, abs(wi.z) / PT_PI);
   }
   if (p.kind == PT_BSDF_CONDUCTOR) {
     if (!ptSameHemisphere(wo, wi) || ptIsSmooth(p.alpha)) { return none; }
@@ -322,7 +342,7 @@ fn ptBsdfSample(p: PtBsdfParams, wo: vec3f, u: vec3f) -> PtBsdfSample {
     }
     var z = sqrt(max(0.0, 1.0 - dx * dx - dy * dy));
     if (wo.z < 0.0) { z = -z; }
-    s = PtBsdfSample(vec3f(dx, dy, z), p.reflectance / PT_PI, abs(z) / PT_PI, PT_FLAG_REFLECTION, 1.0);
+    s = PtBsdfSample(vec3f(dx, dy, z), ${dr ? 'ptDiffuseF(p, wo, vec3f(dx, dy, z))' : 'p.reflectance / PT_PI'}, abs(z) / PT_PI, PT_FLAG_REFLECTION, 1.0);
   } else if (p.kind == PT_BSDF_CONDUCTOR) {
     if (ptIsSmooth(p.alpha)) {
       let wi = vec3f(-wo.x, -wo.y, wo.z);
