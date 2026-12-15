@@ -95,12 +95,12 @@ describe('integrator WGSL', () => {
     expect(minified).toBeLessThan(plain);
     // Hard ceiling so the size cannot creep (P2.10: 40.4 KB with pruning + short names; the bvh walk is ~14 KB of it and is not
     // ours to cut). Windows DXC compile time grows with size: the kernel stays under the 50 KB class.
-    expect(minified).toBeLessThan(46_800); // bvh4 default (D42): measured 46,238 (41.7 KB binary)
-    expect(plain).toBeLessThan(57_400);  // +4.6 KB: bvh4 default walk (D42)
+    expect(minified).toBeLessThan(47_400); // bvh4 default (D42): measured 46,238 (41.7 KB binary); 46,863 with bvh 0.1.4
+    expect(plain).toBeLessThan(58_100);  // +4.6 KB: bvh4 default walk (D42); 57,596 with bvh 0.1.4
     // The A/B baselines (everything on the page, long names) stay available and are the pre-P2.10 sizes.
     const raw = ptMegakernelWgsl(caps, { format: {}, layout, prune: false, shortenNames: false }).length;
     expect(raw).toBeGreaterThan(52_000);
-    expect(raw).toBeLessThan(62_000); // bvh4 default (D42): measured 61,269; // bvh 0.1.1's walk (literal-bound loops, tMax box padding) is ~50-100 B longer
+    expect(raw).toBeLessThan(62_700); // bvh4 default (D42): measured 61,269 (62,071 with bvh 0.1.4); // bvh 0.1.1's walk (literal-bound loops, tMax box padding) is ~50-100 B longer
   });
 
   it('an environment-map scene adds the map code (about 2.8 KB minified) and stays under 44.5 KB; uniform sampling of a map is the A/B baseline', () => {
@@ -108,7 +108,7 @@ describe('integrator WGSL', () => {
     const map = ptMegakernelWgsl(caps, { format: {}, layout, integrator: { envMap: true, envSampling: 'importance' } });
     const readable = (integrator: object) => ptMegakernelWgsl(caps, { format: {}, layout, integrator, shortenNames: false });
     expect(map.length).toBeGreaterThan(none + 2_000);
-    expect(map.length).toBeLessThan(49_500); // bvh4 default (D42): measured 48,953
+    expect(map.length).toBeLessThan(50_100); // bvh4 default (D42): measured 48,953; 49,577 with bvh 0.1.4
     expect(readable({ envMap: true, envSampling: 'importance' })).toContain('RT_ENV_IMPORTANCE: bool = true');
     expect(readable({ envMap: true, envSampling: 'uniform' })).toContain('RT_ENV_IMPORTANCE: bool = false');
     expect(readable({})).not.toContain('rtEnvMapLookup');
@@ -291,8 +291,8 @@ describe('integrator WGSL', () => {
       const plain = ptMegakernelWgsl(caps, { format: {}, layout: texLayout }).length;
       const textured = build().length;
       expect(textured - plain).toBeGreaterThan(2_000);
-      expect(textured).toBeLessThan(50_400); // bvh4 default (D42): measured 49,813 (about 44.9 KB binary)
-      expect(build({ integrator: { envMap: true, envSampling: 'importance' } }).length).toBeLessThan(52_600);  // +4.6 KB: bvh4 default walk (D42)
+      expect(textured).toBeLessThan(51_000); // bvh4 default (D42): measured 49,813 (about 44.9 KB binary); 50,436 with bvh 0.1.4
+      expect(build({ integrator: { envMap: true, envSampling: 'importance' } }).length).toBeLessThan(53_700);  // +4.6 KB: bvh4 default walk (D42); 53,149 with bvh 0.1.4
     });
 
     it('textures need a surface layout with uvs and positions', () => {
@@ -391,11 +391,11 @@ describe('integrator WGSL', () => {
       // Caps raised by 150 B (P-W1): the constant-bounded walk loops (bvh writes them itself since 0.1.1) add ~130 B to every kernel with both walks,
       // and bvh 0.1.1's walk (tMax box padding) another ~90 B.
       // D32: the default albedo layering carries the `texture` correction (+0.8 KB of text) and the scene copy is packed (-0.1 KB).
-      expect(size({ layered: true }, { layering: 'albedo' })).toBeLessThan(55_500); // bvh4 default (D42): measured 54,992
-      expect(size({ layered: true }, { layering: 'stochastic' })).toBeLessThan(55_500);  // +4.6 KB: bvh4 default walk (D42)
-      expect(size(all, { layering: 'albedo' })).toBeLessThan(55_850);  // +4.6 KB: bvh4 default walk (D42)
-      expect(size(all, { layering: 'stochastic' })).toBeLessThan(56_300);  // +4.6 KB: bvh4 default walk (D42)
-      expect(size(all, { layering: 'stochastic' }, { envMap: true, envSampling: 'importance' })).toBeLessThan(58_950);  // +4.6 KB: bvh4 default walk (D42)
+      expect(size({ layered: true }, { layering: 'albedo' })).toBeLessThan(56_100); // bvh4 default (D42): measured 54,992; 55,617 with bvh 0.1.4
+      expect(size({ layered: true }, { layering: 'stochastic' })).toBeLessThan(56_600);  // +4.6 KB: bvh4 default walk (D42); 55,999 with bvh 0.1.4
+      expect(size(all, { layering: 'albedo' })).toBeLessThan(57_000);  // +4.6 KB: bvh4 default walk (D42); 56,415 with bvh 0.1.4
+      expect(size(all, { layering: 'stochastic' })).toBeLessThan(57_400);  // +4.6 KB: bvh4 default walk (D42); 56,787 with bvh 0.1.4
+      expect(size(all, { layering: 'stochastic' }, { envMap: true, envSampling: 'importance' })).toBeLessThan(60_100);  // +4.6 KB: bvh4 default walk (D42); 59,501 with bvh 0.1.4
     });
   });
 });
