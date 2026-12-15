@@ -24,7 +24,7 @@ import type { NanovdbBuild } from '../../scenes/volumes/vdb-nanovdb.ts';
 const NANOVDB_MODULE = '../../scenes/volumes/vdb-nanovdb.ts'; // not a literal inside `new URL(..)`: a bundler would copy the file as an asset
 const loadNanovdb = async (): Promise<typeof import('../../scenes/volumes/vdb-nanovdb.ts')> => import(/* @vite-ignore */ new URL(NANOVDB_MODULE, import.meta.url).href);
 import type { Rgb2SpecTable } from '@pmndrs/pathtracer';
-import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModeMaxVolumeDepth, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptDefaultWeightBlend, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, ptCounterImageSum, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions, type PtwfAutoMaterials } from '@pmndrs/pathtracer';
+import { brickMajorants, ptRoundGridF16, ptQuantizeGridR8, PtMegakernel, PtWavefront, ptwfAutoPolicy, ptApplyMode, ptMegakernelWgsl, ptModeMaxVolumeDepth, ptModePreset, type PtMode, resolveRestirOptions, PT_PAIR, ptCameraBasis, ptMaterialFeatures, ptDefaultWeightBlend, ptDefaultS12Lobes, ptPixelSeed, ptSample2D, PT_COUNTER, PT_COUNTER_WORDS, ptCounterImageSum, type PtAovs, type PtCounters, type PtImage, type PtIntegratorOptions, type PtLayeredOptions, type PtMaterialOptions, type PtMegakernelOptions, type PtWavefrontOptions, type PtwfAutoMaterials } from '@pmndrs/pathtracer';
 import type { FeatureSupport, Image, RenderBudget, RenderResult, RendererAdapter, RendererInfo } from '../../src/adapter.ts';
 import type { TriangleMesh } from '../../scenes/geometry.ts';
 import { resolveOpenPbr } from '../../scenes/openpbr.ts';
@@ -154,11 +154,11 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   weightBlend?: 'threshold' | 'stochastic';
   /** P2.29b (V640): keep the specular lobe / coat of a diffuse-transmitting material as a layer over its diffuse reflection + transmission (albedo layering; forces `layering: 'albedo'`). Default off (V495). Page arg `pt_dt_layer`. */
   diffTransLayer?: boolean;
-  /** S12 (V840): render `base_diffuse_roughness` with the EON lobe (albedo layering under a coat / specular interface; forces `layering: 'albedo'` when a layered material has it). Default off (Lambert). Page arg `pt_diffuse_roughness`. */
+  /** S12 (V840): render `base_diffuse_roughness` with the EON lobe (albedo layering under a coat / specular interface; forces `layering: 'albedo'` when a layered material has it). Default (D43): on for a table that carries the field, `pt_diffuse_roughness=0` = Lambert. Page arg `pt_diffuse_roughness`. */
   diffuseRoughness?: boolean;
-  /** S12 (V842): render `coat_color` as the coat's absorption over the base (albedo layering; forces `layering: 'albedo'` for such materials). Default off (clear coat). Page arg `pt_coat_color`. */
+  /** S12 (V842): render `coat_color` as the coat's absorption over the base (albedo layering; forces `layering: 'albedo'` for such materials). Default (D43): on for a table with a non-white coat colour, `pt_coat_color=0` = clear coat. Page arg `pt_coat_color`. */
   coatColor?: boolean;
-  /** S12 (V841): metals use the F0 / F82-tint Fresnel (`specular_color` tints the edge). Default off (complex Fresnel of the k derived from the base colour). Page arg `pt_f82`. */
+  /** S12 (V841): metals use the F0 / F82-tint Fresnel (`specular_color` tints the edge). Default (D43): on for a metal with a non-white tint or a specular weight other than 1, `pt_f82=0` = the complex Fresnel of the k derived from the base colour. Page arg `pt_f82`. */
   f82?: boolean;
   /** Render `openpbr` materials that use lobes we do not implement (fuzz, thin film, dispersion, subsurface, anisotropy) with those lobes ignored, instead of skipping the scene. Default false. */
   coverage?: boolean;
@@ -448,9 +448,9 @@ export class PtMegakernelAdapter implements RendererAdapter {
         transmissionTint: settings.transmissionTint ?? true,
         ...(settings.weightBlend === 'stochastic' ? { weightBlend: 'stochastic' } : {}),
         ...(settings.diffTransLayer ? { diffTransLayer: true } : {}),
-        ...(settings.diffuseRoughness ? { diffuseRoughness: true } : {}),
-        ...(settings.coatColor ? { coatColor: true } : {}),
-        ...(settings.f82 ? { f82: true } : {}),
+        ...(settings.diffuseRoughness !== undefined ? { diffuseRoughness: settings.diffuseRoughness } : {}),
+        ...(settings.coatColor !== undefined ? { coatColor: settings.coatColor } : {}),
+        ...(settings.f82 !== undefined ? { f82: settings.f82 } : {}),
         ...(settings.textureLod === 'cone' ? { textureConeScale: settings.textureConeScale ?? 'auto' } : {}),
         ...(settings.textureFilter ? { textureFilter: JSON.stringify(settings.textureFilter) } : {}),
       },
@@ -563,7 +563,11 @@ export class PtMegakernelAdapter implements RendererAdapter {
       const weightBlend = this.settings.weightBlend === 'stochastic' ? ('stochastic' as const) : this.settings.weightBlend === 'threshold' ? undefined : ptDefaultWeightBlend([...input.materials.map((m) => createMaterial(m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { restir: modeIntegrator.restir, materialLod: modeIntegrator.materialLod });
       if (weightBlend === 'stochastic' && this.settings.weightBlend === undefined) this.approximations.push('weightBlend stochastic: the library default for a table with fractional coat / transmission weights (D37, V711); pt_weight_blend=threshold is the old 0.5 cut');
       const diffTransLayer = this.settings.diffTransLayer === true;
-      const s12 = { ...(this.settings.diffuseRoughness ? { diffuseRoughness: true } : {}), ...(this.settings.coatColor ? { coatColor: true } : {}), ...(this.settings.f82 ? { f82: true } : {}) };
+      // D43 (V900): the S12 lobes follow the library default (on for a table that carries the field, where the kernel supports it) unless `pt_diffuse_roughness` / `pt_coat_color` / `pt_f82` say 0 or 1.
+      const s12Default = ptDefaultS12Lobes([...input.materials.map((m) => createMaterial(m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { restir: modeIntegrator.restir, materialLod: modeIntegrator.materialLod, ...(this.settings.layering === 'stochastic' ? { layering: 'stochastic' as const } : {}) });
+      const s12On = { diffuseRoughness: this.settings.diffuseRoughness ?? s12Default.diffuseRoughness === true, coatColor: this.settings.coatColor ?? s12Default.coatColor === true, f82: this.settings.f82 ?? s12Default.f82 === true };
+      const s12 = { ...(s12On.diffuseRoughness ? { diffuseRoughness: true } : {}), ...(s12On.coatColor ? { coatColor: true } : {}), ...(s12On.f82 ? { f82: true } : {}) };
+      if (this.settings.diffuseRoughness === undefined && s12Default.diffuseRoughness || this.settings.coatColor === undefined && s12Default.coatColor || this.settings.f82 === undefined && s12Default.f82) this.approximations.push('S12 lobes on by the library default for a table that carries the field (D43, V900); pt_diffuse_roughness=0 / pt_coat_color=0 / pt_f82=0 switch one off');
       const features = ptMaterialFeatures([...input.materials.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { weightBlend, ...(diffTransLayer ? { diffTransLayer } : {}), ...s12 });
       // Diffuse transmission (P2.29) is pbrt's diffusetransmission alone: the dielectric specular lobe / coat of such a material is dropped (DIVERGES V495) unless diffTransLayer (P2.29b, V640) layers it.
       if (features.diffTransLayered) {

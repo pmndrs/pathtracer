@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { MATERIAL_RECORD_WORDS, createMaterial, packMaterial, unpackMaterial, type RtMaterialInput } from '@pmndrs/raytracer';
 import { PT_BSDF_CONDUCTOR, PT_BSDF_DIFFUSE, PT_BSDF_LAYERED, PT_CONDUCTOR_F82, type PtVec3 } from './bsdf.ts';
 import { ptBsdfWgsl } from './bsdf-wgsl.ts';
-import { ptBsdfFromOpenPbr, ptLayeredExtras, ptLayeredFromBsdf, ptMaterialFeatures, type PtMaterialOptions } from './adapter.ts';
+import { ptBsdfFromOpenPbr, ptDefaultS12Lobes, ptLayeredExtras, ptLayeredFromBsdf, ptMaterialFeatures, type PtMaterialOptions } from './adapter.ts';
+import { ptSceneOptions } from '../integrator/scene-options.ts';
+import type { GpuScene } from '@pmndrs/raytracer';
 import { ptCoatAbsorption, ptLayeredEval, type PtLayeredParams } from './layered.ts';
 import { ptLayeredWgsl } from './layered-wgsl.ts';
 import { dirFromAngles } from './bsdf.testutil.ts';
@@ -125,5 +127,54 @@ describe('coat colour (V842)', () => {
     const white = createMaterial({ baseColor: [0.7, 0.4, 0.3], coatWeight: 1 });
     const ow = opts(ptMaterialFeatures([white], { coatColor: true }));
     expect(ptLayeredExtras(white, ow, ptBsdfFromOpenPbr(white, ow, 0))).toEqual({});
+  });
+});
+
+describe('D43 (V900): the S12 lobes default on for a table that carries the field', () => {
+  const rough = createMaterial({ baseColor: [0.5, 0.5, 0.5], baseDiffuseRoughness: 0.5, specularWeight: 0 });
+  const tinted = createMaterial({ baseColor: [0.5, 0.5, 0.5], coatWeight: 1, coatColor: [0.5, 0.2, 0.1] });
+  const tintedMetal = createMaterial({ baseColor: [0.9, 0.6, 0.3], metalness: 1, specularColor: [0.9, 0.7, 0.6] });
+  const plainMetal = createMaterial({ baseColor: [0.9, 0.6, 0.3], metalness: 1 });
+  const weightedMetal = createMaterial({ baseColor: [0.9, 0.6, 0.3], metalness: 1, specularWeight: 0.5 });
+  const measured = createMaterial({ metalness: 1, conductorEtaK: true, conductorEta: [0.2, 0.9, 1.1], conductorK: [3.9, 2.4, 2.2], specularColor: [0.5, 0.5, 0.5] });
+
+  it('switches on exactly the fields the table carries', () => {
+    expect(ptDefaultS12Lobes([plainMetal, createMaterial({ baseColor: [0.5, 0.5, 0.5] })])).toEqual({});
+    expect(ptDefaultS12Lobes([rough])).toEqual({ diffuseRoughness: true });
+    expect(ptDefaultS12Lobes([tinted])).toEqual({ coatColor: true });
+    expect(ptDefaultS12Lobes([tintedMetal])).toEqual({ f82: true });
+    expect(ptDefaultS12Lobes([weightedMetal])).toEqual({ f82: true });
+    expect(ptDefaultS12Lobes([measured])).toEqual({});
+    expect(ptDefaultS12Lobes([rough, tinted, tintedMetal])).toEqual({ diffuseRoughness: true, coatColor: true, f82: true });
+    // a roughness on a metal, and a coat colour without a coat interface (ior 1) or weight, are not carried
+    expect(ptDefaultS12Lobes([createMaterial({ metalness: 1, baseDiffuseRoughness: 1 }), createMaterial({ coatWeight: 0, coatColor: [0.5, 0.5, 0.5] }), createMaterial({ coatWeight: 1, coatIor: 1, coatColor: [0.5, 0.5, 0.5] })])).toEqual({});
+  });
+
+  it('respects the refusals by not enabling, never by throwing', () => {
+    const all = [rough, tinted, tintedMetal];
+    expect(ptDefaultS12Lobes(all, { restir: {} })).toEqual({});
+    expect(ptDefaultS12Lobes(all, { materialLod: 'secondary' })).toEqual({});
+    expect(ptDefaultS12Lobes(all, { materialLod: 'full' })).toEqual({ diffuseRoughness: true, coatColor: true, f82: true });
+    // the stochastic walk has neither the EON base nor the coat absorption; the F82 Fresnel needs no layering
+    expect(ptDefaultS12Lobes(all, { layering: 'stochastic' })).toEqual({ f82: true });
+  });
+
+  it('ptSceneOptions applies it, a caller\'s explicit value wins, and a table without the fields keeps its features', () => {
+    const scene = (materials: RtMaterialInput[]) => ({ input: { materials }, copy: { layout: { normals: true, uvs: false, positions: true } }, format: {}, packing: 'split' }) as unknown as GpuScene;
+    const feat = (o: ReturnType<typeof ptSceneOptions>) => o.integrator?.materials?.features;
+    const withFields = scene([{ baseColor: [0.5, 0.5, 0.5], baseDiffuseRoughness: 0.5, specularWeight: 0 }, { baseColor: [0.5, 0.5, 0.5], coatWeight: 1, coatColor: [0.5, 0.2, 0.1] }, { baseColor: [0.9, 0.6, 0.3], metalness: 1, specularColor: [0.9, 0.7, 0.6] }]);
+    const on = ptSceneOptions(withFields);
+    expect(on.integrator?.materials).toMatchObject({ diffuseRoughness: true, coatColor: true, f82: true });
+    expect(feat(on)).toMatchObject({ diffRough: true, coatColor: true, f82: true });
+    const off = ptSceneOptions(withFields, { integrator: { materials: { diffuseRoughness: false, coatColor: false, f82: false } as never } });
+    expect(feat(off)?.diffRough).toBeUndefined();
+    expect(feat(off)?.coatColor).toBeUndefined();
+    expect(feat(off)?.f82).toBeUndefined();
+    expect(feat(ptSceneOptions(withFields, { integrator: { restir: {} } }))?.diffRough).toBeUndefined();
+    expect(feat(ptSceneOptions(withFields, { layered: { layering: 'stochastic', maxDepth: 64 } }))).toMatchObject({ f82: true });
+    expect(feat(ptSceneOptions(withFields, { layered: { layering: 'stochastic', maxDepth: 64 } }))?.diffRough).toBeUndefined();
+    const plain = scene([{ baseColor: [0.5, 0.5, 0.5] }, { baseColor: [0.9, 0.6, 0.3], metalness: 1 }]);
+    expect(ptSceneOptions(plain).integrator?.materials).toEqual(expect.not.objectContaining({ diffuseRoughness: true }));
+    expect(feat(ptSceneOptions(plain))).toEqual(ptMaterialFeatures([createMaterial({ baseColor: [0.5, 0.5, 0.5] }), createMaterial({ baseColor: [0.9, 0.6, 0.3], metalness: 1 })]));
   });
 });

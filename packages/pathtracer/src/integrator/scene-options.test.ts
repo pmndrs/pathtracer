@@ -41,11 +41,17 @@ describe('ptSceneOptions', () => {
     expect(ptSceneOptions(scene, { integrator: { materials: null } }).integrator?.materials).toBeNull();
   });
 
-  // S12 (V840-V842): the three options that render stored parameters recompute the features; without them nothing changes.
-  it('the S12 material options switch their features on, and only with the option', () => {
+  // S12 (V840-V842) + D43 (V900): the three lobes default ON for a table that carries the field, an explicit false switches one off, and the features follow.
+  it('the S12 material options default on for a table with the field, and an explicit false wins', () => {
     const material = { baseColor: [0.8, 0.5, 0.3] as [number, number, number], baseDiffuseRoughness: 0.5, coatWeight: 1, coatColor: [0.5, 0.4, 0.3] as [number, number, number], metalness: 0.5 };
     const scene = fakeScene({ meshes: [quad], instances: [{ meshIndex: 0, instanceIndex: 0, objectToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], material: 0 }], materials: [material] });
-    const off = ptSceneOptions(scene).integrator?.materials?.features;
+    const dflt = ptSceneOptions(scene).integrator?.materials;
+    expect(dflt?.diffuseRoughness).toBe(true);
+    expect(dflt?.coatColor).toBe(true);
+    expect(dflt?.features.diffRough).toBe(true);
+    expect(dflt?.features.coatColor).toBe(true);
+    expect(dflt?.f82).toBeUndefined(); // an untinted metal keeps the complex Fresnel
+    const off = ptSceneOptions(scene, { integrator: { materials: { diffuseRoughness: false, coatColor: false, f82: false } as never } }).integrator?.materials?.features;
     expect(off && 'diffRough' in off).toBe(false);
     expect(off && 'coatColor' in off).toBe(false);
     expect(off && 'f82' in off).toBe(false);

@@ -11,7 +11,7 @@
  */
 import { ALPHA_MODE, createMaterial } from '@pmndrs/raytracer';
 import type { GpuScene, RtMaterialInput, SceneCopyPacking } from '@pmndrs/raytracer';
-import { ptDefaultWeightBlend, ptMaterialFeatures } from '../bsdf/adapter.ts';
+import { ptDefaultS12Lobes, ptDefaultWeightBlend, ptMaterialFeatures } from '../bsdf/adapter.ts';
 import type { PtLayeredOptions } from '../bsdf/layered.ts';
 import type { PtIntegratorOptions } from './integrator-wgsl.ts';
 import type { PtMegakernelOptions } from './megakernel.ts';
@@ -40,8 +40,15 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   // D37 (V711): weightBlend defaults to 'stochastic' for a table with fractional coat / transmission weights, where the kernel supports it (the mode preset's materialLod counts); an explicit value wins.
   const effective = ptApplyMode({ mode: rest.mode, integrator: extra }).integrator ?? extra;
   const weightBlend = extra.materials?.weightBlend ?? ptDefaultWeightBlend([...records, ...probeRecords], effective);
+  // D43 (V900): the S12 lobes (diffuse roughness, coat colour, F82 tint) default ON for a table that carries the field, where the kernel supports them; an explicit value (even `false`) wins.
+  const s12Default = ptDefaultS12Lobes([...records, ...probeRecords], { restir: effective.restir, materialLod: effective.materialLod, ...(layered?.layering === 'stochastic' || extra.materials?.layered?.layering === 'stochastic' ? { layering: 'stochastic' as const } : {}) });
+  const s12 = {
+    ...((extra.materials?.diffuseRoughness ?? s12Default.diffuseRoughness) ? { diffuseRoughness: true } : {}),
+    ...((extra.materials?.coatColor ?? s12Default.coatColor) ? { coatColor: true } : {}),
+    ...((extra.materials?.f82 ?? s12Default.f82) ? { f82: true } : {}),
+  };
   // S12: the options that switch a stored parameter on (V840-V842) change the features too
-  const featureOptions = { ...(weightBlend ? { weightBlend } : {}), ...(extra.materials?.diffTransLayer ? { diffTransLayer: true } : {}), ...(extra.materials?.diffuseRoughness ? { diffuseRoughness: true } : {}), ...(extra.materials?.coatColor ? { coatColor: true } : {}), ...(extra.materials?.f82 ? { f82: true } : {}) };
+  const featureOptions = { ...(weightBlend ? { weightBlend } : {}), ...(extra.materials?.diffTransLayer ? { diffTransLayer: true } : {}), ...s12 };
   const features = ptMaterialFeatures([...records, ...probeRecords], Object.keys(featureOptions).length > 0 ? featureOptions : undefined);
   // S12: a MASK material is cut out with or without textures (a constant opacity decides then); a BLEND one with opacity below 1 (or any texture, whose alpha may dip) passes stochastically.
   const alphaMask = records.some((m) => m.alphaMode === ALPHA_MODE.mask);
@@ -58,7 +65,7 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
     ...(scene.copy.lightTree ? { lightTree: true } : {}),
     ...(scene.copy.lightGuide ? { lightGuide: true } : {}),
     ...extra,
-    materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}), ...(weightBlend ? { weightBlend } : {}) },
+    materials: extra.materials === null ? null : { features, ...(layered ? { layered } : {}), ...(extra.materials ?? {}), ...(weightBlend ? { weightBlend } : {}), ...s12 },
   };
   return { ...rest, format: scene.format, layout: scene.copy.layout, textures: scene.copy.textureLayout ?? null, scenePacking: ptScenePacking(scene.packing), integrator };
 }

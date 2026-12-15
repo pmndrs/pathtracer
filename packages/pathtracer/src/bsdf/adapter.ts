@@ -38,7 +38,7 @@
  *  (pbrt `coatedconductor`): interface (`coatIor`, `coatRoughness`), conductor eta and k divided by `coatIor`, alpha `specularRoughness^2`.
  *  Packing: `ior`/`alpha` = interface, `reflectance` = conductor eta', `eta` = conductor k', `k` = (thickness, conductor alpha, 1 = conductor).
  */
-import { MATERIAL_DIFFUSE_ROUGHNESS_SHIFT, MATERIAL_FLAG, type RtMaterial } from '@pmndrs/raytracer';
+import { MATERIAL_DIFFUSE_ROUGHNESS_SHIFT, MATERIAL_FLAG, TEXTURE_SLOT_NONE, type RtMaterial } from '@pmndrs/raytracer';
 import { PT_BSDF_BLACK, PT_CONDUCTOR_F82, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFUSE, PT_BSDF_LAYERED, PT_BSDF_THIN, ptFrComplex, ptFrDielectric, ptIsSmooth, type PtBsdfParams, type PtVec3 } from './bsdf.ts';
 import { ptAlbedoBaseInternal, type PtLayeredOptions, type PtLayeredParams } from './layered.ts';
 import { ptDielectricF0, ptLayeredAlbedo } from './layered-lut.ts';
@@ -232,6 +232,29 @@ export function ptWeightLayers(m: RtMaterial, options: Pick<PtMaterialOptions, '
 export function ptDefaultWeightBlend(materials: readonly RtMaterial[], o: { restir?: unknown; materialLod?: 'full' | 'secondary' } = {}): 'stochastic' | undefined {
   if (!ptWeightBlendSupported(o)) return undefined;
   return materials.some((m) => (m.coatWeight > 0 && m.coatWeight < 1) || (m.transmissionWeight > 0 && m.transmissionWeight < 1)) ? 'stochastic' : undefined;
+}
+
+/**
+ * D43 (V900): the library default of the S12 lobes (`diffuseRoughness`, `coatColor`, `f82`). Each is ON when the material table actually carries the field (so a table without keeps its kernel byte for byte)
+ * and the kernel can run it: no ReSTIR, no `materialLod: 'secondary'`, and for the two layered lobes (diffuse roughness, coat colour) no explicit `layered.layering: 'stochastic'` (they live in the albedo
+ * layering). The carried field means: `baseDiffuseRoughness > 0` on a non-metal; a non-white `coatColor` on a coat with an interface; for the F82 metal a non-white `specularColor` (or a texture of it) or a
+ * `specularWeight` other than 1 on a metal that is not a measured conductor (a white tint with weight 1 stays on the complex Fresnel of the reflectance conductor, which tracks the pbrt / Mitsuba
+ * conductor closer than the F82 curve). Returns only the keys that are on. `ptSceneOptions` applies it; a caller who builds `integrator.materials` by hand keeps the options off unless they call this,
+ * because `features` must be computed with the same setting.
+ */
+export function ptDefaultS12Lobes(
+  materials: readonly RtMaterial[],
+  o: { restir?: unknown; materialLod?: 'full' | 'secondary'; layering?: 'albedo' | 'stochastic' } = {},
+): Pick<PtMaterialOptions, 'diffuseRoughness' | 'coatColor' | 'f82'> {
+  if (!ptWeightBlendSupported(o)) return {};
+  const out: { diffuseRoughness?: true; coatColor?: true; f82?: true } = {};
+  const albedo = o.layering !== 'stochastic';
+  for (const m of materials) {
+    if (albedo && m.baseDiffuseRoughness > 0 && m.metalness < 1) out.diffuseRoughness = true;
+    if (albedo && m.coatWeight > 0 && m.coatIor !== 1 && (m.coatColor[0] !== 1 || m.coatColor[1] !== 1 || m.coatColor[2] !== 1)) out.coatColor = true;
+    if (m.metalness > 0 && !m.conductorEtaK && (m.specularWeight !== 1 || m.specularColorTexture !== TEXTURE_SLOT_NONE || m.specularColor[0] !== 1 || m.specularColor[1] !== 1 || m.specularColor[2] !== 1)) out.f82 = true;
+  }
+  return out;
 }
 
 /** Whether `weightBlend: 'stochastic'` compiles with these integrator options (the two refusals of `resolveIntegratorOptions`, V610). */

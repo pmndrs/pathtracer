@@ -1,7 +1,8 @@
 // The megakernel variants (Tier 0 / env / OpenPBR / textured) shared by `size-snapshot.ts` (Node, fixed caps) and the `kernel-compile` page
 // (browser, the device's caps). Browser-safe: no node:fs.
 import type { Caps, SceneCopyPacking } from '@pmndrs/raytracer';
-import { loadMtlxMaterial, mtlxProgramsWgsl, ptApplyMode, ptMegakernelWgsl, ptRestirBuild, ptWavefrontBuild } from '@pmndrs/pathtracer';
+import { createMaterial } from '@pmndrs/raytracer';
+import { loadMtlxMaterial, mtlxProgramsWgsl, ptApplyMode, ptDefaultS12Lobes, ptMaterialFeatures, ptMegakernelWgsl, ptRestirBuild, ptWavefrontBuild } from '@pmndrs/pathtracer';
 import { DOC_PROC, DOC_UV } from './scenes/ab/materialx-scenes.ts';
 
 /** R2b cutout shadow modes (`integrator.alphaShadow`), shared by the megakernel and wavefront variant lists. */
@@ -90,6 +91,24 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['pbr-albedo-coatColor'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { coatColor: true, coatedMetal: true }) } as never);
   variants['pbr-albedo-f82'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { f82: true }) } as never);
   variants['pbr-albedo-s12-all'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffRough: true, coatColor: true, f82: true, coatedMetal: true }) } as never);
+  // D43 (V900): what `ptSceneOptions` compiles for a material table that carries the S12 fields (the library default switches the lobes on by `ptDefaultS12Lobes`; the variants above only show the flags). New files only:
+  // `s12-default-<field>` is a one-material table, `-all` the three together, `mode-preview-s12-default` the same table under the preview preset (materialLod secondary refuses the lobes: its text is the table without them).
+  const s12Tables = {
+    diffRough: [createMaterial({ baseColor: [0.8, 0.5, 0.2], specularWeight: 0, baseDiffuseRoughness: 0.6 })],
+    coatColor: [createMaterial({ baseColor: [0.8, 0.8, 0.8], coatWeight: 1, coatRoughness: 0.2, coatColor: [0.9, 0.3, 0.1] })],
+    f82: [createMaterial({ baseColor: [0.95, 0.64, 0.54], metalness: 1, specularRoughness: 0.5, specularColor: [0.95, 0.75, 0.7] })],
+  };
+  const s12All = Object.values(s12Tables).flat();
+  const s12Kernel = (table: ReturnType<typeof createMaterial>[], mode?: 'preview' | 'realtime') => () => {
+    const effective: { restir?: unknown; materialLod?: 'full' | 'secondary' } = mode ? (ptApplyMode({ mode, integrator: {} } as never) as { integrator?: { restir?: unknown; materialLod?: 'full' | 'secondary' } }).integrator ?? {} : {};
+    const lobes = ptDefaultS12Lobes(table, { restir: effective.restir, materialLod: effective.materialLod });
+    const features = ptMaterialFeatures(table, lobes);
+    const base = { format: {}, layout, ...(mode ? { mode } : {}), integrator: { materials: { features, layered: { layering: 'albedo' }, ...lobes } } };
+    return mk(caps, (mode ? ptApplyMode(base as never) : base) as never);
+  };
+  for (const [name, table] of Object.entries(s12Tables)) variants[`s12-default-${name}`] = s12Kernel(table);
+  variants['s12-default-all'] = s12Kernel(s12All);
+  variants['mode-preview-s12-default'] = s12Kernel(s12All, 'preview');
   variants['pbr-albedo-fuzz-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { fuzz: true, thinFilm: true }) } as never);
   // Participating media (P5): only compiled when `integrator.volumes` is set (the variants above stay byte-identical). One homogeneous medium bounded by an interface material, and the same plus a grid medium.
   const volHomog = { media: [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }], materials: [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }] };
