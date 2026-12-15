@@ -20,6 +20,7 @@ describe('wavefront auto policy (P3.9)', () => {
   it('frames (P4.1b): no refill ever; the plain wavefront only for a big scene on a big enough film', () => {
     expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, triangles: 262_000 })).toMatchObject({ scheduler: 'wavefront', refill: false, layers: 1 });
     expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, triangles: 40 }).scheduler).toBe('megakernel');
+    expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, frameMedia: true, triangles: 262_000 }).scheduler).toBe('megakernel'); // V830
     expect(ptwfAutoPolicy({ width: 128, height: 128, maxDepth: 2, subgroups: true, frame: true, triangles: 262_000 }).scheduler).toBe('megakernel');
     expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true }).scheduler).toBe('megakernel'); // not a frame: unchanged
   });

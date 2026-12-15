@@ -35,6 +35,8 @@ describe('P5 feature combinations', () => {
   });
   it('volumes, spectral (V270, V272) and restir.gi (P5) all run on the wavefront', () => {
     expect(ptwfUnsupported({ volumes })).toBeNull();
+    expect(ptwfUnsupported({ volumes, frame: true, frameMedia: false })).toBeNull(); // V5.1d: the scatter point is the guide
+    expect(ptwfUnsupported({ volumes, frame: true })).toMatch(/frameMedia/); // V830: the resolved default is on (V760) and the wavefront has no guide ray
     expect(ptwfUnsupported({ spectral: true })).toBeNull();
     expect(ptwfUnsupported({ restir: { ...(restir as object), gi: {} } as never })).toBeNull();
   });

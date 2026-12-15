@@ -213,6 +213,8 @@ function ptApplyModePreset<T extends PtModeOptions>(options: T, scheduler: 'mega
   // V7.5: real-time frames of a scene with media split the camera ray's single scattering off the denoised planes (plane 6, `frameMedia`; the guides then come from the first solid surface, so SVGF keeps its
   // history). Megakernel only, and only where the kernel accepts it (frame + the emission plane, no `outputs`); an explicit caller value (even false) wins.
   if (options.mode === 'realtime' && scheduler === 'megakernel' && merged.volumes && merged.frame && merged.frameEmission !== 'none' && !(merged.volumes as PtVolumeOptions).outputs) set('frameMedia', true);
+  // V830: the wavefront has no frameMedia (its frame planes use the first scatter point as guide, V5.1d); since V760 the resolved default is ON, so the preset says false there (a caller's value still wins and the wavefront then throws).
+  if (options.mode === 'realtime' && scheduler === 'wavefront' && merged.volumes && merged.frame) set('frameMedia', false);
   const materials = merged.materials as { features: { layered?: boolean }; layered?: Record<string, unknown> } | null | undefined;
   if (preset.layered && materials?.features.layered) {
     const layered: Record<string, unknown> = { ...(materials.layered ?? {}) };
