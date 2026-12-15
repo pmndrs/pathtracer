@@ -106,7 +106,8 @@ describe('scene copy WGSL', () => {
     // `dispersion` (P5) is read by the spectral mode's `ptMaterialDispersion`, for the same reason.
     // The extension texture slots (P1.4c5) are in the struct only with `ext` (the default kernel text is unchanged).
     // `subsurfaceWeight` / `subsurfaceColor` (P2.29) share those words and are read by `ptMaterialDiffTrans`.
-    const film = ['thinFilmWeight', 'thinFilmThickness', 'thinFilmIor', 'dispersion', 'subsurfaceWeight', 'subsurfaceColor'];
+    // `baseDiffuseRoughness` (S12) lives in the flags word and is read by `ptMaterialDiffRough`.
+    const film = ['thinFilmWeight', 'thinFilmThickness', 'thinFilmIor', 'dispersion', 'subsurfaceWeight', 'subsurfaceColor', 'baseDiffuseRoughness'];
     const ext: string[] = [...EXT_TEXTURE_FIELDS];
     expect(fieldsOf(rtMaterialWgsl(), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => ![...film, ...ext].includes(k)).sort());
     expect(fieldsOf(rtMaterialWgsl({ ext: true }), 'RtMaterial').sort()).toEqual(Object.keys(defaultMaterial()).filter((k) => !film.includes(k)).sort());

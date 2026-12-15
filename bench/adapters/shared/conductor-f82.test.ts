@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { conductorF0 } from '../../exporters/common.ts';
-import { F82_MU, conductorF82, conductorFresnel, f82Model, schlick } from './conductor-f82.ts';
+import { F82_MU, conductorF82, conductorFresnel, f82Model, f82RgbToEtaK, f82ToEtaK, schlick } from './conductor-f82.ts';
 
 const COPPER = { eta: [0.2, 0.924, 1.102], k: [3.912, 2.452, 2.142] };
 
@@ -51,5 +51,29 @@ describe('conductor F0 / F82 tint (P0.20)', () => {
       }
       expect(errF82).toBeLessThan(errSchlick);
     }
+  });
+});
+
+describe('F82 -> conductor eta / k (S12, V841)', () => {
+  it('reproduces both anchors for a range of F0 and tint', () => {
+    // a conductor reaches only some tints at a given F0 (F0 0.6: 0.59 to 1.27; F0 0.97: 0.91 to 1.01): the pairs below are inside, the last one is not
+    for (const [f0, tint] of [[0.05, 1], [0.3, 1], [0.3, 0.85], [0.6, 1], [0.6, 0.7], [0.9, 0.9], [0.97, 1]] as const) {
+      {
+        const s = f82ToEtaK(f0, tint);
+        expect(s, `f0 ${f0} tint ${tint}`).not.toBeNull();
+        expect(conductorFresnel(s!.eta, s!.k, 1)).toBeCloseTo(f0, 7);
+        expect(conductorFresnel(s!.eta, s!.k, F82_MU)).toBeCloseTo(tint * schlick(f0, F82_MU), 7);
+      }
+    }
+    expect(f82ToEtaK(0.97, 0.5)).toBeNull();
+  });
+  it('the conductor follows the F82 model between the anchors to ~0.02 (copper-like tint; 0.04 at the grazing 0.05)', () => {
+    const f0 = [0.95, 0.64, 0.54];
+    const tint = [0.95, 0.75, 0.7];
+    const fit = f82RgbToEtaK(f0, tint)!;
+    expect(fit).not.toBeNull();
+    let worst = 0;
+    for (let c = 0; c < 3; c++) for (const mu of [0.9, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05]) worst = Math.max(worst, Math.abs(conductorFresnel(fit.eta[c]!, fit.k[c]!, mu) - f82Model(f0[c]!, tint[c]!, mu)));
+    expect(worst).toBeLessThan(0.045);
   });
 });

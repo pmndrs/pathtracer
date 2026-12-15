@@ -19,7 +19,7 @@ import { num, roughnessToAlpha, shorterAxisFovDeg, usedTextures, vec, worldMeshe
 import { encodePng } from './png.ts';
 import { pbrtMedium } from './media.ts';
 import { srgbToLinear, TextureSet } from './textures.ts';
-import { cauchyFit, deriveOpenPbr, LAYERED_DEFAULTS, LAYERED_THICKNESS } from './openpbr.ts';
+import { cauchyFit, deriveOpenPbr, f82MetalEtaK, LAYERED_DEFAULTS, LAYERED_THICKNESS } from './openpbr.ts';
 import type { HomogeneousAbsorber, NativeCtx } from './openpbr.ts';
 import type { Exporter, ExportedFile } from './types.ts';
 import type { OpenPbrParams, Rgb } from '../scenes/schema.ts';
@@ -141,7 +141,9 @@ export function pbrtOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx): 
 
   // ----- metal end
   const metalNode = (): string => {
-    if (m.specularColor.some((c) => c !== 1)) note('specular_color != 1 on a metal (F82 tint) is ignored: reflectance = base_color is the F0');
+    const f82 = m.coatWeight > 0 || baseName ? null : f82MetalEtaK(d.base, m.specularColor, m.specularWeight);
+    if (f82) note(f82.note);
+    else if (m.specularColor.some((c) => c !== 1)) note('specular_color != 1 on a metal (F82 tint) is ignored: reflectance = base_color is the F0');
     if (m.coatWeight > 0) {
       const coated = add('coatedconductor', {
         type: 'coatedconductor',
@@ -151,6 +153,7 @@ export function pbrtOpenPbr(matName: string, p: OpenPbrParams, ctx: NativeCtx): 
       note(`coat_weight ${m.coatWeight} < 1: linear mix of the bare conductor and the coated one (OpenPBR scales the coat Fresnel instead)`);
       return mix(add('conductor', { type: 'conductor', params: `${rgbP('reflectance', d.base)} ${rough('', d.alphaU, d.alphaV)} "bool remaproughness" false` }), coated, m.coatWeight);
     }
+    if (f82?.eta && f82.k) return add('conductor', { type: 'conductor', params: `${rgbP('eta', f82.eta)} ${rgbP('k', f82.k)} ${rough('', d.alphaU, d.alphaV)} "bool remaproughness" false` });
     return add('conductor', { type: 'conductor', params: `${reflectance()} ${rough('', d.alphaU, d.alphaV)} "bool remaproughness" false` });
   };
 

@@ -40,7 +40,9 @@ export function ptSceneOptions(scene: GpuScene, overrides: PtSceneOptionsOverrid
   // D37 (V711): weightBlend defaults to 'stochastic' for a table with fractional coat / transmission weights, where the kernel supports it (the mode preset's materialLod counts); an explicit value wins.
   const effective = ptApplyMode({ mode: rest.mode, integrator: extra }).integrator ?? extra;
   const weightBlend = extra.materials?.weightBlend ?? ptDefaultWeightBlend([...records, ...probeRecords], effective);
-  const features = ptMaterialFeatures([...records, ...probeRecords], weightBlend || extra.materials?.diffTransLayer ? { ...(weightBlend ? { weightBlend } : {}), ...(extra.materials?.diffTransLayer ? { diffTransLayer: true } : {}) } : undefined);
+  // S12: the options that switch a stored parameter on (V840-V842) change the features too
+  const featureOptions = { ...(weightBlend ? { weightBlend } : {}), ...(extra.materials?.diffTransLayer ? { diffTransLayer: true } : {}), ...(extra.materials?.diffuseRoughness ? { diffuseRoughness: true } : {}), ...(extra.materials?.coatColor ? { coatColor: true } : {}), ...(extra.materials?.f82 ? { f82: true } : {}) };
+  const features = ptMaterialFeatures([...records, ...probeRecords], Object.keys(featureOptions).length > 0 ? featureOptions : undefined);
   // S12: a MASK material is cut out with or without textures (a constant opacity decides then); a BLEND one with opacity below 1 (or any texture, whose alpha may dip) passes stochastically.
   const alphaMask = records.some((m) => m.alphaMode === ALPHA_MODE.mask);
   const alphaBlend = records.some((m) => m.alphaMode === ALPHA_MODE.blend && (m.opacity < 1 || !!scene.copy.textureLayout));

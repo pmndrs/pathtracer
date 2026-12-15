@@ -62,7 +62,15 @@ On top of these:
 - **Alpha mask**: with `alphaMode` mask, a hit where the base colour alpha × `opacity` is below `alphaCutoff` is passed through. With no base colour texture the constant `opacity` decides, for the whole card.
 - **Alpha blend**: with `alphaMode` blend, a hit is kept with probability base colour alpha × `opacity` and passed through otherwise (stochastic transparency, as pbrt's `alpha` and Mitsuba's `mask`). Camera, bounce and shadow rays all see it, so a card of opacity a in front of a background reads a × card + (1 − a) × background after averaging. Light that crosses the card is not tinted by it: this is straight-through transparency, not a thin absorbing sheet.
 
-The coat weight and the transmission weight are thresholded at 0.5: there is no partial coat or partial transmission. These parameters are stored but not rendered yet: coat colour, subsurface, diffuse roughness, and the metal's F82 tint. `dispersion` is only read in spectral mode (**Experimental**).
+The coat weight and the transmission weight are thresholded at 0.5: there is no partial coat or partial transmission. Three stored parameters render only when you switch them on (off by default, so the default kernels and images do not change):
+
+| Parameter | Option | What it does |
+| --- | --- | --- |
+| `baseDiffuseRoughness` | `diffuseRoughness` | The Lambert base becomes OpenPBR's energy-preserving Oren-Nayar lobe (EON): rough surfaces such as clay or the moon lose the Lambert fall-off toward grazing and keep every bit of the energy (a white EON surface reflects exactly what it receives). On a plain diffuse material and under a coat or specular interface (albedo layering). |
+| `coatColor` | `coatColor` | The coat tints the light that reaches the base and leaves it again: `coatColor ^ ((1 / μt(out) + 1 / μt(in)) / 2)` per channel, μt the cosine inside the coat, so a tint deepens toward grazing. The coat's own reflection stays white. Over a diffuse base and over a coated metal (albedo layering). |
+| `specularColor` of a metal | `f82` | The metal uses OpenPBR's F0 + F82-tint Fresnel, F0 = `baseColor × baseWeight`, scaled by `specularWeight`: `specularColor` tints the reflectance toward grazing (the pale edge of copper or gold). Without it the metal's Fresnel is the complex one of a conductor whose k is derived from F0 and the tint is ignored. Metals with explicit eta and k, and metals under a coat, keep the complex Fresnel. |
+
+Pass the flags to `ptMaterialFeatures(records, { diffuseRoughness: true, coatColor: true, f82: true })` and the same flags in `integrator.materials` next to the features it returns (the bench adapter does this with `pt_diffuse_roughness=1`, `pt_coat_color=1`, `pt_f82=1`). The stochastic layering has neither the EON base nor the coat absorption (use `layering: 'albedo'`), and ReSTIR and `materialLod: 'secondary'` refuse them. `subsurface` is only the thin-walled diffuse transmission above; volumetric subsurface scattering is not rendered. `dispersion` is only read in spectral mode (**Experimental**).
 
 ## Layered BSDF settings
 
@@ -93,6 +101,7 @@ Each lobe costs WGSL, and a big kernel compiles slowly (on Windows in particular
 | `aniso` | an anisotropic metal |
 | `fuzz` | sheen |
 | `thinFilm` | a thin film |
+| `diffRough`, `coatColor`, `f82` | the matching option above is on and some material needs it |
 
 Every material in the table counts, even one no ray ever hits. To edit materials live without recompiling, compile once with `materialProbes` (records that switch lobes on) and rewrite the scene copy on each change, as the [material explorer](https://pmndrs.github.io/pathtracer/examples/pathtracer/materials/) does.
 

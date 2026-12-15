@@ -90,6 +90,9 @@ function ptLayeredWgslBase(options: PtLayeredOptions): string {
   const n = PT_LAYERED_LUT_N;
   const cond = options.conductorBase === true;
   const dt = options.diffTransBase === true;
+  const cc = options.coatColor === true;
+  const dr = options.diffRough === true;
+  if ((cc || dr) && stochastic) throw new Error("ptLayeredWgsl: coatColor / diffRough (S12) need layering 'albedo'");
   if (dt && stochastic) throw new Error("ptLayeredWgsl: diffTransBase (P2.29b) needs layering 'albedo'");
   return /* wgsl */ `
 const PT_FLAG_PROPORTIONAL: u32 = 8u;
@@ -153,7 +156,19 @@ ${cond ? `fn ptLayerSmoothBase(p: PtLayeredParams) -> bool { return p.isCond && 
 }
 fn ptLayerFail() -> PtBsdfSample { return PtBsdfSample(vec3f(0.0), vec3f(0.0), 0.0, 0u, 1.0); }
 
-${stochastic ? stochasticWgsl(cond) : albedoWgsl(n, cond, dt, ptAlbedoCorrectionKind(options))}
+${cc ? coatWgsl() : ''}${stochastic ? stochasticWgsl(cond) : albedoWgsl(n, cond, dt, ptAlbedoCorrectionKind(options), cc, dr)}
+`;
+}
+
+/** S12 (V842): the coat's view-dependent absorption, `ptCoatT ^ ((1 / mu_t(wo) + 1 / mu_t(wi)) / 2)` (twin of `ptCoatAbsorption`); `ptCoatT` is set by the material adapter (white unless a coat with a colour is taken). */
+function coatWgsl(): string {
+  return /* wgsl */ `
+var<private> ptCoatT: vec3f;
+fn ptCoatInside(ior: f32, m: f32) -> f32 { return max(sqrt(max(0.0, 1.0 - (1.0 - m * m) / (ior * ior))), 1e-6); }
+fn ptCoatAbs(ior: f32, muO: f32, muI: f32) -> vec3f {
+  let e = 0.5 * (1.0 / ptCoatInside(ior, muO) + 1.0 / ptCoatInside(ior, muI));
+  return pow(ptCoatT, vec3f(e));
+}
 `;
 }
 
@@ -467,7 +482,7 @@ fn ptLayeredEval(p: PtLayeredParams, wo: vec3f, wi: vec3f, seed: u32) -> PtBsdfE
 `;
 }
 
-function albedoWgsl(n: number, cond: boolean, dt: boolean, corr?: 'lut' | 'texture'): string {
+function albedoWgsl(n: number, cond: boolean, dt: boolean, corr?: 'lut' | 'texture', cc = false, dr = false): string {
   const lut = ptLayeredLut();
   const text = /* wgsl */ `
 // The interface's reflection lobe only (what the albedo layering needs; the walk's restricted-sampling pair is not emitted).
@@ -532,9 +547,9 @@ fn ptLayeredEval(p: PtLayeredParams, wo0: vec3f, wi0: vec3f, seed: u32) -> PtBsd
   if (wo.z < 0.0) { wo = -wo; wi = -wi; }
   if (wo.z == 0.0 || wi.z <= 0.0) { return PtBsdfEval(vec3f(0.0), 0.0); }
   let lm = ptLayerMix(p, wo.z);
-  var fd = p.baseColor / PT_PI * lm.keep;
+  var fd = ${dr ? 'ptDiffBase(p.baseColor, wo, wi)' : 'p.baseColor / PT_PI'} * lm.keep;
   if (PT_LAYER_BASE_INTERNAL) { fd = fd * ptLayerKeep(p, wi.z) * ptLayerInternalGain(p)${corr ? ' * ptLayerCorr(p, wo.z)' : ''}; }
-  let spec = ptTopReflEval(ptLayerTop(p), wo, wi);
+${cc ? '  fd = fd * ptCoatAbs(p.ior, wo.z, wi.z);\n' : ''}  let spec = ptTopReflEval(ptLayerTop(p), wo, wi);
   return PtBsdfEval(fd + spec.f, lm.pS * spec.pdf + (1.0 - lm.pS) * (wi.z / PT_PI));
 }
 fn ptLayeredPdf(p: PtLayeredParams, wo: vec3f, wi: vec3f, seed: u32) -> f32 { return ptLayeredEval(p, wo, wi, seed).pdf; }
@@ -572,7 +587,7 @@ fn ptLayeredSample(p: PtLayeredParams, wo0: vec3f, u: vec3f, seed: u32) -> PtBsd
   return s;
 }
 `;
-  const withCond = cond ? condAlbedoWgsl(text) : text;
+  const withCond = cond ? condAlbedoWgsl(text, cc) : text;
   return dt ? dtAlbedoWgsl(withCond) : withCond;
 }
 
@@ -580,7 +595,7 @@ fn ptLayeredSample(p: PtLayeredParams, wo0: vec3f, u: vec3f, seed: u32) -> PtBsd
  * Coat over a conductor, albedo layering (layered.ts condEval/condSample): the Lambert-base functions are renamed `...D` and wrapped by
  * dispatchers on `p.isCond`.
  */
-function condAlbedoWgsl(text: string): string {
+function condAlbedoWgsl(text: string, cc = false): string {
   const renamed = text.replace(/ptLayeredEval\(/g, 'ptLayeredEvalD(').replace(/ptLayeredPdf\(/g, 'ptLayeredPdfD(').replace(/ptLayeredSample\(/g, 'ptLayeredSampleD(');
   return /* wgsl */ `${renamed}
 fn ptInsideCos(ior: f32, d: f32) -> f32 { return sqrt(max(0.0, 1.0 - (1.0 - d * d) / (ior * ior))); }
@@ -607,7 +622,8 @@ fn ptCondEval(p: PtLayeredParams, wo: vec3f, wi: vec3f) -> PtBsdfEval {
   if (m.pdf > 0.0) {
     let wm = normalize(wo + wi);
     fm = fm * ptCondFresnelRatio(p, abs(dot(wo, wm)));
-    if (PT_LAYER_BASE_INTERNAL) { fm = fm * ptLayerKeep(p, wi.z); }
+    if (PT_LAYER_BASE_INTERNAL) { fm = fm * ptLayerKeep(p, wi.z); }${cc ? `
+    fm = fm * ptCoatAbs(p.ior, wo.z, wi.z);` : ''}
   }
   return PtBsdfEval(fm + spec.f, lm.pS * spec.pdf + (1.0 - lm.pS) * m.pdf);
 }
@@ -630,7 +646,8 @@ fn ptCondSample(p: PtLayeredParams, wo: vec3f, u: vec3f) -> PtBsdfSample {
   if (d.flags == 0u) { return fail; }
   if ((d.flags & PT_FLAG_DELTA) != 0u) {
     var fd = d.f * lm.keep * ptCondFresnelRatio(p, wo.z);
-    if (PT_LAYER_BASE_INTERNAL) { fd = fd * ptLayerKeep(p, d.wi.z); }
+    if (PT_LAYER_BASE_INTERNAL) { fd = fd * ptLayerKeep(p, d.wi.z); }${cc ? `
+    fd = fd * ptCoatAbs(p.ior, wo.z, d.wi.z);` : ''}
     return PtBsdfSample(d.wi, fd, 1.0 - lm.pS, d.flags, 1.0);
   }
   let e = ptCondEval(p, wo, d.wi);

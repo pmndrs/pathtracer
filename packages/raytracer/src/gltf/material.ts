@@ -324,8 +324,7 @@ export function rotationTurns(radians: number): number {
 
 /**
  * The scene-copy material of an OpenPBR parameter set (`buildSceneCopy` input). `texture(key)` maps the parameter set's texture keys to
- * indices into `SceneCopyInput.textures`. The fields the scene copy has map one to one; diffuse roughness and the metal's F82
- * tint have no record slot yet; `subsurface_weight` / `subsurface_color` travel as diffuse transmission (P2.29: the BSDF reads them only with `features.diffTrans`). Dispersion is KHR_materials_dispersion's 20 / Abbe number, scaled (only the spectral mode reads it).
+ * indices into `SceneCopyInput.textures`. The fields the scene copy has map one to one (`base_diffuse_roughness` is in the flags word, S12; the metal's F82 tint is `specular_color`, the coat colour `coat_color`; the path tracer reads them only with its S12 options); `subsurface_weight` / `subsurface_color` travel as diffuse transmission (P2.29: the BSDF reads them only with `features.diffTrans`). Dispersion is KHR_materials_dispersion's 20 / Abbe number, scaled (only the spectral mode reads it).
  */
 export function openPbrToRtMaterial(params: OpenPbrParams, texture: (key: string) => number = (key) => {
   throw new RangeError(`texture '${key}' is not defined`);
@@ -334,7 +333,7 @@ export function openPbrToRtMaterial(params: OpenPbrParams, texture: (key: string
   const tex = (name: string | undefined) => (name ? texture(name) : undefined);
   const baseColorTexture = tex(m.baseColorTexture), roughnessMetalTexture = tex(m.metallicRoughnessTexture), normalTexture = tex(m.normalTexture), emissionTexture = tex(m.emissiveTexture);
   return {
-    baseColor: [...m.baseColor], baseWeight: m.baseWeight, metalness: m.baseMetalness,
+    baseColor: [...m.baseColor], baseWeight: m.baseWeight, metalness: m.baseMetalness, baseDiffuseRoughness: m.baseDiffuseRoughness,
     specularWeight: m.specularWeight, specularColor: [...m.specularColor], specularRoughness: m.specularRoughness, ior: m.specularIor,
     dispersion: m.transmissionDispersionScale > 0 && m.transmissionDispersionAbbeNumber > 0 ? (m.transmissionDispersionScale * 20) / m.transmissionDispersionAbbeNumber : 0,
     specularAnisotropy: m.specularRoughnessAnisotropy, anisotropyRotation: rotationTurns(m.anisotropyRotation),

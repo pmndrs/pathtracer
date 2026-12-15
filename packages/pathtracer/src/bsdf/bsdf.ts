@@ -18,6 +18,7 @@
  * `ThinDielectricBxDF`.
  */
 
+import { eonEval } from './eon.ts';
 import { ptMsF0, ptTurquinFactor, type PtMsCompensation } from './ms-comp.ts';
 import { ptConductorF0, ptFilmActive, ptFilmFresnel, type PtThinFilm } from './thinfilm.ts';
 
@@ -48,6 +49,29 @@ export const PT_BSDF_LAYERED = 5;
  * Not in the default kernel: `PtBsdfOptions.diffTrans`.
  */
 export const PT_BSDF_DIFFTRANS = 6;
+
+/** S12 (V841): a `PT_BSDF_CONDUCTOR` with `ior` = `PT_CONDUCTOR_F82` takes OpenPBR's F0 / F82-tint Fresnel instead of the complex one: `reflectance` = F0 (`base_weight * base_color`), `eta` = the tint (`specular_color`), `k.x` = the weight (`specular_weight`). Real conductors have `ior` 1. */
+export const PT_CONDUCTOR_F82 = 0;
+/** OpenPBR's F82 anchor, cos = 1/7. */
+export const PT_F82_MU = 1 / 7;
+
+/**
+ * OpenPBR 1.1.2 metal Fresnel (the F82-tint model of Kutz et al.), per channel: `w (Schlick(F0, mu) - mu (1 - mu)^6 / (mu_b (1 - mu_b)^6) (1 - tint) Schlick(F0, mu_b))`, mu_b = 1/7, so that
+ * F(mu_b) = w tint Schlick(F0, mu_b) and `tint` = 1 is plain Schlick. Clamped to [0, 1] (a dark tint with a bright F0 can overshoot between the anchors).
+ */
+export function ptFrF82(cosI: number, f0: PtVec3, tint: PtVec3, weight: number): PtVec3 {
+  const mu = Math.min(1, Math.max(0, cosI));
+  const w5 = (1 - mu) ** 5;
+  const wb = (1 - PT_F82_MU) ** 5;
+  const k = (mu * (1 - mu) ** 6) / (PT_F82_MU * (1 - PT_F82_MU) ** 6);
+  const ch = (c: number): number => {
+    const a = f0[c] as number;
+    const schlick = a + (1 - a) * w5;
+    const fb = a + (1 - a) * wb;
+    return weight * Math.min(1, Math.max(0, schlick - k * (1 - (tint[c] as number)) * fb));
+  };
+  return [ch(0), ch(1), ch(2)];
+}
 
 /** `PtBsdfSample.flags` bits. 0 means the sample failed (no direction, treat as absorbed). */
 export const PT_FLAG_DELTA = 1;
@@ -90,6 +114,10 @@ export interface PtBsdfOptions {
    * scene without iridescent materials keeps the kernel text and size.
    */
   thinFilm?: boolean;
+  /** S12, WGSL only: compile the energy-preserving Oren-Nayar diffuse lobe (`ptEonWgsl`; a `PT_BSDF_DIFFUSE` with `alpha.x` > 0). Default false: a scene without rough diffuse materials keeps the kernel text and size. */
+  diffRough?: boolean;
+  /** S12 (V841), WGSL only: compile the F0 / F82-tint metal Fresnel (`ptFrF82`; a conductor with `ior` 0). Default false: the kernel text is unchanged. */
+  f82?: boolean;
   /**
    * Multiple-scattering energy compensation of the rough conductor lobe (P2.5, `ms-comp.ts`): `'turquin'` scales `f` by 1 + F0 (1 / E(mu_o, alpha) - 1) in eval and sample (pdf unchanged).
    * Default `'none'` (the kernel text is unchanged). A quality option, not a reference: pbrt and Mitsuba do not compensate.
@@ -285,6 +313,7 @@ function sameHemisphere(a: PtVec3, b: PtVec3): boolean {
 }
 
 function frConductor(p: PtBsdfParams, cos: number, film?: PtThinFilm): PtVec3 {
+  if (p.ior === PT_CONDUCTOR_F82) return ptFrF82(cos, p.reflectance, p.eta, p.k[0]);
   const f: PtVec3 = [ptFrComplex(cos, p.eta[0], p.k[0]), ptFrComplex(cos, p.eta[1], p.k[1]), ptFrComplex(cos, p.eta[2], p.k[2])];
   return ptFilmActive(film) ? ptFilmFresnel(film, cos, f, ptConductorF0(p.eta, p.k)) : f;
 }
@@ -396,7 +425,7 @@ export function ptBsdfEval(p: PtBsdfParams, wo: PtVec3, wi: PtVec3, options: PtB
   switch (p.kind) {
     case PT_BSDF_DIFFUSE: {
       if (!sameHemisphere(wo, wi)) return none;
-      return { f: scale3(p.reflectance, 1 / PI), pdf: Math.abs(wi[2]) / PI };
+      return { f: p.alpha[0] > 0 ? eonEval(p.reflectance, p.alpha[0], wo, wi) : scale3(p.reflectance, 1 / PI), pdf: Math.abs(wi[2]) / PI };
     }
     case PT_BSDF_CONDUCTOR: {
       if (!sameHemisphere(wo, wi) || ptIsSmooth(p.alpha)) return none;
@@ -409,7 +438,7 @@ export function ptBsdfEval(p: PtBsdfParams, wo: PtVec3, wi: PtVec3, options: PtB
       if (wm[2] < 0) wm = neg(wm);
       const dwo = Math.abs(dot(wo, wm));
       let F = frConductor(p, dwo, options.film);
-      if (options.msCompensation === 'turquin') F = mul3(F, ptTurquinFactor(ptMsF0(p.eta, p.k), cosO, a));
+      if (options.msCompensation === 'turquin') F = mul3(F, ptTurquinFactor(p.ior === PT_CONDUCTOR_F82 ? p.reflectance : ptMsF0(p.eta, p.k), cosO, a));
       const s = (ptGgxD(a, wm) * ptGgxG(a, wo, wi)) / (4 * cosI * cosO);
       return { f: scale3(F, s), pdf: ptGgxVisiblePdf(a, wo, wm) / (4 * dwo) };
     }
@@ -467,7 +496,8 @@ export function ptBsdfSample(p: PtBsdfParams, wo: PtVec3, u: PtVec3, options: Pt
     case PT_BSDF_DIFFUSE: {
       const wc = cosineHemisphere(u[1], u[2]);
       const z = wo[2] < 0 ? -wc[2] : wc[2];
-      s = { wi: [wc[0], wc[1], z], f: scale3(p.reflectance, 1 / PI), pdf: Math.abs(z) / PI, flags: PT_FLAG_REFLECTION, etap: 1 };
+      const wi: PtVec3 = [wc[0], wc[1], z];
+      s = { wi, f: p.alpha[0] > 0 ? eonEval(p.reflectance, p.alpha[0], wo, wi) : scale3(p.reflectance, 1 / PI), pdf: Math.abs(z) / PI, flags: PT_FLAG_REFLECTION, etap: 1 };
       break;
     }
     case PT_BSDF_CONDUCTOR: {
@@ -488,7 +518,7 @@ export function ptBsdfSample(p: PtBsdfParams, wo: PtVec3, u: PtVec3, options: Pt
       const cosI = Math.abs(wi[2]);
       if (cosI === 0 || cosO === 0) return fail;
       let F = frConductor(p, dwo, options.film);
-      if (options.msCompensation === 'turquin') F = mul3(F, ptTurquinFactor(ptMsF0(p.eta, p.k), cosO, a));
+      if (options.msCompensation === 'turquin') F = mul3(F, ptTurquinFactor(p.ior === PT_CONDUCTOR_F82 ? p.reflectance : ptMsF0(p.eta, p.k), cosO, a));
       const f = scale3(F, (ptGgxD(a, wm) * ptGgxG(a, wo, wi)) / (4 * cosI * cosO));
       s = { wi, f, pdf, flags: PT_FLAG_REFLECTION, etap: 1 };
       break;

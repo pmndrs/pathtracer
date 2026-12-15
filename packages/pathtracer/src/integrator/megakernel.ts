@@ -24,7 +24,7 @@ import { ptRenderAllocated, ptRenderUntil, type PtAllocatedOptions, type PtAlloc
 import { loadBlueNoise, rtModuleWgsl, rtOwenSobolWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, type SceneCopyPacking, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtMinifyWgsl, rtCreateComputePipelineAsync, rtSceneBindGroupEntries, sceneFormatOf, rtTransformWgsl, rtWalkEntries, stripWgslComments, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
 import type { RtTripLog, RtWgslBuild } from '@pmndrs/raytracer';
 import type { BlueNoiseTexture, Caps, SceneCopyBuffers, SceneFormat, SurfaceLayout, TextureLayout, RtResourceTable } from '@pmndrs/raytracer';
-import { ptBsdfAdapterWgsl, ptBsdfReducedWgsl, ptDiffTransWgsl, ptLayeredDispatchWgsl, ptReducedKernelFeatures } from '../bsdf/adapter.ts';
+import { ptBsdfAdapterWgsl, ptBsdfReducedWgsl, ptDiffRoughWgsl, ptDiffTransWgsl, ptLayeredDispatchWgsl, ptReducedKernelFeatures } from '../bsdf/adapter.ts';
 import { ptBsdfWgsl } from '../bsdf/bsdf-wgsl.ts';
 import { ptLayeredWgsl } from '../bsdf/layered-wgsl.ts';
 import { PT_LAYER_CORR_BINDING, ptLayerCorrCreateTexture, ptLayerCorrLayoutEntry, ptLayerCorrNeedsTexture } from '../bsdf/layered-correction.ts';
@@ -165,12 +165,18 @@ export function ptShadingModulesWgsl(options: Pick<PtMegakernelOptions, 'layout'
     if (mats.features.fuzz) throw new Error('ptShadingModulesWgsl: materials.diffTransLayer (P2.29b) does not combine with fuzz');
     if (integrator.lod !== 'off') throw new Error("ptShadingModulesWgsl: materials.diffTransLayer (P2.29b) does not combine with materialLod 'secondary' (the reduced vertex has no layered transmitting base)");
   }
-  const bsdfOptions = { ...(options.integrator ?? {}), ...(mats?.features.thin ? { thin: true } : {}), ...(mats?.features.aniso ? { aniso: true } : {}), ...(mats?.features.thinFilm ? { thinFilm: true } : {}), ...(mats?.features.diffTrans ? { diffTrans: true } : {}) };
-  const layered = mats?.features.layered ? [stripWgslComments(ptLayeredWgsl({ ...mats.layered, vndf: bsdfOptions.vndf, transport: bsdfOptions.transport, ...(mats.features.coatedMetal ? { conductorBase: true } : {}), ...(mats.features.thinFilm ? { thinFilm: true } : {}), ...(mats.features.diffTransLayered ? { diffTransBase: true } : {}) })), ptLayeredDispatchWgsl(!!mats.features.coatedMetal, !!mats.features.diffTransLayered)] : [];
+  if (mats?.features.diffRough || mats?.features.coatColor) {
+    // S12 (V840 / V842): the rough diffuse base and the coat's absorption live in the albedo layering, and are read per vertex without the ReSTIR / reduced paths knowing about them
+    if (mats.features.layered && (mats.layered?.layering ?? 'albedo') !== 'albedo') throw new Error("ptShadingModulesWgsl: materials.diffuseRoughness / coatColor (S12) need layered.layering 'albedo' (the stochastic walk has no EON base or coat absorption)");
+    if (integrator.lod !== 'off') throw new Error("ptShadingModulesWgsl: materials.diffuseRoughness / coatColor (S12) do not combine with materialLod 'secondary' (the reduced vertex has neither)");
+  }
+  const bsdfOptions = { ...(options.integrator ?? {}), ...(mats?.features.thin ? { thin: true } : {}), ...(mats?.features.aniso ? { aniso: true } : {}), ...(mats?.features.thinFilm ? { thinFilm: true } : {}), ...(mats?.features.diffTrans ? { diffTrans: true } : {}), ...(mats?.features.diffRough ? { diffRough: true } : {}), ...(mats?.features.f82 ? { f82: true } : {}) };
+  const layered = mats?.features.layered ? [stripWgslComments(ptLayeredWgsl({ ...mats.layered, vndf: bsdfOptions.vndf, transport: bsdfOptions.transport, ...(mats.features.coatedMetal ? { conductorBase: true } : {}), ...(mats.features.thinFilm ? { thinFilm: true } : {}), ...(mats.features.diffTransLayered ? { diffTransBase: true } : {}), ...(mats.features.coatColor ? { coatColor: true } : {}), ...(mats.features.diffRough ? { diffRough: true } : {}) })), ptLayeredDispatchWgsl(!!mats.features.coatedMetal, !!mats.features.diffTransLayered)] : [];
   const film = mats?.features.thinFilm ? [stripWgslComments(ptThinFilmWgsl(!!integrator.spectral))] : [];
   const fuzz = mats?.features.fuzz ? [stripWgslComments(ptFuzzWgsl({ layered: !!mats.features.layered }))] : [];
   const diffTrans = mats?.features.diffTrans ? [stripWgslComments(ptDiffTransWgsl())] : [];
-  const parts = [rtOwenSobolWgsl(), stripWgslComments(ptBsdfWgsl(bsdfOptions)), ...layered, ptBsdfAdapterWgsl(mats ?? undefined), ...(integrator.lod !== 'off' && mats ? [ptBsdfReducedWgsl(mats)] : []), ...film, ...fuzz, ...diffTrans, ...(integrator.mtlx && options.integrator?.materialx ? [options.integrator.materialx.wgsl] : []), ptSamplerWgsl(integrator.sampler, integrator.blueNoise)];
+  const diffRough = mats?.features.diffRough ? [stripWgslComments(ptDiffRoughWgsl())] : [];
+  const parts = [rtOwenSobolWgsl(), stripWgslComments(ptBsdfWgsl(bsdfOptions)), ...layered, ptBsdfAdapterWgsl(mats ?? undefined), ...(integrator.lod !== 'off' && mats ? [ptBsdfReducedWgsl(mats)] : []), ...film, ...fuzz, ...diffTrans, ...diffRough, ...(integrator.mtlx && options.integrator?.materialx ? [options.integrator.materialx.wgsl] : []), ptSamplerWgsl(integrator.sampler, integrator.blueNoise)];
   return { integratorOptions, parts };
 }
 

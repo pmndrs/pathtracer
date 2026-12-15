@@ -9,6 +9,7 @@
  * the file is NOT a reference for the material (closest approximation, written only with `ExportOptions.coverage`).
  */
 import { OPENPBR_EXT_TEXTURE_KEYS } from '@pmndrs/raytracer';
+import { f82RgbToEtaK } from '../adapters/shared/conductor-f82.ts';
 import type { OpenPbrParams, Rgb } from '../scenes/schema.ts';
 import { classifyOpenPbr, openPbrAnisotropyAlphas, resolveOpenPbr } from '../scenes/openpbr.ts';
 import type { OpenPbrResolved } from '../scenes/openpbr.ts';
@@ -61,6 +62,20 @@ export function reflectanceToEtaK(r: Rgb): { eta: Rgb; k: Rgb } {
     return (2 * Math.sqrt(c)) / Math.sqrt(1 - c);
   }) as unknown as Rgb;
   return { eta: [1, 1, 1], k };
+}
+
+/**
+ * S12 (V841): a metal whose `specular_color` (the F82 tint) or `specular_weight` differs from 1 has no pbrt / Mitsuba form; our `f82` option renders OpenPBR's F0 / F82-tint curve. The closest
+ * native metal is the conductor whose exact Fresnel hits the same two anchors, F(1) = F0 and F(1/7) = tint Schlick(F0, 1/7) (`f82RgbToEtaK`). Returns null when the metal is the plain
+ * reflectance conductor (tint 1, weight 1), or `{ note }` when it cannot be fitted (a tint a conductor cannot reach at that F0, or a weight below 1, which the exact Fresnel cannot follow
+ * toward grazing): the caller keeps the reflectance conductor and writes the note.
+ */
+export function f82MetalEtaK(base: Rgb, specularColor: Rgb, specularWeight: number): { note: string; eta?: Rgb; k?: Rgb } | null {
+  if (specularColor.every((c) => c === 1) && specularWeight === 1) return null;
+  if (specularWeight !== 1) return { note: `specular_weight ${specularWeight} on a metal (F82) has no pbrt / Mitsuba form (the exact Fresnel reaches 1 at grazing, the F82 model reaches the weight): reflectance = base_color kept` };
+  const fit = f82RgbToEtaK(base, specularColor);
+  if (!fit) return { note: `specular_color [${specularColor.join(', ')}] (F82 tint) is outside what a conductor with F0 [${base.join(', ')}] reaches: ignored, reflectance = base_color is the F0` };
+  return { eta: fit.eta, k: fit.k, note: `specular_color [${specularColor.join(', ')}] (F82 tint) written as the conductor whose exact Fresnel hits F0 and the F82 value (eta [${fit.eta.map((v) => v.toFixed(4)).join(', ')}], k [${fit.k.map((v) => v.toFixed(4)).join(', ')}]); between the anchors it differs from the F82 model by up to ~0.02 (0.04 at grazing)` };
 }
 
 /** Beer-Lambert: `transmission_color` is the transmittance at `transmission_depth` (metres), so sigma = -ln(T) / depth. Channels of T are clamped to [1e-6, 1]. */

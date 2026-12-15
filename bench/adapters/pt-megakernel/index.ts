@@ -147,6 +147,12 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   weightBlend?: 'threshold' | 'stochastic';
   /** P2.29b (V640): keep the specular lobe / coat of a diffuse-transmitting material as a layer over its diffuse reflection + transmission (albedo layering; forces `layering: 'albedo'`). Default off (V495). Page arg `pt_dt_layer`. */
   diffTransLayer?: boolean;
+  /** S12 (V840): render `base_diffuse_roughness` with the EON lobe (albedo layering under a coat / specular interface; forces `layering: 'albedo'` when a layered material has it). Default off (Lambert). Page arg `pt_diffuse_roughness`. */
+  diffuseRoughness?: boolean;
+  /** S12 (V842): render `coat_color` as the coat's absorption over the base (albedo layering; forces `layering: 'albedo'` for such materials). Default off (clear coat). Page arg `pt_coat_color`. */
+  coatColor?: boolean;
+  /** S12 (V841): metals use the F0 / F82-tint Fresnel (`specular_color` tints the edge). Default off (complex Fresnel of the k derived from the base colour). Page arg `pt_f82`. */
+  f82?: boolean;
   /** Render `openpbr` materials that use lobes we do not implement (fuzz, thin film, dispersion, subsurface, anisotropy) with those lobes ignored, instead of skipping the scene. Default false. */
   coverage?: boolean;
   /**
@@ -435,6 +441,9 @@ export class PtMegakernelAdapter implements RendererAdapter {
         transmissionTint: settings.transmissionTint ?? true,
         ...(settings.weightBlend === 'stochastic' ? { weightBlend: 'stochastic' } : {}),
         ...(settings.diffTransLayer ? { diffTransLayer: true } : {}),
+        ...(settings.diffuseRoughness ? { diffuseRoughness: true } : {}),
+        ...(settings.coatColor ? { coatColor: true } : {}),
+        ...(settings.f82 ? { f82: true } : {}),
         ...(settings.textureLod === 'cone' ? { textureConeScale: settings.textureConeScale ?? 'auto' } : {}),
       },
     };
@@ -546,18 +555,27 @@ export class PtMegakernelAdapter implements RendererAdapter {
       const weightBlend = this.settings.weightBlend === 'stochastic' ? ('stochastic' as const) : this.settings.weightBlend === 'threshold' ? undefined : ptDefaultWeightBlend([...input.materials.map((m) => createMaterial(m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { restir: modeIntegrator.restir, materialLod: modeIntegrator.materialLod });
       if (weightBlend === 'stochastic' && this.settings.weightBlend === undefined) this.approximations.push('weightBlend stochastic: the library default for a table with fractional coat / transmission weights (D37, V711); pt_weight_blend=threshold is the old 0.5 cut');
       const diffTransLayer = this.settings.diffTransLayer === true;
-      const features = ptMaterialFeatures([...input.materials.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { weightBlend, ...(diffTransLayer ? { diffTransLayer } : {}) });
+      const s12 = { ...(this.settings.diffuseRoughness ? { diffuseRoughness: true } : {}), ...(this.settings.coatColor ? { coatColor: true } : {}), ...(this.settings.f82 ? { f82: true } : {}) };
+      const features = ptMaterialFeatures([...input.materials.map((m) => createMaterial(m.roughnessMetalTexture !== undefined && (m.metalness ?? 0) > 0 ? { ...m, metalness: 0.5 } : m)), ...(mtlx?.featureProbes ?? []).map((p) => createMaterial(p))], { weightBlend, ...(diffTransLayer ? { diffTransLayer } : {}), ...s12 });
       // Diffuse transmission (P2.29) is pbrt's diffusetransmission alone: the dielectric specular lobe / coat of such a material is dropped (DIVERGES V495) unless diffTransLayer (P2.29b, V640) layers it.
       if (features.diffTransLayered) {
         layered.layering = 'albedo';
         this.approximations.push('diffuse transmission layered (V640): albedo layering of the interface / coat over a diffuse reflecting + transmitting base (no pbrt or Mitsuba reference)');
       } else if (features.diffTrans && input.materials.some((m) => (m.subsurfaceWeight ?? 0) > 0 && ((m.specularWeight ?? 1) > 0 || (m.coatWeight ?? 0) > 0.5))) this.approximations.push('diffuse transmission: the dielectric specular lobe and coat are dropped (V495)');
+      // S12 (V840-V842): the rough diffuse base and the coat's colour live in the albedo layering (the stochastic walk has neither); the F82 Fresnel needs no layering.
+      if ((features.diffRough || features.coatColor) && layered.layering === 'stochastic') {
+        layered.layering = 'albedo';
+        this.approximations.push('diffuse roughness / coat colour (S12): layering albedo (the stochastic walk has neither)');
+      }
+      if (features.diffRough) this.approximations.push('diffuse roughness: EON (OpenPBR 1.1.2, V840); no pbrt or Mitsuba reference');
+      if (features.coatColor) this.approximations.push('coat colour: the coat absorbs the light that reaches the base (V842); no pbrt or Mitsuba reference');
+      if (features.f82) this.approximations.push('F82 metal Fresnel (V841): the exporters write a conductor fitted to F0 and the F82 value');
       // The thin film (P2.27) lives in the albedo layering's Fresnel; the stochastic walk has no film (DIVERGES V82).
       if (features.thinFilm && layered.layering === 'stochastic') {
         layered.layering = 'albedo';
         this.approximations.push('thin film: layering albedo (the stochastic walk has no film)');
       }
-      materials = { features, layered, layerThickness: this.settings.layerThickness ?? 1e-6, transmissionTint: this.settings.transmissionTint ?? true, ...(this.settings.reducedCorrection === 'match' ? { reducedCorrection: 'match' as const } : {}), ...(weightBlend ? { weightBlend } : {}), ...(diffTransLayer ? { diffTransLayer } : {}) };
+      materials = { features, layered, layerThickness: this.settings.layerThickness ?? 1e-6, transmissionTint: this.settings.transmissionTint ?? true, ...(this.settings.reducedCorrection === 'match' ? { reducedCorrection: 'match' as const } : {}), ...(weightBlend ? { weightBlend } : {}), ...(diffTransLayer ? { diffTransLayer } : {}), ...s12 };
     }
     const t1 = performance.now();
     const alphaRecords = input.materials.map((m) => createMaterial(m));

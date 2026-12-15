@@ -28,6 +28,7 @@
  * layers (wo and wi are negated, the sampled wi is negated back).
  */
 
+import { eonEval } from './eon.ts';
 import { ptFilmActive, ptFilmFresnel, type PtThinFilm } from './thinfilm.ts';
 import {
   PT_BSDF_CONDUCTOR,
@@ -95,6 +96,21 @@ export interface PtLayeredParams {
    * (and a coat, which replaces it as in the plain layered lobe) sits on BOTH faces. Albedo layering only; `wi` may be on either side of the sheet. DIVERGES V640.
    */
   baseTransmit?: PtVec3;
+  /**
+   * S12 (V842): OpenPBR `coat_color`, the coat's tint (the SQUARE of its normal-incidence transmittance): light reaching the base and leaving it again is multiplied by
+   * `coatColor ^ ((1 / mu_t(wo) + 1 / mu_t(wi)) / 2)` (`ptCoatAbsorption`), mu_t the cosine inside the coat. The coat's own specular reflection is not tinted. Albedo layering over the Lambert
+   * or the conductor base only (the transmitting base and the stochastic walk ignore it). Undefined = white.
+   */
+  coatColor?: PtVec3;
+  /** S12 (V840): `base_diffuse_roughness` sigma of the Lambert base (the EON lobe of `eon.ts` replaces `baseColor / pi`). Albedo layering over the plain base only. 0 / undefined = Lambert. */
+  baseRoughness?: number;
+}
+
+/** S12 (V842): OpenPBR's view-dependent coat absorption per channel, `coat_color ^ ((1 / mu_t(wo) + 1 / mu_t(wi)) / 2)`; `ior` is the coat's IOR, `muO` / `muI` the outside cosines. */
+export function ptCoatAbsorption(coatColor: PtVec3, ior: number, muO: number, muI: number): PtVec3 {
+  const inside = (m: number): number => Math.max(Math.sqrt(Math.max(0, 1 - (1 - m * m) / (ior * ior))), 1e-6);
+  const e = 0.5 * (1 / inside(muO) + 1 / inside(muI));
+  return [coatColor[0] ** e, coatColor[1] ** e, coatColor[2] ** e];
 }
 
 /** D24: albedo layering defaults to the `'internal'` base; an explicit `albedoBase` wins; the stochastic walk has no albedo base (default `'openpbr'`, so its kernel text is unchanged). */
@@ -136,6 +152,10 @@ export interface PtLayeredOptions extends PtBsdfOptions {
    * Default false: a scene without coated metals keeps the kernel text and size.
    */
   conductorBase?: boolean;
+  /** S12 (V842), WGSL only (the CPU twin follows `PtLayeredParams.coatColor`): compile the coat's absorption, read from the private `ptCoatT` (the adapter sets it). Albedo layering only. Default false. */
+  coatColor?: boolean;
+  /** S12 (V840), WGSL only (the CPU twin follows `PtLayeredParams.baseRoughness`): the Lambert base is the EON lobe of the private `ptDr` (sigma, set by the integrator; needs `PtBsdfOptions.diffRough` in the BSDF module). Albedo layering, plain base only. Default false. */
+  diffRough?: boolean;
   /**
    * WGSL only (the CPU twin follows `PtLayeredParams.baseTransmit`): compile the diffuse-reflecting and transmitting base (P2.29b, V640) into the kernel; the transmittance is read from the private `ptDt`
    * by `ptLayeredOf` (the adapter's `ptDt`, `ptDiffTransWgsl`). Albedo layering only. Default false: a scene without it keeps the kernel text and size.
@@ -669,6 +689,7 @@ function condEval(p: PtLayeredParams, wo: PtVec3, wi: PtVec3, o: PtLayeredOption
     const wz = wo[2] + wi[2];
     fm = mul3(fm, condFresnelRatio(p, Math.abs((wo[0] * wx + wo[1] * wy + wo[2] * wz) / Math.hypot(wx, wy, wz))));
     if (ptAlbedoBaseInternal(o)) fm = mul3(fm, albedoKeep(p, wi[2]));
+    if (p.coatColor) fm = mul3(fm, ptCoatAbsorption(p.coatColor, p.ior, wo[2], wi[2]));
   }
   return { f: [fm[0] + spec.f[0], fm[1] + spec.f[1], fm[2] + spec.f[2]], pdf: mix.pS * spec.pdf + (1 - mix.pS) * m.pdf };
 }
@@ -690,7 +711,8 @@ function condSample(p: PtLayeredParams, wo: PtVec3, u: PtVec3, o: PtLayeredOptio
   const d = ptBsdfSample(bp, wo, [0, u[1], u[2]], o);
   if (d.flags === 0) return FAIL;
   if (d.flags & PT_FLAG_DELTA) {
-    const f = mul3(mul3(d.f, mix.keep), condFresnelRatio(p, wo[2]));
+    let f = mul3(mul3(d.f, mix.keep), condFresnelRatio(p, wo[2]));
+    if (p.coatColor) f = mul3(f, ptCoatAbsorption(p.coatColor, p.ior, wo[2], d.wi[2]));
     return { wi: d.wi, f: ptAlbedoBaseInternal(o) ? mul3(f, albedoKeep(p, d.wi[2])) : f, pdf: 1 - mix.pS, flags: d.flags, etap: 1 };
   }
   const e = condEval(p, wo, d.wi, o);
@@ -803,9 +825,10 @@ function albedoEval(p: PtLayeredParams, wo0: PtVec3, wi0: PtVec3, o: PtLayeredOp
   const internal = ptAlbedoBaseInternal(o);
   const corr = corrKind(o);
   const mix = albedoMix(p, wo[2], internal, corr);
-  let fd = mul3(scale3(p.baseColor, 1 / PI), mix.keep);
+  let fd = mul3(p.baseRoughness && p.baseRoughness > 0 ? eonEval(p.baseColor, p.baseRoughness, wo, wi) : scale3(p.baseColor, 1 / PI), mix.keep);
   if (internal) fd = mul3(mul3(fd, albedoKeep(p, wi[2])), internalGain(p));
   if (corr) fd = mul3(fd, corrFactor(p, wo[2], corr));
+  if (p.coatColor) fd = mul3(fd, ptCoatAbsorption(p.coatColor, p.ior, wo[2], wi[2]));
   const spec = topEval(topOf(p), wo, wi, (o.transport ?? 'radiance') === 'radiance', PT_LAYER_REFLECTION);
   // topEval's pdf is already restricted to reflection (pr/(pr+pt) = 1)
   return { f: [fd[0] + spec.f[0], fd[1] + spec.f[1], fd[2] + spec.f[2]], pdf: mix.pS * spec.pdf + (1 - mix.pS) * (wi[2] / PI) };
