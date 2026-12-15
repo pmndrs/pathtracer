@@ -231,7 +231,7 @@ export interface ShootoutArm extends Partial<ArmEntry> {
  * and, since 2026-11-29, the steadier lag detector `antiLagRobust` and the diffuse output stabilizer `stabilize`). Both new ones are pinned off here
  * on purpose: without them the arm no longer depends on what the package defaults are.
  */
-const SVGF_PINNED = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store', stabilize: false, antiLagRobust: false };
+const SVGF_PINNED = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'nearest', stabilize: false, antiLagRobust: false };
 
 export const ARMS: ShootoutArm[] = [
   {

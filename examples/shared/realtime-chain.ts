@@ -292,7 +292,7 @@ interface SignalDenoiser {
  * SVGF as the paper has it (what the bench's `svgf` arm pins). Newer package defaults added anti-lag, young-pixel weights, a soft normal test and,
  * since 2026-11-29, the steadier lag detector and the diffuse output stabilizer: all pinned off here, so this stays the paper's filter.
  */
-const SVGF_PAPER = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'store', stabilize: false, antiLagRobust: false };
+const SVGF_PAPER = { antiLag: 'off', youngNormalPower: 0, normalTest: 'center', f16Rounding: 'nearest', stabilize: false, antiLagRobust: false };
 
 /** Sum of the last per-pass GPU times of a denoiser (ms); null when it has none (no `timestamp-query`). */
 function sumTimings(timings: ReadonlyMap<string, number> | undefined): number | null {
