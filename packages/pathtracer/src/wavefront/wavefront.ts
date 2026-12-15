@@ -199,7 +199,6 @@ export function ptWavefrontBuild(caps: Caps, options: Pick<PtwfResolved, 'format
   const lod = resolveIntegratorOptions(options.integrator ?? {});
   const lodOn = lod.lod !== 'off';
   if (lodOn && wf.primaryQueue) throw new Error("PtWavefront: refill 'primary' does not support materialLod 'secondary' (the two shade kernels gate one queue; the primary queue is a second one)");
-  if (lodOn && (lod.volumes || lod.spectral)) throw new Error(`PtWavefront: integrator.materialLod 'secondary' with integrator.${lod.volumes ? 'volumes' : 'spectral'} is not ported (the reduced shade kernel has no medium vertex / wavelength code; V270)`);
   if (lodOn) options = { ...options, integrator: { ...options.integrator, materialLod: 'full' } };
   const { integratorOptions, parts } = ptShadingModulesWgsl(options);
   const why = ptwfUnsupported(integratorOptions);

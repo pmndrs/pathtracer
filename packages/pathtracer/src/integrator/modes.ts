@@ -137,14 +137,15 @@ export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'meg
 
 /**
  * D38 (V720, issue #26 option B): forced in-scatter NEE + equiangular distance sampling are ON by default for homogeneous media, in every mode (the `preview` preset already did this).
- * Only where the kernel accepts them and the pair has been checked: megakernel (the wavefront refuses both: `ptwfUnsupported`), `nee` not off, no height medium, no `volumes.outputs`,
+ * Only where the kernel accepts them and the pair has been checked: both schedulers (V802: the wavefront runs them in its intersect kernel, V741; it also refuses them with sampler 'bluenoise', which the defaults then skip there), `nee` not off, no height medium, no `volumes.outputs`,
  * not combined with `frame` (real-time frames), `spectral` or `mediumStack` (unmeasured). A caller's explicit value (even `false`) always wins; an explicit `forcedNee: false` also keeps
  * `equiangular` off (it implies forced). `marchSamples` stays 1. Returns the same object when nothing changes.
  */
 export function ptApplyMediaDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T {
   const integrator = options.integrator;
   const vol = integrator?.volumes;
-  if (!integrator || !vol || scheduler !== 'megakernel') return options;
+  if (!integrator || !vol) return options;
+  if (scheduler === 'wavefront' && integrator.sampler === 'bluenoise') return options; // V741: the intersect kernel has no blue-noise binding
   const homogeneous = vol.media.some((m) => !m.grid && !m.height) && !vol.media.some((m) => m.height);
   if (!homogeneous || vol.outputs || integrator.nee === false || integrator.frame || integrator.spectral || vol.mediumStack) return options;
   const forced = vol.forcedNee === undefined;

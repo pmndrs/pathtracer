@@ -491,9 +491,15 @@ describe('wavefront media and spectral transport (P5 follow-up, V270)', () => {
     expect(on.shade.code).toContain('p.mdepth << 14u');
   });
 
-  it('refuses what it does not port: the reduced shade kernel (materialLod) and the combinations the megakernel refuses', () => {
-    expect(() => ptWavefrontBuild(caps, { ...variants['vol-homogeneous']!, integrator: { volumes: volHomog, materials: { features: { ...feat, medium: false }, layered: { layering: 'albedo' } }, materialLod: 'secondary' } as never })).toThrow(/materialLod.*volumes/);
-    expect(() => ptWavefrontBuild(caps, { ...variants.spectral!, integrator: { spectral: true, materials: { features: feat, layered: { layering: 'albedo' } }, materialLod: 'secondary' } as never })).toThrow(/materialLod.*spectral/);
+  it('materialLod secondary with media / spectral (P5.v12, V801): the reduced shade kernel carries the scatter vertex / the wavelengths; the combinations the megakernel refuses stay refused', () => {
+    const mats = { features: { ...feat, medium: false }, layered: { layering: 'albedo' } };
+    const vol = ptWavefrontBuild(caps, { ...variants['vol-homogeneous']!, integrator: { volumes: volHomog, materials: mats, materialLod: 'secondary' } as never });
+    expect(vol.shadeSecondary).toBeDefined();
+    expect(vol.shadeSecondary!.code.length).toBeGreaterThan(vol.shade.code.length * 0.8); // a shade kernel with the medium vertex, not the volume-free reduced one
+    // per-pixel parity with the megakernel is gated on the GPU: wf-p5-check vol-cornell-smoke-coat-lod1
+    const spec = ptWavefrontBuild(caps, { ...variants.spectral!, integrator: { spectral: true, materials: { features: feat, layered: { layering: 'albedo' } }, materialLod: 'secondary' } as never });
+    expect(spec.shadeSecondary).toBeDefined();
+    expect(spec.shadeSecondary!.code.length).toBeGreaterThan(spec.shade.code.length * 0.8); // per-pixel parity with the megakernel is gated on the GPU: wf-p5-check cornell-coat-spectral-lod1
     expect(() => ptWavefrontBuild(caps, { ...variants.spectral!, integrator: { spectral: true, volumes: volHomog } })).toThrow(/spectral.*volumes/);
     expect(() => ptWavefrontBuild(caps, { ...variants['vol-homogeneous']!, integrator: { volumes: volHomog, alphaMask: true }, textures: { buckets: [bucket] }, layout: texLayout })).toThrow(/cannot be combined/);
   });

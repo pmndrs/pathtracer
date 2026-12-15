@@ -55,9 +55,9 @@ describe('preview preset for media (V5.3)', () => {
     // nee off refuses forced
     const noNee = ptApplyMode({ mode: 'preview' as const, integrator: { volumes: homog, nee: false } }).integrator as { volumes: PtVolumeOptions };
     expect(noNee.volumes.forcedNee).toBeUndefined();
-    // wavefront: forced / equiangular are megakernel only, the reduced material kernel has no scatter vertex
+    // wavefront: forced / equiangular run there too (V741, defaults V802); the preset keeps the full material kernel
     const wf = preview(homog, {}, 'wavefront');
-    expect(wf.volumes.forcedNee).toBeUndefined();
+    expect(wf.volumes).toMatchObject({ forcedNee: true, equiangular: true });
     expect(wf.materialLod).toBe('full');
     expect(ptwfUnsupported(wf as never)).toBeNull();
     expect(() => ptWavefrontBuild(caps, { format: {}, layout, integrator: wf as never } as never)).not.toThrow();
@@ -166,8 +166,12 @@ describe('homogeneous media default (D38)', () => {
       expect(v.forcedNee).toBeUndefined();
       expect(v.equiangular).toBeUndefined();
     };
-    none({ volumes: homog }, 'wavefront'); // wavefront refuses both: nothing that runs today starts to throw
+    // V802: the wavefront gets the defaults wherever it runs them (V741); what it refuses stays off, so nothing that runs today starts to throw
+    expect(dflt({ volumes: homog }, 'wavefront').volumes).toMatchObject({ forcedNee: true, equiangular: true });
     expect(ptwfUnsupported(dflt({ volumes: homog }, 'wavefront') as never)).toBeNull();
+    expect(dflt({ volumes: { ...homog, forcedNee: false } }, 'wavefront').volumes.equiangular).toBeUndefined(); // an explicit false wins
+    none({ volumes: homog, sampler: 'bluenoise' }, 'wavefront'); // the intersect kernel has no blue-noise binding
+    for (const extra of [{ frame: true }, { spectral: true }, { volumes: { ...homog, outputs: true } }]) none({ volumes: homog, ...extra }, 'wavefront');
     none({ volumes: gridded }); // grid-only scene (forcedGrid is its own decision, #16)
     none({ volumes: height });
     none({ volumes: { ...homog, outputs: true } });

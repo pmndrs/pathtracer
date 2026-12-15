@@ -78,7 +78,6 @@ const image = await pt.readImage();
 | `integrator.frame` with `integrator.aovs` | Both live in the tail of the accumulation buffer. |
 | `integrator.restir` with alpha mask, with `hooks`, or with `restir.sharedHit` | Not ported yet. |
 | `integrator.counters` with alpha mask | The cutout loop runs in the intersect kernel, which has no counter buffer. |
-| `integrator.materialLod: 'secondary'` with `volumes` or `spectral` | The reduced shade kernel has no medium or wavelength code. |
 | `textures.binding: 'table'` | Bindless textures run on the megakernel only. |
 
 `ptwfUnsupported(integratorOptions)` returns the integrator part of this check as a string, or `null`.
@@ -113,9 +112,12 @@ const pt = scheduler === 'wavefront'
 | `frame` | `true` for real-time frames (one sample per pixel per encode): the choice is then the megakernel or the plain wavefront. |
 | `triangles` | Scene size, used with `frame`. |
 | `kernelBytes` | The megakernel's WGSL size. Above about 50 KB the policy picks the wavefront whatever the other rules say. |
+| `media` | `true` when the kernel has `integrator.volumes`. The film rules do not apply: the wavefront is not faster for media (plain 1.2-2.3 times the megakernel's time, inline refill 0.73-1.07), so the policy keeps the megakernel unless it is over the size class (or has a compile-heavy material), and then picks inline refill (plain for a frame or `maxDepth` 2 or less). The homogeneous-medium defaults (forced NEE, equiangular) apply on the wavefront too. |
 | `limits` | `device.limits` (optional). With it the answer fits the device: `layers` is capped to what every per-path buffer fits in one storage binding, a film that does not fit even one path per pixel gets `tiles: true` (slab mode), and, with `storage` (what the kernels bind) and `maxStorageBuffersPerShaderStage`, a split scene copy becomes `scenePacking: 'packed'` or the choice falls back to the megakernel. Also read: `state`, `shadowVec4`, `accumVec4PerPath`. |
 
 The result has `scheduler`, `refill`, `layers`, `appends`, `sort` and a one-line `reason` (and, with `limits`, `tiles` / `scenePacking` when they are needed). In short: short paths (`maxDepth` 2 or less) and small real-time scenes go to the megakernel; big films go to the plain wavefront; mid and small films to the wavefront with inline refill, with layers on small films. Sorting and ordered refill are never picked. Spread the result, then your own overrides.
+
+`ptwfAutoPolicyForKernel(caps, options, input)` builds the megakernel text from the kernel options (mode and media defaults applied), reads its size, `integrator.volumes`, `integrator.frame` and the materials, and calls `ptwfAutoPolicy`. Use it when you have options and not the text; it returns `kernelBytes` too.
 
 > [!NOTE]
 > The rules come from measurements on one machine and are provisional. Every field stays an explicit setting: override any of them.

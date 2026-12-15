@@ -26,9 +26,10 @@ import type { PtMegakernel, PtWavefront, PtWavefrontOptions } from '@pmndrs/path
 import type { AdapterSummary } from '../runner/contract.ts';
 import { getArgs, numberArg, reportError, reportResult, summarizeAdapter } from '../runner/page-client.ts';
 import { getScene } from '../scenes/index.ts';
+import type { SceneDesc } from '../scenes/schema.ts';
 import { PtMegakernelAdapter, type PtAdapterSettings } from '../adapters/pt-megakernel/index.ts';
 
-/** D38: the library default is forced + equiangular on the megakernel; the wavefront has neither, so the per-pixel parity check pins the megakernel to the plain estimator (a case may still ask for them: it then fails the check by design). */
+/** D38: the library default is forced + equiangular (both schedulers since V802); the per-pixel parity check pins the megakernel to the plain estimator (a case may still ask for them: it then fails the check by design). */
 const PLAIN_MEDIA: PtAdapterSettings = { volumeForcedNee: false, volumeEquiangular: false };
 
 let adapterSummary: AdapterSummary | null = null;
@@ -44,6 +45,15 @@ interface Case {
   settings?: PtAdapterSettings;
   /** Also compare this case's megakernel image with the megakernel image of another case (same scene, other settings that should not move the beauty), not gated: `<case>_vs_*`. */
   vs?: string;
+  /** Build the scene from the registered one (a material swap the registry does not carry). */
+  derive?: (scene: SceneDesc) => SceneDesc;
+  /** V802: keep the library defaults (D38 forced NEE + equiangular for homogeneous media) on the megakernel instead of pinning the plain estimator; the wavefront gets the same defaults from `ptApplyMode`. */
+  defaults?: boolean;
+}
+
+function coatWalls(scene: SceneDesc): SceneDesc {
+  const m = scene.materials;
+  return { ...scene, materials: { ...m, white: { type: 'openpbr', baseColor: [0.725, 0.71, 0.68], baseMetalness: 0, specularRoughness: 0.5, coatWeight: 1, coatRoughness: 0.2 }, red: { type: 'openpbr', baseColor: [0.63, 0.065, 0.05], baseMetalness: 0, specularRoughness: 0.4, fuzzWeight: 0.6, fuzzColor: [0.9, 0.5, 0.4] } } };
 }
 
 const SPECTRAL: PtAdapterSettings = { spectral: {} };
@@ -120,6 +130,22 @@ const CASES: Record<string, Case> = {
   'vol-lamp-fog-forced': { scene: 'vol-lamp-fog', settings: { volumeForcedNee: true } },
   'vol-lamp-fog-equi': { scene: 'vol-lamp-fog', settings: { volumeEquiangular: true } },
   'vol-lamp-fog-equi-march4': { scene: 'vol-lamp-fog', settings: { volumeEquiangular: true, volumeMarch: 4 } },
+  // P5.v12 (V801): materialLod 'secondary' (the reduced shade kernel after depth N) with media / spectral on the wavefront
+  // OpenPBR walls (coated, rough; the red wall with fuzz): the reduced vertex differs from the full one here, so a lod kernel that dropped the scatter vertex or the wavelengths would show
+  'vol-cornell-smoke-coat': { scene: 'vol-cornell-smoke', derive: coatWalls },
+  'vol-cornell-smoke-coat-lod1': { scene: 'vol-cornell-smoke', derive: coatWalls, settings: { materialLod: 'secondary', materialLodDepth: 1 }, vs: 'vol-cornell-smoke-coat' },
+  'vol-cornell-smoke-coat-lod2': { scene: 'vol-cornell-smoke', derive: coatWalls, settings: { materialLod: 'secondary', materialLodDepth: 2 }, vs: 'vol-cornell-smoke-coat' },
+  'cornell-coat-spectral': { scene: 'cornell', derive: coatWalls, settings: SPECTRAL },
+  'cornell-coat-spectral-lod1': { scene: 'cornell', derive: coatWalls, settings: { ...SPECTRAL, materialLod: 'secondary', materialLodDepth: 1 }, vs: 'cornell-coat-spectral' },
+  'vol-cornell-smoke-lod1': { scene: 'vol-cornell-smoke', settings: { materialLod: 'secondary', materialLodDepth: 1 } },
+  'vol-milk-sphere-lod1': { scene: 'vol-milk-sphere', settings: { materialLod: 'secondary', materialLodDepth: 1 }, vs: 'vol-milk-sphere' },
+  'vol-milk-sphere-lod3': { scene: 'vol-milk-sphere', settings: { materialLod: 'secondary', materialLodDepth: 3 }, vs: 'vol-milk-sphere' },
+  'swatches-refl-lod1': { scene: 'spectral-swatches-refl', settings: { ...SPECTRAL, materialLod: 'secondary', materialLodDepth: 1 }, vs: 'swatches-refl' },
+  'dispersion-prism-lod1': { scene: 'dispersion-prism', settings: { ...SPECTRAL, materialLod: 'secondary', materialLodDepth: 1 }, vs: 'dispersion-prism' },
+  // V802: library defaults on both schedulers (forced NEE + equiangular, D38)
+  'vol-lamp-fog-defaults': { scene: 'vol-lamp-fog', defaults: true },
+  'vol-cornell-fog-defaults': { scene: 'vol-cornell-fog', defaults: true },
+  'vol-cornell-smoke-lift-defaults': { scene: 'vol-cornell-smoke-lift', defaults: true },
   'vol-cornell-smoke-forced': { scene: 'vol-cornell-smoke', settings: { volumeForcedNee: true } },
   'vol-lamp-fog-grid-forced-g': { scene: 'vol-lamp-fog-grid', settings: { volumeForcedNee: true, volumeForcedGrid: true } },
   'vol-lamp-fog-grid-forced-nog': { scene: 'vol-lamp-fog-grid', settings: { volumeForcedNee: true } },
@@ -269,8 +295,8 @@ async function render(device: GPUDevice, kernel: PtMegakernel | PtWavefront, spp
 const med = (v: number[]): number => [...v].sort((x, y) => x - y)[Math.floor(v.length / 2)] as number;
 
 async function runCase(name: string, c: Case, variants: string[], o: { spp: number; tol: number; timing: boolean; rounds: number; packing: 'packed' | 'split'; control: boolean }): Promise<void> {
-  const scene = getScene(c.scene);
-  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...PLAIN_MEDIA, ...(c.settings ?? {}) });
+  const scene = c.derive ? c.derive(getScene(c.scene)) : getScene(c.scene);
+  const adapter = new PtMegakernelAdapter({ scenePacking: o.packing, ...(c.defaults ? {} : PLAIN_MEDIA), ...(c.settings ?? {}) });
   await adapter.load(scene);
   const mk = adapter.renderer as PtMegakernel;
   const device = adapter.gpuContext!.device;

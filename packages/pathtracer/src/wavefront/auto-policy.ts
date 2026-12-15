@@ -52,6 +52,12 @@ export interface PtwfAutoInput {
   accumVec4PerPath?: number;
   /** What the wavefront's kernels bind besides the film buffers (for the storage-buffer count rule). Only read with `limits`. */
   storage?: PtwfStorageInput;
+  /**
+   * P5.v12 (V800): the kernel has `integrator.volumes` (participating media). The film / path-length rules do not apply: plain wavefront was 1.17-2.3x the megakernel's time on every media scene
+   * measured and inline refill 0.73-1.07x (quiet pass 2026-11-24), so a media scene stays on the megakernel unless it is over the size class (`kernelBytes`, or a compile-heavy material), where it gets
+   * INLINE refill (plain for a frame or a path of at most 2 vertices). Never picked for speed alone. Without `kernelBytes` the answer is the megakernel.
+   */
+  media?: boolean;
 }
 
 /** `device.limits` fields the policy reads. */
@@ -200,6 +206,7 @@ export const PTWF_AUTO_KERNEL_LIMIT = 50_000;
  * the ~50 KB class goes to the wavefront whatever the other rules say.
  */
 export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
+  if (input.media) return ptwfAutoLimits(input, ptwfAutoMedia(input));
   const choice = ptwfAutoRules(input);
   if (choice.scheduler === 'megakernel' && input.kernelBytes !== undefined && input.kernelBytes > PTWF_AUTO_KERNEL_LIMIT) {
     return ptwfAutoLimits(input, { scheduler: 'wavefront', refill: false, layers: 1, appends: input.subgroups ? 'subgroup' : 'atomic', sort: 'none', reason: `megakernel is ${input.kernelBytes} bytes of WGSL (> ${PTWF_AUTO_KERNEL_LIMIT}, the DXC class, D26): plain wavefront (${choice.reason})` });
@@ -209,6 +216,27 @@ export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
     return ptwfAutoLimits(input, { scheduler: 'wavefront', refill: false, layers: 1, appends: input.subgroups ? 'subgroup' : 'atomic', sort: 'none', reason: `compile-heavy materials (${heavy.join(', ')}; D26: slow cold compile on DXC): plain wavefront (${choice.reason})` });
   }
   return ptwfAutoLimits(input, choice);
+}
+
+/**
+ * P5.v12 (V800): the media rule. A megakernel with media is kept (the wavefront never pays for speed alone there) unless it is over `PTWF_AUTO_KERNEL_LIMIT` bytes or has a compile-heavy
+ * material (D26): then the wavefront with inline refill (`layers` as the non-media rule for the film: 1 from 2^18 pixels, more on a small film), or the plain one for a frame (refill cannot run
+ * there) and for paths of at most 2 vertices (nothing to refill). D38's forced NEE + equiangular defaults apply on the wavefront too (V802).
+ */
+function ptwfAutoMedia(input: PtwfAutoInput): PtwfAutoChoice {
+  const pixels = input.width * input.height;
+  if (!(pixels > 0) || !Number.isFinite(pixels)) throw new RangeError(`ptwfAutoPolicy: bad film ${input.width}x${input.height}`);
+  const appends = input.subgroups ? ('subgroup' as const) : ('atomic' as const);
+  const heavy = ptwfCompileHeavy(input.materials);
+  const big = input.kernelBytes !== undefined && input.kernelBytes > PTWF_AUTO_KERNEL_LIMIT;
+  if (!big && heavy.length === 0) {
+    const why = input.kernelBytes === undefined ? 'kernel size unknown' : `megakernel is ${input.kernelBytes} bytes of WGSL (<= ${PTWF_AUTO_KERNEL_LIMIT})`;
+    return { scheduler: 'megakernel', refill: false, layers: 1, appends: 'atomic', sort: 'none', reason: `media: ${why}; the wavefront is not faster for media (plain 1.2-2.3x, inline refill 0.73-1.07x): megakernel` };
+  }
+  const why = big ? `megakernel is ${input.kernelBytes} bytes of WGSL (> ${PTWF_AUTO_KERNEL_LIMIT}, the DXC class, D26)` : `compile-heavy materials (${heavy.join(', ')}; D26)`;
+  if (input.frame || input.maxDepth <= PTWF_AUTO_SHORT_PATH) return { scheduler: 'wavefront', refill: false, layers: 1, appends, sort: 'none', reason: `media: ${why}: plain wavefront (${input.frame ? 'no refill in a frame' : `maxDepth ${input.maxDepth}: nothing to refill`})` };
+  const layers = pixels >= PTWF_AUTO_MID_FILM ? 1 : ptwfAutoLayers(pixels);
+  return { scheduler: 'wavefront', refill: 'inline', layers, appends, sort: 'none', reason: `media: ${why}: wavefront with inline refill, ${layers} layer${layers > 1 ? 's' : ''} (${pixels * layers} slots)` };
 }
 
 /** V650: the device-limit rules (see `PtwfAutoInput.limits`), applied to a rule's answer. A megakernel answer is untouched (it has no per-path buffers). */
@@ -228,7 +256,7 @@ function ptwfAutoLimits(input: PtwfAutoInput, choice: PtwfAutoChoice): PtwfAutoC
     }
   }
   // per-path buffers: every one is `pixels * layers * bytes`; the biggest must fit one binding (and `maxBufferSize`)
-  const fit = ptwfAutoLayersForFilm({ width: input.width, height: input.height, refill: out.refill !== false, state: input.state ?? { medium: false, textures: false }, ...(input.shadowVec4 !== undefined ? { shadowVec4: input.shadowVec4 } : {}), ...(input.accumVec4PerPath !== undefined ? { accumVec4PerPath: input.accumVec4PerPath } : {}), maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize, ...(limits.maxBufferSize !== undefined ? { maxBufferSize: limits.maxBufferSize } : {}) });
+  const fit = ptwfAutoLayersForFilm({ width: input.width, height: input.height, refill: out.refill !== false, state: input.state ?? { medium: false, textures: false, ...(input.media ? { volumes: true } : {}) }, ...(input.shadowVec4 !== undefined ? { shadowVec4: input.shadowVec4 } : input.media ? { shadowVec4: 4 } : {}), ...(input.accumVec4PerPath !== undefined ? { accumVec4PerPath: input.accumVec4PerPath } : {}), maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize, ...(limits.maxBufferSize !== undefined ? { maxBufferSize: limits.maxBufferSize } : {}) });
   if (fit.fitLayers < 1) {
     // not even one path per pixel fits a binding: slabs (plain scheduler only; a frame's planes / reservoirs are indexed by the film pixel and cannot be slabbed)
     if (input.frame) return toMega(`${input.width * input.height} paths x ${fit.bytesPerPath} B exceed a storage binding (${limits.maxStorageBufferBindingSize}) and a frame cannot be slabbed`);
