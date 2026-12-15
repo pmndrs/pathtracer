@@ -50,6 +50,9 @@ function upload(device: GPUDevice, data: Float32Array<ArrayBuffer>): GPUBuffer {
   return buffer;
 }
 
+/** Page-only walk tweaks (`tweak=anyflag`), see applyWalkTweaks. */
+let TWEAKS: string[] = [];
+
 async function readBack(device: GPUDevice, buffer: GPUBuffer, size = buffer.size): Promise<ArrayBuffer> {
   const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const encoder = device.createCommandEncoder();
@@ -87,6 +90,7 @@ let deviceErrors: string[] = [];
 
 try {
   const args = getArgs();
+  TWEAKS = (args.tweak ?? '').split(',').filter((t) => t && t !== 'none');
   const sceneName = args.scene ?? 'sponza-white';
   const count = numberArg(args, 'rays', 1 << 20);
   const workgroupSize = numberArg(args, 'workgroupSize', 64) as BatchWorkgroupSize;
@@ -143,7 +147,7 @@ try {
   if (samples % 2) throw new Error('samples must be even (ABBA pairs)');
   const tracers = await Promise.all(
     variants.map(async (v) => {
-      const common = { ...format, workgroupSize: v.workgroupSize, rayLayout: v.rayLayout, hitRecord: v.hitRecord };
+      const common = { ...format, workgroupSize: v.workgroupSize, rayLayout: v.rayLayout, hitRecord: v.hitRecord, ...(args.anyHitOrder ? { anyHitOrder: args.anyHitOrder as 'far' | 'near' } : {}), ...(TWEAKS.length ? { wgslTransform: applyWalkTweaks } : {}) };
       return {
         closest: await RtBatchTracer.create(device, caps, { ...common, mode: 'closest', label: `timing closest ${v.name}` }),
         visible: await RtBatchTracer.create(device, caps, { ...common, mode: 'visible', label: `timing visible ${v.name}` }),
@@ -343,6 +347,7 @@ try {
 
   // ---- Same work in, same hits out: after all the repeated dispatches, results equal the single-pass snapshot ----
   const resultsIdentical: Record<string, boolean> = {};
+  const resultsChecksum: Record<string, number> = {};
   for (let v = 0; v < nv; v++) {
     for (let j = 0; j < nj; j++) {
       const job = prepared[v]![j]!;
@@ -352,6 +357,10 @@ try {
       let same = a.length === b.length;
       for (let i = 0; same && i < a.length; i++) if (a[i] !== b[i]) same = false;
       resultsIdentical[`${variants[v]!.name}_${job.name}`] = same;
+      // FNV-1a over the result words: compares a tweaked walk (`tweak=`) with the plain one across runs.
+      let h = 0x811c9dc5;
+      for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i]!, 0x01000193) >>> 0;
+      resultsChecksum[`${variants[v]!.name}_${job.name}`] = h;
     }
   }
 
@@ -426,6 +435,8 @@ try {
         batchMs,
         batchPasses: batchCounts,
         resultsIdentical,
+        resultsChecksum,
+        tweaks: TWEAKS,
         warmupRounds,
         bvhBuildWorkers: buildersUsedWorkers,
         hitRate: points.length / count,
@@ -436,4 +447,37 @@ try {
   );
 } catch (error) {
   reportError(error, { adapter: adapterSummary, deviceErrors });
+}
+
+/**
+ * Page-only WGSL experiments on bvh's walk (page arg `tweak=anyflag`, issue #30): `anyflag` rewrites the any-hit
+ * `return true` inside the triangle-group and mesh walk loops as a flag + `break`, to test whether DXC's handling of an
+ * early return from a nested loop is what makes the CWBVH8 any-hit walk slow on D3D12. Not for production use.
+ */
+function rewriteFn(code: string, name: string, edit: (body: string) => string): string {
+  const start = code.indexOf(`fn ${name}(`);
+  if (start < 0) throw new Error(`tweak: no fn ${name} in the kernel`);
+  const end = code.indexOf('\n}\n', start);
+  if (end < 0) throw new Error(`tweak: end of fn ${name} not found`);
+  const body = code.slice(start, end + 3);
+  const out = edit(body);
+  if (out === body) throw new Error(`tweak: fn ${name} unchanged`);
+  return code.slice(0, start) + out + code.slice(end + 3);
+}
+function applyWalkTweaks(code: string): string {
+  let out = code;
+  for (const name of TWEAKS) {
+    if (name === 'anyflag') {
+      out = rewriteFn(out, 'bvhTrianglesAny', (b) => {
+        const n = (b.match(/return true;/g) ?? []).length;
+        if (n !== 1) throw new Error(`tweak anyflag: bvhTrianglesAny has ${n} 'return true'`);
+        return b.replace('var bits = group;', 'var bits = group;\n    var anyFound = false;').replace('return true;', 'anyFound = true;\n            break;').replace(/return false;\s*\n}\n$/, 'return anyFound;\n}\n');
+      });
+      out = rewriteFn(out, 'bvhMeshAny', (b) => {
+        if (!/var stackSize = 0u;/.test(b)) throw new Error('tweak anyflag: bvhMeshAny has no stackSize');
+        return b.replace('var stackSize = 0u;', 'var stackSize = 0u;\n    var meshFound = false;').replace(/return true;/g, 'meshFound = true;\n                break;').replace(/return false;\s*\n}\n$/, 'return meshFound;\n}\n');
+      });
+    } else throw new Error(`unknown tweak '${name}'`);
+  }
+  return out;
 }
