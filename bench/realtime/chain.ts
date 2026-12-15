@@ -463,6 +463,44 @@ export interface PipelineFrameBuffers {
   planesOffset?: number;
 }
 
+/** The render-resolution resources of a `PipelineArm` (everything whose size follows `width x height`); `create` and `setRenderSize` both allocate through it. */
+function allocRenderSize(device: GPUDevice, label: string, w: number, h: number, reactive: boolean, emission: boolean) {
+  const n = w * h;
+  const sums = device.createBuffer({ label: `${label} sums`, size: n * SUM_VEC4 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const stride8 = align(w * 8, 256) / 8;
+  const stride4 = align(w * 4, 256) / 4;
+  const base4 = 8 * h * stride8 * 2;
+  const packWords = base4 + 5 * h * stride4;
+  const packBuf = device.createBuffer({ label: `${label} pack`, size: packWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const mk = (name: string, format: GPUTextureFormat, usage = TEX | COPY_DST_T | COPY_SRC_T) => device.createTexture({ label: `${label} ${name}`, size: { width: w, height: h }, format, usage });
+  const tex = {
+    raw: mk('raw', 'rgba16float'),
+    diffuse: mk('diffuse', 'rgba16float'),
+    specular: mk('specular', 'rgba16float'),
+    albedo: mk('albedo', 'rgba16float'),
+    specF: mk('specF', 'rgba16float'),
+    normal: mk('normal', 'rgba16float'),
+    motion: mk('motion', 'rgba16float'),
+    emission: mk('emission', 'rgba16float'),
+    viewZ: mk('viewZ', 'r32float'),
+    motionZ: mk('motionZ', 'r32float'),
+    roughness: mk('roughness', 'r32float'),
+    hitD: mk('hitD', 'r32float'),
+    hitS: mk('hitS', 'r32float'),
+  };
+  const depth = mk('depth', 'depth32float', TEX | GPUTextureUsage.RENDER_ATTACHMENT);
+  const color = mk('color', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T | COPY_DST_T);
+  const oidnTex = { color: mk('oidn color', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING), albedo: mk('oidn albedo', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING), normal: mk('oidn normal', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING) };
+  const oidnProg = device.createBuffer({ label: `${label} oidn progressive`, size: n * 3 * 16, usage: GPUBufferUsage.STORAGE });
+  const reactiveMask = reactive ? mk('reactive', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING) : undefined;
+  const emisHist = emission ? ([mk('emission history a', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T), mk('emission history b', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T)] as [GPUTexture, GPUTexture]) : undefined;
+  return { sums, stride8, stride4, base4, packBuf, tex, depth, color, oidnTex, oidnProg, reactiveMask, emisHist };
+}
+
+function depthBindGroup(device: GPUDevice, pipe: GPURenderPipeline, params: GPUBuffer, viewZ: GPUTexture): GPUBindGroup {
+  return device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: params } }, { binding: 1, resource: viewZ.createView() }] });
+}
+
 export class PipelineArm {
   readonly device!: GPUDevice;
   readonly s!: PipelineSettings;
@@ -475,37 +513,38 @@ export class PipelineArm {
   jitter: JitterOffset = { x: 0, y: 0 };
   /** N11.18: A-SVGF gradient samples of this frame for SVGF's `antiLag: 'gradient'` (one texel per 3 x 3 stratum); null = none (the option then sees no valid sample). */
   gradient: { diffuse: GPUTexture; specular: GPUTexture } | null = null;
-  private readonly sums!: GPUBuffer;
-  private readonly packBuf!: GPUBuffer;
+  private sums!: GPUBuffer;
+  private packBuf!: GPUBuffer;
   private readonly packParams!: GPUBuffer;
   private readonly accumParams!: GPUBuffer;
   private readonly accumPipe!: GPUComputePipeline;
   private readonly packPipe!: GPUComputePipeline;
   private readonly compositePipe!: GPUComputePipeline;
   private readonly depthPipe!: GPURenderPipeline;
-  private readonly depthGroup!: GPUBindGroup;
+  private depthParams!: GPUBuffer;
+  private depthGroup!: GPUBindGroup;
   private readonly flickerPipe!: GPUComputePipeline;
   private packGroup: GPUBindGroup | null = null;
   private accumGroup: GPUBindGroup | null = null;
   private accumKey: GPUBuffer | null = null;
   private accumOffsetKey = '';
-  private readonly stride8!: number;
-  private readonly stride4!: number;
-  private readonly base4!: number;
+  private stride8!: number;
+  private stride4!: number;
+  private base4!: number;
   /** Render-res input textures (rgba16float sections 0..7, r32float 8..12). */
-  readonly tex!: Record<'raw' | 'diffuse' | 'specular' | 'albedo' | 'specF' | 'normal' | 'motion' | 'emission' | 'viewZ' | 'motionZ' | 'roughness' | 'hitD' | 'hitS', GPUTexture>;
-  readonly depth!: GPUTexture;
+  tex!: Record<'raw' | 'diffuse' | 'specular' | 'albedo' | 'specF' | 'normal' | 'motion' | 'emission' | 'viewZ' | 'motionZ' | 'roughness' | 'hitD' | 'hitS', GPUTexture>;
+  depth!: GPUTexture;
   /** Denoised + composited colour (render res): the upscaler's input. */
-  readonly color!: GPUTexture;
+  color!: GPUTexture;
   /** Reactive mask (rgba8unorm, `.r`, render res; only with `settings.reactive`) and the display-referred output (rgba8unorm sRGB, display res). */
-  readonly reactiveMask?: GPUTexture;
-  readonly display!: GPUTexture;
+  reactiveMask?: GPUTexture;
+  display!: GPUTexture;
   private readonly reactivePipe?: GPUComputePipeline;
   private readonly reactiveParams?: GPUBuffer;
   private readonly tonemapPipe!: GPUComputePipeline;
   private readonly tonemapParams!: GPUBuffer;
   /** V7.4 emission history (ping-pong rgba16float, count in alpha) and its pass; only with `settings.emissionTemporal`. */
-  private readonly emisHist?: [GPUTexture, GPUTexture];
+  private emisHist?: [GPUTexture, GPUTexture];
   private readonly emisPipe?: GPUComputePipeline;
   private readonly emisParams?: GPUBuffer;
   private emisIndex = 0;
@@ -528,8 +567,8 @@ export class PipelineArm {
   oidn: OidnArmSettings = { ...DEFAULT_OIDN_ARM };
   private readonly oidnPrepPipe!: GPUComputePipeline;
   private readonly oidnParams!: GPUBuffer;
-  private readonly oidnProg!: GPUBuffer;
-  private readonly oidnTex!: { color: GPUTexture; albedo: GPUTexture; normal: GPUTexture };
+  private oidnProg!: GPUBuffer;
+  private oidnTex!: { color: GPUTexture; albedo: GPUTexture; normal: GPUTexture };
   private oidnGroup: GPUBindGroup | null = null;
   /** OIDN: frames in the progressive mean, the camera they share, and whether the still frame is held. */
   private oidnCount = 0;
@@ -557,39 +596,15 @@ export class PipelineArm {
   static async create(device: GPUDevice, s: PipelineSettings, label: string): Promise<PipelineArm> {
     const { width: w, height: h } = s;
     const n = w * h;
-    const sums = device.createBuffer({ label: `${label} sums`, size: n * SUM_VEC4 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const stride8 = align(w * 8, 256) / 8;
-    const stride4 = align(w * 4, 256) / 4;
-    const base4 = 8 * h * stride8 * 2;
-    const packWords = base4 + 5 * h * stride4;
-    const packBuf = device.createBuffer({ label: `${label} pack`, size: packWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const packParams = device.createBuffer({ label: `${label} pack params`, size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const accumParams = device.createBuffer({ label: `${label} accum params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(accumParams, 0, new Uint32Array([n, 0, 0, 0]));
-    const mk = (name: string, format: GPUTextureFormat, usage = TEX | COPY_DST_T | COPY_SRC_T, size = { width: w, height: h }) => device.createTexture({ label: `${label} ${name}`, size, format, usage });
-    const tex = {
-      raw: mk('raw', 'rgba16float'),
-      diffuse: mk('diffuse', 'rgba16float'),
-      specular: mk('specular', 'rgba16float'),
-      albedo: mk('albedo', 'rgba16float'),
-      specF: mk('specF', 'rgba16float'),
-      normal: mk('normal', 'rgba16float'),
-      motion: mk('motion', 'rgba16float'),
-      emission: mk('emission', 'rgba16float'),
-      viewZ: mk('viewZ', 'r32float'),
-      motionZ: mk('motionZ', 'r32float'),
-      roughness: mk('roughness', 'r32float'),
-      hitD: mk('hitD', 'r32float'),
-      hitS: mk('hitS', 'r32float'),
-    };
-    const depth = mk('depth', 'depth32float', TEX | GPUTextureUsage.RENDER_ATTACHMENT);
-    const color = mk('color', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T | COPY_DST_T);
-    const module = (code: string, name: string) => device.createShaderModule({ label: `${label} ${name}`, code });
-    const oidnTex = { color: mk('oidn color', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING), albedo: mk('oidn albedo', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING), normal: mk('oidn normal', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING) };
-    const oidnProg = device.createBuffer({ label: `${label} oidn progressive`, size: n * 3 * 16, usage: GPUBufferUsage.STORAGE });
-    const oidnParams = device.createBuffer({ label: `${label} oidn params`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     // R7: the confidence mask rides the reactive pass; without the length term configured it runs with strength 0 (only the renderer-driven part).
     const reactiveCfg = s.reactive || (s.confidence ? { cap: 8, strength: 0 } : false);
+    const et = s.emissionTemporal || undefined;
+    const { sums, stride8, stride4, base4, packBuf, tex, depth, color, oidnTex, oidnProg, reactiveMask, emisHist } = allocRenderSize(device, label, w, h, !!reactiveCfg, !!et);
+    const oidnParams = device.createBuffer({ label: `${label} oidn params`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const module = (code: string, name: string) => device.createShaderModule({ label: `${label} ${name}`, code });
     const [tonemapPipe, reactivePipe, accumPipe, packPipe, compositePipe, flickerPipe, oidnPrepPipe, depthPipe] = await Promise.all([
       device.createComputePipelineAsync({ label: `${label} tonemap`, layout: 'auto', compute: { module: module(TONEMAP_WGSL, 'tonemap'), entryPoint: 'pipeTonemap' } }),
       reactiveCfg ? device.createComputePipelineAsync({ label: `${label} reactive`, layout: 'auto', compute: { module: module(s.confidence ? REACTIVE_CONF_WGSL : REACTIVE_WGSL, 'reactive'), entryPoint: 'pipeReactive' } }) : Promise.resolve(undefined),
@@ -609,18 +624,15 @@ export class PipelineArm {
     ]);
     const depthParams = device.createBuffer({ label: `${label} depth params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(depthParams, 0, new Float32Array([s.near ?? PIPE_NEAR, s.far ?? PIPE_FAR, 0, 0]));
-    const depthGroup = device.createBindGroup({ layout: depthPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: depthParams } }, { binding: 1, resource: tex.viewZ.createView() }] });
+    const depthGroup = depthBindGroup(device, depthPipe, depthParams, tex.viewZ);
 
     const denoiser = new DiffuseSpecularDenoiser(device, denoiserConfig(s, s.denoise === 'recurrent' ? 'recurrent' : 'svgf', {}) as never);
     denoiser.configure({ width: w, height: h });
     const tonemapParams = device.createBuffer({ label: `${label} tonemap params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     device.queue.writeBuffer(tonemapParams, 0, new Float32Array([1, 0, 0, 0]));
     const display = device.createTexture({ label: `${label} display`, size: { width: s.displayWidth, height: s.displayHeight }, format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | TEX | COPY_SRC_T });
-    const reactiveMask = reactiveCfg ? mk('reactive', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING) : undefined;
     const reactiveParams = reactiveCfg ? device.createBuffer({ label: `${label} reactive params`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : undefined;
     if (reactiveParams && reactiveCfg) device.queue.writeBuffer(reactiveParams, 0, new Float32Array([reactiveCfg.cap ?? 8, reactiveCfg.strength ?? 1, 0, 0]));
-    const et = s.emissionTemporal || undefined;
-    const emisHist = et ? ([mk('emission history a', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T), mk('emission history b', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T)] as [GPUTexture, GPUTexture]) : undefined;
     const emisPipe = et ? await device.createComputePipelineAsync({ label: `${label} emission temporal`, layout: 'auto', compute: { module: module(EMIS_TEMPORAL_WGSL, 'emission temporal'), entryPoint: 'pipeEmisTemporal' } }) : undefined;
     const emisParams = et ? device.createBuffer({ label: `${label} emission params`, size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : undefined;
     const upscaler = new UpscalerCore({ device });
@@ -628,11 +640,90 @@ export class PipelineArm {
     await upscaler.prepare();
     Object.assign(upscaler.settings, s.upscaler ?? {});
     // The accumulate and pack groups need the kernel's planes buffer: built on the first `accumulate`.
-    const arm = new PipelineArm({ device, s, denoiser, filter: s.denoise === 'recurrent' ? 'recurrent' : 'svgf', upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPipe, emisParams });
+    const arm = new PipelineArm({ device, s, denoiser, filter: s.denoise === 'recurrent' ? 'recurrent' : 'svgf', upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthParams, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPipe, emisParams });
     if (et) arm.emissionTemporal = { enabled: true, alpha: et.alpha ?? 0.1, clip: et.clip ?? 0 };
     if (s.confidence) arm.confidence = await HistoryConfidence.create(device, w, h, s.confidence);
     arm.setDenoiser(s.denoise ?? 'svgf', s.oidn ?? {});
     return arm;
+  }
+
+  /**
+   * Issue #40 item 4: changes the render (input) size, and with `display` the display size, WITHOUT recompiling anything: every pipeline (accumulate, pack, composite, tonemap,
+   * the denoiser's, the upscaler's) is kept; the render-resolution textures and buffers are destroyed and allocated again at the new size (`allocRenderSize`), the denoiser
+   * is `configure`d (it destroys and allocates its own targets) and so is the upscaler core. REALLOCATES rather than keeping the largest size seen: the denoiser's and the
+   * upscaler's textures are sized by `configure` and a texture view cannot be a sub-rectangle of them, so a "largest allocation" would need the filters to take a viewport, which neither does.
+   * The cost is a handful of texture / buffer creations (no shader work); a controller should still switch rarely (hysteresis).
+   *
+   * HISTORY IS CUT: every denoiser, upscaler, OIDN and emission history is on the old grid (a texel has a different footprint), so the next `post` resets them all, as after
+   * a camera cut. The upscaler could keep its history across a scale change in principle (it reprojects by motion vectors), but its history texture is reallocated by
+   * `configure` and the temporal weights assume a fixed render / display ratio per sequence, so this cuts it rather than guess. A call with the current size does nothing at all
+   * (the frames that follow are bit-identical to no call). The caller must also give the path tracer the same film (`kernel.setFilm`) before the next frame: `RealtimePipelineSession.setRenderSize` does both.
+   */
+  async setRenderSize(width: number, height: number, display?: { width: number; height: number }): Promise<void> {
+    width = Math.round(width);
+    height = Math.round(height);
+    const dw = display ? Math.round(display.width) : this.s.displayWidth;
+    const dh = display ? Math.round(display.height) : this.s.displayHeight;
+    if (!(width >= 1 && height >= 1 && dw >= 1 && dh >= 1)) throw new Error(`PipelineArm.setRenderSize: sizes must be at least 1 (got ${width}x${height} -> ${dw}x${dh})`);
+    const sameRender = width === this.s.width && height === this.s.height;
+    const sameDisplay = dw === this.s.displayWidth && dh === this.s.displayHeight;
+    if (sameRender && sameDisplay) return;
+    const s = this.s;
+    const label = this.tex.raw.label.replace(/ raw$/, '');
+    if (!sameRender) {
+      for (const b of [this.sums, this.packBuf, this.oidnProg]) b.destroy();
+      for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color, ...(this.reactiveMask ? [this.reactiveMask] : []), ...(this.emisHist ?? [])]) t.destroy();
+      for (const f of this.flicker) {
+        f.state.destroy();
+        f.params.destroy();
+      }
+      this.flicker = [];
+      s.width = width;
+      s.height = height;
+      Object.assign(this, allocRenderSize(this.device, label, width, height, !!this.reactiveMask, !!this.emisHist));
+      this.depthGroup = depthBindGroup(this.device, this.depthPipe, this.depthParams, this.tex.viewZ);
+      this.device.queue.writeBuffer(this.accumParams, 0, new Uint32Array([width * height]));
+      this.accumGroup = null;
+      this.packGroup = null;
+      this.accumKey = null;
+      this.accumOffsetKey = '';
+      this.oidnGroup = null;
+      this.emisIndex = 0;
+      this.lastSvgf = null;
+      this.gradient = null;
+      this.upscaleMotion = null;
+      if (this.filter === 'recurrent') {
+        // The recurrent filter's `configure` does not restart like a new one (a resized frame read up to 0.8 off a session created at that size: some per-signal state survives it);
+        // it is rebuilt, which compiles its passes again. SVGF's `configure` is exact (render-size-check).
+        this.denoiser.dispose();
+        this.denoiser = new DiffuseSpecularDenoiser(this.device, denoiserConfig(s, 'recurrent', {}) as never);
+      }
+      this.denoiser.configure({ width, height });
+      this.external?.configure(width, height);
+      this.confidence?.resize(width, height);
+    }
+    if (!sameDisplay) {
+      s.displayWidth = dw;
+      s.displayHeight = dh;
+      this.display.destroy();
+      this.display = this.device.createTexture({ label: `${label} display`, size: { width: dw, height: dh }, format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | TEX | COPY_SRC_T });
+    }
+    const settings = { ...this.upscaler.settings };
+    this.upscaler.configure({ displayWidth: dw, displayHeight: dh, renderWidth: s.width, renderHeight: s.height, path: this.activePath, jitter: s.jitter === 'upscaler' });
+    await this.upscaler.prepare();
+    Object.assign(this.upscaler.settings, settings);
+    this.tonemapGroup = null;
+    if (this.autoExposureState) {
+      const layout = this.autoExposureState.reduction.bindGroupLayouts[1] as GPUBindGroupLayout;
+      this.autoExposureState.group = this.device.createBindGroup({ layout, entries: [{ binding: 0, resource: this.stage('final').createView() }, { binding: 1, resource: { buffer: this.tonemapParams, size: 4 } }] });
+    }
+    // every history is on the old grid
+    this.oidnCount = 0;
+    this.oidnCamera = '';
+    this.oidnHeld = false;
+    this.prevView = null;
+    this.prevProj = null;
+    this.resetNext = true;
   }
 
   /** Switches the denoiser (compare arms with the same one). Drops the progressive OIDN mean, the held frame and the histories. */
