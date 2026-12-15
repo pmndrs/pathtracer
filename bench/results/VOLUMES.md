@@ -204,7 +204,49 @@ Re-run: `node bench/references/render.ts --scenes vol-lamp-slab-h4mm-ray1,... --
 | `vol-cl-ground-sph-g85-a99-t50` (the tau 50 sphere 1 m above a grey ground) | 5.64e-04 | 5.60e-04 | 4.31e-04 | -0.01% / +0.03% | 0.29977 | at floor |
 | `vol-cl-sph-hg2-a99-t50` (two HG lobes 0.2 / 0.85, 40 %; Mitsuba `blendphase`, pbrt has no such phase) | - | - | 1.10e-04 | +0.05% / - | 0.38336 | below the neighbouring cells' floors (~1e-3) |
 
-The Mie spheres (`vol-cl-sph-mie10-a99-t50`, `-mie20-`) have no pbrt or Mitsuba reference (V300): Blender Cycles, open (P5.v14).
+The Mie spheres (`vol-cl-sph-mie10-a99-t50`, `-mie20-`) have no pbrt or Mitsuba reference (V300): they are cross-checked against Blender Cycles instead (P5.v14, issue #23, V820 / V821).
+
+### Droplet phases against Cycles (correctness only, no timings)
+
+Cycles 5.1.1 CPU, DISTANCE volume sampling, box filter 1 px, `volume_bounces` = maxDepth - 1, no RR (`bench/references/blender-render.ts`; sidecars `bench/references/<scene>/blender-cycles-*.json`, PFMs git-ignored).
+Ours = `pt-megakernel`, two hashed seeds against Cycles' seeds 1 and 2. relBias = ours / Cycles - 1 on the image mean; max block = worst 4 x 4 block mean.
+
+Single scatter, 32 x 32 slab (tau 0.4, albedo 0.8), uniform sky, 32768 spp, normal / oblique view:
+
+| scene | closed form | ours | Cycles | relBias | max block |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vol-slab-single (HG 0.5) | 0.849100 | 0.849117 | 0.849243 | -0.015% | 0.059% |
+| g85 | 0.874538 | 0.874484 | 0.874533 | -0.006% | 0.037% |
+| g85 oblique | 0.769085 | 0.768998 | 0.769043 | -0.006% | 0.052% |
+| hg2 | 0.849691 | 0.849668 | 0.849692 | -0.003% | 0.055% |
+| hg2 oblique | 0.756589 | 0.756532 | 0.756584 | -0.007% | 0.061% |
+| hgd (HG + Draine) | 0.859135 | 0.859108 | 0.859192 | -0.010% | 0.047% |
+| hgd oblique | 0.762382 | 0.762338 | 0.762380 | -0.006% | 0.053% |
+| mie10 | 0.879167 | 0.879120 | 0.879143 | -0.003% | 0.047% |
+| mie10 oblique | 0.770928 | 0.770874 | 0.770906 | -0.004% | 0.066% |
+| mie20 | 0.879843 | 0.879797 | 0.879758 | +0.005% | 0.045% |
+| mie20 oblique | 0.771719 | 0.771671 | 0.771702 | -0.004% | 0.064% |
+| mie40 | 0.880256 | 0.880211 | 0.880169 | +0.005% | 0.045% |
+| mie40 oblique | 0.772315 | 0.772265 | 0.772297 | -0.004% | 0.065% |
+
+A uniform sky integrates the phase over the sphere, so these barely see the phase SHAPE (V820 Trap). The sun-only probes (`vol-cl-probe-<phase>-a<deg>`: one directional sun, no sky, one pixel value = K x phase(angle)) do:
+36 scenes (6 phases x 0, 5, 20, 60, 120, 170 degrees) agree to |relBias| <= 0.003% (max block <= 0.003%) at every angle except 0 degrees of Mie: d 10 +0.026%, d 20 -0.24%, d 40 -0.63% (max block 0.81%).
+Against an f64 integral of the TypeScript twin (the true value of the 32 x 32 image): ours +0.065 / -0.11 / -0.14%, Cycles +0.04 / +0.13 / +0.50%. Both are f32 round-off of `1 + g^2 - 2 g u` in the 260-810x forward peak (V821), not a model difference.
+
+Thick spheres (`vol-cl-sph-*-a99-t50`, tau 50, albedo 0.99, uniform sky, 16384 spp, 2 seeds each side):
+
+| scene | ours | Cycles | relBias | +- SE | max block | relMSE | noise floor (ours + Cycles) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| g85 | 0.415977 | 0.415878 | +0.024% | 0.015% | 0.166% | 5.8e-5 | 1.2e-4 |
+| hg2 | 0.383322 | 0.383320 | +0.001% | 0.005% | 0.043% | 8.7e-6 | 1.9e-5 |
+| hgd | 0.386389 | 0.386450 | -0.016% | 0.009% | 0.100% | 2.0e-5 | 4.2e-5 |
+| mie10 | 0.425557 | 0.425749 | -0.045% | 0.090% | 0.638% | 2.1e-3 | 3.7e-3 |
+| mie20 | 0.431220 | 0.431972 | -0.174% | 0.196% | 1.249% | 7.6e-3 | 1.4e-2 |
+| mie40 | 0.434106 | 0.436905 | -0.641% | 0.389% | 2.900% | 2.7e-2 | 4.9e-2 |
+
+The Mie spheres are noisy (heavy forward peak, a few bright pixels): their SE comes from two seeds per side, every relMSE is below half of the two renderers' own noise, and no block is more than 1.8 SE off.
+g85 against the committed pbrt / Mitsuba 4096 spp references: Cycles +0.033% / +0.074%, ours +0.057% / +0.098% (relMSE 7.0e-4 / 4.6e-4 for Cycles, 7.3e-4 / 4.7e-4 for ours, at their floor); hg2 against Mitsuba +0.034% for both.
+Furnace (tau 10, g 0.85, albedo 1): Cycles 1.00035 at 1023 volume bounces. The Mitsuba / pbrt PFMs of the Mie and hgd spheres do not exist, so those rows have Cycles as the only external reference.
 
 ### 256^3 cloud (`vol-cl-cloud256`: 2 m voxels, 512 m box, peak sigma_t 0.3/m, albedo 0.99, g 0.85, 20% of the box occupied)
 

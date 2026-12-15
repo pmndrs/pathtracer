@@ -67,11 +67,14 @@ export const cloudSingleScenes: readonly SceneDesc[] = [single(0.85, 1), single(
 
 // --- P5.v14 phase functions ---------------------------------------------------------------------------------------------------------------------------------
 type PhaseDesc = NonNullable<MediumDesc['phase']>;
-/** The clouds runtime's art default (0.2 at 60 %, 0.85 at 40 %) and the droplet fit at 10 and 20 um. */
+/** The clouds runtime's art default (0.2 at 60 %, 0.85 at 40 %) and the droplet fit at 10, 20 and 40 um (`mie40`, `hgd`: the Cycles cross-check). */
 export const CLOUD_PHASES: ReadonlyArray<[string, PhaseDesc]> = [
   ['hg2', { type: 'hg2', g1: 0.2, g2: 0.85, w2: 0.4 }],
   ['mie10', { type: 'mie', diameter: 10 }],
   ['mie20', { type: 'mie', diameter: 20 }],
+  // Cycles cross-check (issue #23): a third diameter, and HG + Draine with a strongly non-HG second lobe (alpha 2: a visibly different side lobe)
+  ['mie40', { type: 'mie', diameter: 40 }],
+  ['hgd', { type: 'hgDraine', gHG: 0.3, gD: 0.9, alpha: 2, wD: 0.5 }],
 ];
 const singlePhase = (tag: string, phase: PhaseDesc, cosine: number): SceneDesc => {
   const sin = Math.sqrt(1 - cosine * cosine);
@@ -93,6 +96,30 @@ const singlePhase = (tag: string, phase: PhaseDesc, cosine: number): SceneDesc =
   };
 };
 export const cloudPhaseSingleScenes: readonly SceneDesc[] = CLOUD_PHASES.flatMap(([tag, p]) => [singlePhase(tag, p, 1), singlePhase(tag, p, 0.6)]);
+
+// --- phase probes (issue #23): the thin slab under a SUN only (no sky), one scattering angle per scene --------------------------------------------------------
+// A uniform sky integrates the phase over the whole sphere, so the single-scatter slab above barely sees its shape. Under one delta sun the pixel is the phase
+// function at one angle: PSI is the angle between the sun's travel direction and the direction towards the camera (0 = the sun behind the slab, forward scattering).
+export const PROBE_ANGLES_DEG = [0, 5, 20, 60, 120, 170] as const;
+const probe = (tag: string, phase: PhaseDesc | { type: 'hg'; g: number }, psiDeg: number): SceneDesc => {
+  const psi = (psiDeg * Math.PI) / 180;
+  const medium = phase.type === 'hg' ? grey(SINGLE.sigmaT, SINGLE.albedo, phase.g) : { ...grey(SINGLE.sigmaT, SINGLE.albedo, 0), phase };
+  return {
+    version: 1,
+    name: `vol-cl-probe-${tag}-a${String(psiDeg).padStart(3, '0')}`,
+    purpose: `Thin scattering slab (tau 0.4, albedo 0.8, phase ${JSON.stringify(phase)}) lit by one sun only, scattering angle ${psiDeg} degrees, max depth 1: the pixel is the phase function at that angle (Cycles cross-check, issue #23).`,
+    tier: 1,
+    camera: { type: 'perspective', position: [0, 0, 5], target: [0, 0, 0], up: [0, 1, 0], yFovDeg: 1 },
+    film: { width: 32, height: 32, filter: 'box' },
+    integrator: { maxDepth: 1 },
+    materials: { boundary: { type: 'interface' } },
+    media: { haze: medium },
+    meshes: [{ name: 'slab', geometry: { type: 'box', size: [40, 40, SINGLE.thickness] }, material: 'boundary', medium: { interior: 'haze' } }],
+    lights: [{ type: 'directional', direction: [Math.sin(psi), 0, Math.cos(psi)], irradiance: [Math.PI, Math.PI, Math.PI] }],
+  };
+};
+/** HG g 0.85 plus every P5.v14 phase, each at `PROBE_ANGLES_DEG`. */
+export const cloudProbeScenes: readonly SceneDesc[] = [['g85', { type: 'hg' as const, g: 0.85 }] as const, ...CLOUD_PHASES].flatMap(([tag, ph]) => PROBE_ANGLES_DEG.map((a) => probe(tag, ph, a)));
 
 const sphere = (g: number, albedo: number, tau: number): SceneDesc => ({
   version: 1,
@@ -354,4 +381,4 @@ export const volHeightFurnace: SceneDesc = {
   expected: { type: 'mean', value: [1, 1, 1], tolerance: 0.01, pixelwise: false },
 };
 export const cloudHeightScenes: readonly SceneDesc[] = [volHeightAbsorb, volHeightAbsorbDown, volHeightFurnace];
-export const cloudScenes: readonly SceneDesc[] = [volThinFogSun, volLampFog, ...cloudHeightScenes, ...cloudFurnaceScenes, ...cloudSingleScenes, ...cloudPhaseSingleScenes, ...cloudSphereScenes, ...cloudPhaseSphereScenes, ...cloudSlabScenes, ...cloudGroundScenes, volClCloud256];
+export const cloudScenes: readonly SceneDesc[] = [volThinFogSun, volLampFog, ...cloudHeightScenes, ...cloudFurnaceScenes, ...cloudSingleScenes, ...cloudPhaseSingleScenes, ...cloudSphereScenes, ...cloudPhaseSphereScenes, ...cloudProbeScenes, ...cloudSlabScenes, ...cloudGroundScenes, volClCloud256];

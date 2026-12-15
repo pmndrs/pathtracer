@@ -1,0 +1,42 @@
+{
+  "scene": "vol-cl-probe-mie10-a020",
+  "renderer": "blender-cycles",
+  "version": "blender 5.1.1 (Cycles, CPU)",
+  "spp": 32768,
+  "seed": 2,
+  "seconds": 8.43,
+  "command": "Blender -b -noaudio -t bench/references/blender_render.py -- blender.json bench/references/vol-cl-probe-mie10-a020/blender-cycles-32768spp-seed2.pfm 32768 2",
+  "settings": {
+    "maxDepth": 1,
+    "film": {
+      "width": 32,
+      "height": 32,
+      "filter": "box"
+    },
+    "integrator": "cycles path (volume distance sampling)",
+    "rr": false,
+    "sampler": "cycles default (tabulated sobol)",
+    "filter": "box 1.0",
+    "renderSeconds": 7.115,
+    "spectral": false,
+    "nonFinitePixels": 0,
+    "cycles": {
+      "max_bounces": 1,
+      "volume_bounces": 0,
+      "min_bounces": 0,
+      "threads": 8
+    }
+  },
+  "approximations": [
+    "blender: a directional light is a Cycles Sun lamp with angle 0 (delta direction); its strength equals our irradiance (W/m^2): `blender_render.py calibrate=1` measures a white Diffuse BSDF plane under strength 1 at radiance 0.31831 = 1/pi, as ours.",
+    "blender: Cycles, CPU, unbiased distance sampling of homogeneous media (no ray marching; Material volume_sampling DISTANCE), film filter BOX of width 1 px, no denoise, no clamp, no light-threshold, no adaptive sampling, Color Management Standard / no look, scene-linear Rec.709 EXR out.",
+    "blender: Cycles Mie / Draine / HG nodes are used as Cycles implements them; our media are written as Volume Absorption (sigma_a) + Volume Scatter (sigma_s) added in one volume shader."
+  ],
+  "host": {
+    "hostname": "Mac.attlocal.net",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-15T04:33:48.456Z"
+}
