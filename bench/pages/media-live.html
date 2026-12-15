@@ -3,8 +3,38 @@
   <head>
     <meta charset="utf-8" />
     <title>media-live</title>
+    <style>
+      body { margin: 0; background: #14161a; color: #d8dbe0; font: 13px/1.4 system-ui, sans-serif; display: flex; gap: 16px; padding: 12px; }
+      canvas { width: 768px; height: 768px; image-rendering: pixelated; cursor: grab; background: #000; flex: none; }
+      .panel { width: 340px; display: flex; flex-direction: column; gap: 8px; }
+      label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      select, input[type=range], button { font: inherit; }
+      .blurb { color: #9aa3ad; font-size: 12px; min-height: 3.6em; }
+      table { border-collapse: collapse; width: 100%; }
+      td { padding: 2px 4px; border-bottom: 1px solid #2a2d33; } td.v { text-align: right; font-variant-numeric: tabular-nums; }
+      .status { color: #e0b44c; min-height: 1.4em; } .status.err { color: #ff6b6b; }
+      h1 { font-size: 14px; margin: 0; } small { color: #8a929c; }
+    </style>
   </head>
   <body>
+    <canvas id="canvas" width="512" height="512"></canvas>
+    <div class="panel">
+      <h1>Media chain, live (issue #27)</h1>
+      <div id="status" class="status">Starting...</div>
+      <label>Scene <select id="scene"><option value="fog">fog (Cornell box in fog)</option><option value="cloud">cloud (WDAS)</option></select></label>
+      <label>Render size <select id="res"><option>192</option><option selected>256</option><option>384</option><option>512</option></select></label>
+      <label>Left <select id="left"></select></label>
+      <div id="blurbL" class="blurb"></div>
+      <label>Right <select id="right"></select></label>
+      <div id="blurbR" class="blurb"></div>
+      <label><span><input type="checkbox" id="compare" checked /> split view</span> <input type="range" id="split" min="0" max="1" step="0.01" value="0.5" /></label>
+      <label>Exposure <input type="range" id="exposure" min="0.25" max="8" step="0.05" value="1" /></label>
+      <label><span><input type="checkbox" id="pan" /> slow camera pan (histories reproject)</span></label>
+      <div><button id="pause">Pause</button> <button id="step">Step</button> <button id="restart">Restart (camera cut)</button> <button id="resetView">Reset view</button></div>
+      <div>Frame <span id="frameNo">0</span> since the last cut <small>(drag = orbit, wheel = zoom; the stats restart when you move)</small></div>
+      <div><b>Mean luminance vs raw</b> <small id="statsN"></small><table id="stats"></table></div>
+      <small>0 % = no bias against the unfiltered frames. SVGF on the rest plane reads about -2 % (fog) / -2.4 % (cloud); the V890 accumulator about -0.5 %.</small>
+    </div>
     <script type="module" src="./media-live.ts"></script>
   </body>
 </html>

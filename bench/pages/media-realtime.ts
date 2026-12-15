@@ -10,6 +10,7 @@
  *       scenarios=bias (V760: stage-by-stage bias, hashed seeds): biasSeeds=8 biasFrames=128 biasCheckpoints=1,4,16,64,128 auto=1 (every scenario: kernel B on the library default instead of an explicit frameMedia: V760)
  *       res=256 maxDepth=12 seeds=1,2  frames=64 checkpoints=1,2,4,8,16,32,64 stableFrom=32  moveDeg=4 moveFrames=32 moveCheckpoints=1,2,4,8,16,32  refSpp=2048 moveRefSpp=1024
  *       refFile=<scene>@<url>,...  moveRefFiles=<scene>@<pose>@<url>,...  alpha=0.1 clip=0  flip=1 upload=1 uploadFrames=4,16
+ *       rest=1 (V890: a third kernel C = B's frames through the rest-plane temporal accumulator, arm `rest-temporal`; `ro=alpha:0.05;blurIterations:3;...` its options, `bk=rest` runs the bias scenario on C instead of B)
  */
 import type { PtLookAtCamera, PtMegakernel } from '@pmndrs/pathtracer';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
@@ -119,6 +120,9 @@ try {
   const alpha = numberArg(args, 'alpha', 0.1);
   const clip = numberArg(args, 'clip', 0);
   const dn = args.dn ? Object.fromEntries(args.dn.split(';').map((kv) => { const [k, v] = kv.split(':') as [string, string]; return [k, Number.isNaN(Number(v)) ? v : Number(v)]; })) : undefined;
+  const ro = args.ro ? Object.fromEntries(args.ro.split(';').map((kv) => { const [k, v] = kv.split(':') as [string, string]; return [k, Number(v)]; })) : undefined;
+  const withRest = numberArg(args, 'rest', 0) === 1;
+  const biasOnRest = args.bk === 'rest';
   const tag = args.tag ?? '';
   const doFlip = numberArg(args, 'flip', 1) === 1;
   const doUpload = numberArg(args, 'upload', 1) === 1;
@@ -135,7 +139,7 @@ try {
     const baseCam = scene.camera as PtLookAtCamera;
     const W = res;
     const H = res;
-    notes[`${key}_config`] = `${def.scene} ${W}x${H}, maxDepth ${maxDepth}, no RR, estimator ${JSON.stringify(def.media)}, emission history alpha ${alpha} clip ${clip}`;
+    notes[`${key}_config`] = `${def.scene} ${W}x${H}, maxDepth ${maxDepth}, no RR, estimator ${JSON.stringify(def.media)}, emission history alpha ${alpha} clip ${clip}${withRest ? `, rest-temporal ${JSON.stringify(ro ?? {})}` : ''}`;
 
     // ---- identity: plane identity and the guides of a medium first vertex
     if (scenarios.includes('identity')) {
@@ -234,9 +238,9 @@ try {
       const ref = staticRef as Img;
       const { mask, fraction } = edgeMask(ref as MImg);
       metrics[`${key}_edge_fraction`] = fraction;
-      const arms: MediaArm[] = ['raw', 'raw-acc', 'svgf-all', 'svgf-split'];
+      const arms: MediaArm[] = ['raw', 'raw-acc', 'svgf-all', 'svgf-split', ...(withRest ? (['rest-temporal'] as const) : [])];
       for (const seed of seeds) {
-        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, autoSplit: args.auto === '1', trackRaw: true, ...(dn ? { denoiser: dn } : {}) });
+        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, autoSplit: args.auto === '1', trackRaw: true, ...(dn ? { denoiser: dn } : {}), ...(withRest ? { kernels: ['all', 'split', 'rest'] as const, ...(ro ? { rest: ro } : {}) } : {}) });
         track(rig);
         adapterSummary = rig.a!.adapter.gpuContext!.summary;
         { const o = rig.a!.arm.denoiser.options.diffuse as unknown as Record<string, number>; metrics.dn_atrous = o.atrousIterations as number; metrics.dn_keys = Object.keys(dn ?? {}).length; metrics.dn_s = JSON.stringify((rig.a as any).options.denoiser ?? null).length; metrics.dn_alpha = o.temporalAlpha as number; metrics.dn_sigmaL = o.sigmaLuminance as number; }
@@ -244,8 +248,8 @@ try {
         rig.cut();
         for (let f = 1; f <= frames; f++) {
           await rig.frame(baseCam);
-          if (f === stableFrom) { rig.a!.arm.startFlicker(); rig.b!.arm.startFlicker(); }
-          if (f >= stableFrom) { rig.a!.arm.stepFlicker(); rig.b!.arm.stepFlicker(); }
+          if (f === stableFrom) { rig.a!.arm.startFlicker(); rig.b!.arm.startFlicker(); rig.c?.arm.startFlicker(); }
+          if (f >= stableFrom) { rig.a!.arm.stepFlicker(); rig.b!.arm.stepFlicker(); rig.c?.arm.stepFlicker(); }
           if (checkpoints.includes(f)) {
             for (const arm of arms) {
               const img = await rig.image(arm);
@@ -257,7 +261,7 @@ try {
           }
         }
         if (frames > stableFrom) {
-          for (const [arm, s, stage] of [['raw', rig.a!, 'raw'], ['svgf-all', rig.a!, 'denoised'], ['svgf-split', rig.b!, 'denoised']] as const) {
+          for (const [arm, s, stage] of [['raw', rig.a!, 'raw'], ['svgf-all', rig.a!, 'denoised'], ['svgf-split', rig.b!, 'denoised'], ...(rig.c ? ([['rest-temporal', rig.c, 'denoised']] as const) : [])] as const) {
             const fl = await s.arm.readFlicker();
             const { map } = fl[stage];
             let sum = 0;
@@ -287,7 +291,7 @@ try {
       const biasCps = (args.biasCheckpoints ?? '1,4,16,64,128').split(',').map(Number).filter((f) => f <= biasFrames);
       for (let si = 0; si < biasSeeds; si++) {
         const seed = hashSeed(31000 + si);
-        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, kernels: ['split'], autoSplit: args.auto === '1', ...(dn ? { denoiser: dn } : {}) });
+        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, kernels: [biasOnRest ? 'rest' : 'split'], autoSplit: args.auto === '1', ...(dn ? { denoiser: dn } : {}), ...(biasOnRest && ro ? { rest: ro } : {}) });
         track(rig);
         if (si === 0) notes[`${key}_bias_kernel_frameMedia`] = args.auto === '1' ? 'library default (frameMedia omitted)' : 'explicit frameMedia: true';
         rig.cut();
@@ -295,7 +299,7 @@ try {
         for (let f = 1; f <= biasFrames; f++) {
           await rig.frame(baseCam);
           if (!biasCps.includes(f) && f % 4 !== 0 && f > 8) { for (const d of await rig.device()) await d.queue.onSubmittedWorkDone(); continue; }
-          const st = await rig.stages();
+          const st = await rig.stages(biasOnRest ? 'rest' : 'split');
           row.raw!.push(sumRgb(st.raw));
           row.emission!.push(sumRgb(st.emission));
           row.emissionT!.push(sumRgb(st.emissionTemporal));
@@ -348,9 +352,9 @@ try {
           if (doUpload) await uploadImage(`moveref-${key}-p${p}-${moveRefSpp}spp`, r as never);
         }
       }
-      const arms: MediaArm[] = ['raw', 'svgf-all', 'svgf-split'];
+      const arms: MediaArm[] = ['raw', 'svgf-all', 'svgf-split', ...(withRest ? (['rest-temporal'] as const) : [])];
       for (const seed of seeds) {
-        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, autoSplit: args.auto === '1' });
+        const rig = await MediaRig.create({ scene, width: W, height: H, maxDepth, media: def.media, seed, alpha, clip, autoSplit: args.auto === '1', ...(dn ? { denoiser: dn } : {}), ...(withRest ? { kernels: ['all', 'split', 'rest'] as const, ...(ro ? { rest: ro } : {}) } : {}) });
         track(rig);
         rig.cut();
         const prev = new Map<MediaArm, Img>();
