@@ -211,3 +211,18 @@ node bench/references/render.ts --scenes MetalRoughSpheres --renderers pbrt,mits
   takes a float alpha). `mask` BSDF with a thresholded opacity bitmap (`nearest`) and `volpath` (shadow rays pass through a `mask` there only). See DIVERGES V77-V79.
 - Checks: `bench/exporters/textures.test.ts` (files and numbers per texture kind), `tex-mask` (pbrt vs Mitsuba vs ours: +0.02% / +0.16%, shadows through the holes agree).
 
+## Blender Cycles (P5.v14 droplet phases, issue #23)
+
+Blender is RUN as a reference renderer (GPL: no Blender source is read; Cycles' Apache source may be consulted for a formula, cite file and line in DIVERGES). It renders only
+the media subset: homogeneous grey media in `interface` meshes under a uniform sky and / or directional suns (`bench/exporters/blender.ts` writes `blender.json`,
+`blender_render.py` builds the Cycles scene inside Blender, `blender-render.ts` drives it, `blender-compare.ts` compares with ours). Conventions and approximations: DIVERGES V820.
+
+```
+node bench/references/blender-render.ts --scenes vol-cl-single-mie20,vol-cl-sph-mie20-a99-t50 --spp 16384 --seed 1,2 [--threads 8]   # -> <scene>/blender-cycles-<spp>spp-seed<N>.{pfm,json}
+node bench/adapters/matrix.ts --renderers pt-megakernel --scenes <same> --spp 16384 --snapshots 16384 --name cy-a --extra pt_seed=1234567   # ours, two hashed seeds (cy-a, cy-b)
+node bench/references/blender-compare.ts --scenes <same> --ours cy-a,cy-b --spp 16384 --seeds 1,2 [--grid 4] [--refs pbrt-v4-cpu-4096spp,mitsuba3-llvm_ad_rgb-4096spp]
+```
+
+A 32 x 32 slab at 32768 spp takes ~2 s on 8 threads; the 64 x 64 tau 50 spheres (512 bounces) ~150 s per 16384 spp. `blender_render.py ... calibrate=1` ignores the scene and prints the radiance of a
+white diffuse plane under a unit sun (0.31831 = 1/pi: Cycles sun strength = irradiance). Results: `bench/results/VOLUMES.md` ("Droplet phases against Cycles").
+
