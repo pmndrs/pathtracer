@@ -477,6 +477,33 @@ function applyWalkTweaks(code: string): string {
         if (!/var stackSize = 0u;/.test(b)) throw new Error('tweak anyflag: bvhMeshAny has no stackSize');
         return b.replace('var stackSize = 0u;', 'var stackSize = 0u;\n    var meshFound = false;').replace(/return true;/g, 'meshFound = true;\n                break;').replace(/return false;\s*\n}\n$/, 'return meshFound;\n}\n');
       });
+    } else if (name === 'anymask') {
+      // No early exit at any level: a hit zeroes the loop state, so each loop leaves through its own normal exit (one level), and the found flag is
+      // returned after it. Tests whether DXC's restructuring of the three-level exit (triangle loop -> top-level return) is the D3D12 cost (#30).
+      if (!out.includes('fn bvhMeshAny(')) {
+        // Binary walk (one function): the leaf's triangle loop returns from inside the main loop. Break the triangle loop instead, empty the
+        // stack, and let the pop loop's normal exit return the flag.
+        out = rewriteFn(out, 'bvhWalkAny', (b) => {
+          const exit = /if \(stackSize == 0u\) \{\s*return false;\s*\}/;
+          if ((b.match(/return true;/g) ?? []).length !== 1 || !exit.test(b)) throw new Error('tweak anymask: binary bvhWalkAny shape');
+          return b.replace('var stackSize = 0u;', 'var stackSize = 0u;\n    var anyFound = false;').replace('return true;', 'anyFound = true;\n                stackSize = 0u;\n                break;').replace(exit, 'if (stackSize == 0u) {\n                return anyFound;\n            }');
+        });
+        continue;
+      }
+      out = rewriteFn(out, 'bvhTrianglesAny', (b) => {
+        if ((b.match(/return true;/g) ?? []).length !== 1) throw new Error('tweak anymask: bvhTrianglesAny shape');
+        return b.replace('var bits = group;', 'var bits = group;\n    var anyFound = false;').replace('return true;', 'anyFound = true;\n            bits = 0u;').replace(/return false;\s*\n}\n$/, 'return anyFound;\n}\n');
+      });
+      out = rewriteFn(out, 'bvhMeshAny', (b) => {
+        if ((b.match(/return true;/g) ?? []).length !== 1 || !b.includes('ngroup.y')) throw new Error('tweak anymask: bvhMeshAny is not the cwbvh8 walk');
+        return b.replace('var stackSize = 0u;', 'var stackSize = 0u;\n    var meshFound = false;').replace('return true;', 'meshFound = true;\n                ngroup.y = 0u;\n                stackSize = 0u;').replace(/return false;\s*\n}\n$/, 'return meshFound;\n}\n');
+      });
+      out = rewriteFn(out, 'bvhWalkAny', (b) => {
+        if ((b.match(/return true;/g) ?? []).length !== 1) throw new Error('tweak anymask: bvhWalkAny shape');
+        const exit = /if \(stackSize == 0u\) \{\s*return false;\s*\}/;
+        if (!exit.test(b)) throw new Error('tweak anymask: bvhWalkAny exit not found');
+        return b.replace('var stackSize = 0u;', 'var stackSize = 0u;\n    var topFound = false;').replace('return true;', 'topFound = true;\n                    stackSize = 0u;').replace(exit, 'if (stackSize == 0u) {\n            return topFound;\n        }');
+      });
     } else throw new Error(`unknown tweak '${name}'`);
   }
   return out;
