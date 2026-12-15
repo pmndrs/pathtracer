@@ -208,6 +208,8 @@ export const PTWF_AUTO_KERNEL_LIMIT = 50_000;
  * the ~50 KB class goes to the wavefront whatever the other rules say.
  */
 export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
+  // V830 before the media rule (V800): a frame with frameMedia has no wavefront form, whatever its size.
+  if (input.frame && input.frameMedia) return { scheduler: 'megakernel', refill: false, layers: 1, appends: 'atomic', sort: 'none', reason: 'frame with frameMedia (V830: the wavefront has no media guide ray): megakernel' };
   if (input.media) return ptwfAutoLimits(input, ptwfAutoMedia(input));
   const choice = ptwfAutoRules(input);
   if (choice.scheduler === 'megakernel' && input.kernelBytes !== undefined && input.kernelBytes > PTWF_AUTO_KERNEL_LIMIT) {
