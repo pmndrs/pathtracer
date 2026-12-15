@@ -76,6 +76,11 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['pbr-albedo-diffTransLayered'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, diffTransLayered: true }) } as never);
   variants['pbr-albedo-diffTransLayered-coatedMetal'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, diffTransLayered: true, coatedMetal: true }) } as never);
   variants['pbr-albedo-diffTrans-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffTrans: true, thinFilm: true }) } as never);
+  // S12 (V840-V842): rough diffuse base (EON), coat colour, F82 metal Fresnel (new files only).
+  variants['pbr-albedo-diffRough'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffRough: true }) } as never);
+  variants['pbr-albedo-coatColor'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { coatColor: true, coatedMetal: true }) } as never);
+  variants['pbr-albedo-f82'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { f82: true }) } as never);
+  variants['pbr-albedo-s12-all'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { diffRough: true, coatColor: true, f82: true, coatedMetal: true }) } as never);
   variants['pbr-albedo-fuzz-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { fuzz: true, thinFilm: true }) } as never);
   // Participating media (P5): only compiled when `integrator.volumes` is set (the variants above stay byte-identical). One homogeneous medium bounded by an interface material, and the same plus a grid medium.
   const volHomog = { media: [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }], materials: [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }] };
@@ -223,6 +228,7 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     'pbr-albedo-coatedMetal': { format: {}, layout, integrator: { materials: { features: { ...feat, coatedMetal: true }, layered: { layering: 'albedo' } } } },
     'pbr-stochastic': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'stochastic', maxDepth: 64 } } } },
     'pbr-albedo-diffTrans': { format: {}, layout, integrator: { materials: { features: { ...feat, diffTrans: true }, layered: { layering: 'albedo' } } } },
+    'pbr-albedo-s12-all': { format: {}, layout, integrator: { materials: { features: { ...feat, diffRough: true, coatColor: true, f82: true, coatedMetal: true }, layered: { layering: 'albedo' } } } },
     // P2.32b: the fitted internal-base correction in the shade kernel.
     'pbr-albedoInternal-corr-lut': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'lut' } } } },
     'pbr-albedoInternal-corr-texture': { format: {}, layout, integrator: { materials: { features: feat, layered: { layering: 'albedo', albedoBase: 'internal', albedoCorrection: 'texture' } } } },

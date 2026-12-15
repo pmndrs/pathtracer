@@ -41,6 +41,15 @@ fn ptEonF(rho: vec3f, sigma: f32, wo: vec3f, wi: vec3f) -> vec3f {
     return rho / PT_PI * on + rms * comp;
 }
 
+// The roughness sigma of the layered Lambert base (module private, set by the integrator once per vertex from the material record).
+var<private> ptDr: f32;
+fn ptDiffBase(rho: vec3f, wo: vec3f, wi: vec3f) -> vec3f {
+    if (ptDr > 0.0) {
+        return ptEonF(rho, ptDr, wo, wi);
+    }
+    return rho / PT_PI;
+}
+
 // A diffuse lobe's value: Lambert unless the roughness sigma (alpha.x of a PT_BSDF_DIFFUSE) is above 0.
 fn ptDiffuseF(p: PtBsdfParams, wo: vec3f, wi: vec3f) -> vec3f {
     if (p.alpha.x > 0.0) {

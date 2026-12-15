@@ -8,11 +8,12 @@
  * `bench/metrics/thinfilm-airy.ts` under D65; the rough case integrates GGX x the exact film Fresnel at the half-vector angle.
  *
  * P5.s6: `spectral=1` runs the film cases in the spectral mode (exact Airy sum per wavelength in the kernel; the metal gate is then the plain `filmtol`).
- * Args: spp=256 (per case)  bins=24  tol=0.02 (fuzz relative deviation per bin, mu_o > 0.2)  filmtol=0.012 (film absolute error; metal 5x)  fuzz=1  film=1
+ * S12 (V840-V842): `s12=1` (default) checks the rough diffuse base (EON), the coat colour and the F82 metal Fresnel against the TS twin by the same integral (`s12tol`, absolute, mu_o > 0.2).
+ * Args: spp=256 (per case)  bins=24  tol=0.02 (fuzz relative deviation per bin, mu_o > 0.2)  filmtol=0.012 (film absolute error; metal 5x)  fuzz=1  film=1  s12=1  s12tol=0.012
  */
-import { createMaterial, type RtMaterialInput } from '@pmndrs/raytracer';
+import { createMaterial, openPbrToRtMaterial, type RtMaterialInput } from '@pmndrs/raytracer';
 import {
-  PT_BSDF_LAYERED, ptBsdfEval, ptBsdfFromOpenPbr, ptLayeredEval, ptLayeredFromBsdf, ptFuzzBaseOf, ptFuzzedEval, ptMaterialFeatures,
+  PT_BSDF_LAYERED, ptBsdfEval, ptBsdfFromOpenPbr, ptLayeredEval, ptLayeredExtras, ptLayeredFromBsdf, ptFuzzBaseOf, ptFuzzedEval, ptMaterialFeatures,
   type PtBsdfEval, type PtBsdfParams, type PtFuzzBase, type PtFuzzParams, type PtMaterialOptions, type PtVec3,
 } from '@pmndrs/pathtracer';
 import type { AdapterSummary } from '../runner/contract.ts';
@@ -285,6 +286,67 @@ async function checkFilm(spp: number, tol: number, spectral: boolean): Promise<v
   }
 }
 
+// ---- S12: rough diffuse base (EON), coat colour, F82 tint -----------------------------------------------------------------------
+
+interface S12Case { name: string; material: OpenPbrParams; options: { diffuseRoughness?: boolean; coatColor?: boolean; f82?: boolean } }
+const S12_CASES: S12Case[] = [
+  { name: 'eon-plain-s1', material: { baseColor: [0.8, 0.5, 0.2], specularWeight: 0, baseDiffuseRoughness: 1 }, options: { diffuseRoughness: true } },
+  { name: 'eon-plain-s0.4', material: { baseColor: [0.9, 0.9, 0.9], specularWeight: 0, baseDiffuseRoughness: 0.4 }, options: { diffuseRoughness: true } },
+  { name: 'eon-white-furnace', material: { baseColor: [1, 1, 1], specularWeight: 0, baseDiffuseRoughness: 1 }, options: { diffuseRoughness: true } },
+  { name: 'eon-under-interface', material: { baseColor: [0.7, 0.4, 0.3], specularRoughness: 0.3, baseDiffuseRoughness: 0.8 }, options: { diffuseRoughness: true } },
+  { name: 'eon-under-coat', material: { baseColor: [0.7, 0.4, 0.3], coatWeight: 1, coatRoughness: 0.4, baseDiffuseRoughness: 1 }, options: { diffuseRoughness: true } },
+  { name: 'coat-colour', material: { baseColor: [0.8, 0.8, 0.8], specularWeight: 0, coatWeight: 1, coatRoughness: 0.4, coatColor: [0.9, 0.3, 0.1] }, options: { coatColor: true } },
+  { name: 'coat-colour-over-metal', material: { baseColor: [0.95, 0.7, 0.4], baseMetalness: 1, specularRoughness: 0.35, coatWeight: 1, coatRoughness: 0.4, coatColor: [0.2, 0.6, 0.9] }, options: { coatColor: true } },
+  { name: 'coat-colour-w0.7-grey', material: { baseColor: [0.5, 0.5, 0.5], coatWeight: 1, coatRoughness: 0.4, coatColor: [0.5, 0.5, 0.5] }, options: { coatColor: true } },
+  { name: 'f82-copper-tint', material: { baseColor: [0.95, 0.64, 0.54], baseMetalness: 1, specularRoughness: 0.3, specularColor: [0.9, 0.7, 0.5] }, options: { f82: true } },
+  { name: 'f82-white-tint-w0.8', material: { baseColor: [0.9, 0.6, 0.2], baseMetalness: 1, specularRoughness: 0.2, specularWeight: 0.8 }, options: { f82: true } },
+  { name: 'f82-dark-tint', material: { baseColor: [0.9, 0.9, 0.9], baseMetalness: 1, specularRoughness: 0.5, specularColor: [0.3, 0.3, 0.3] }, options: { f82: true } },
+];
+
+async function checkS12(spp: number, bins: number, tol: number): Promise<void> {
+  const size = 96;
+  for (const c of S12_CASES) {
+    const adapter = new PtMegakernelAdapter({ layering: 'albedo', ...c.options });
+    await adapter.load(sphereScene(`s12-${c.name}`, c.material, size));
+    const result = await adapter.render({ spp });
+    const rt = openPbrToRtMaterial({ ...c.material } as never);
+    const m = createMaterial(rt);
+    const options: PtMaterialOptions = { features: ptMaterialFeatures([m], c.options), layered: { layering: 'albedo' }, layerThickness: 1e-6 };
+    const p = ptBsdfFromOpenPbr(m, options, 0);
+    const lp = p.kind === PT_BSDF_LAYERED ? ptLayeredFromBsdf(p, undefined, undefined, ptLayeredExtras(m, options, p)) : null;
+    const g = binImage(result.image.data, size, bins);
+    let worst = 0;
+    let sum = 0;
+    let n = 0;
+    for (let b = 0; b < bins; b++) {
+      if ((g.count[b] as number) < 15 || (g.mu[b] as number) < 0.2) continue;
+      const mu = g.mu[b] as number;
+      const wo: PtVec3 = [Math.sqrt(1 - mu * mu), 0, mu];
+      const ref = albedoRgb((wi) => (lp ? ptLayeredEval(lp, wo, wi, { layering: 'albedo' }) : ptBsdfEval(p, wo, wi)));
+      for (let k = 0; k < 3; k++) {
+        const err = Math.abs((g.rgb[b] as number[])[k]! - (ref[k] as number));
+        worst = Math.max(worst, err);
+        sum += err;
+        n++;
+      }
+    }
+    // a smooth-ish layered case has a delta-free lobe here (roughness >= 0.2), so the integral is complete
+    metrics[`s12_${c.name}_max_abs`] = worst;
+    metrics[`s12_${c.name}_mean_abs`] = sum / Math.max(1, n);
+    if (c.name === 'eon-white-furnace') {
+      // the furnace: every bin reads 1 (energy preserving) within the sphere's own sampling noise
+      const dev = Math.max(...g.rgb.filter((_, i) => (g.count[i] as number) >= 15 && (g.mu[i] as number) >= 0.2).map((r) => Math.max(...r.map((v) => Math.abs(v - 1)))));
+      metrics[`s12_${c.name}_furnace_dev`] = dev;
+      if (dev > 0.01) { metrics[`s12_${c.name}_mismatch`] = 1; note(`s12 ${c.name}: furnace deviation ${dev.toFixed(4)} > 0.01`); }
+    }
+    if (sum / Math.max(1, n) > tol || worst > 2 * tol) {
+      metrics[`s12_${c.name}_mismatch`] = 1;
+      note(`s12 ${c.name}: mean abs err ${(sum / Math.max(1, n)).toFixed(4)}, max ${worst.toFixed(4)} > ${tol}`);
+    } else metrics[`s12_${c.name}_mismatch`] ??= 0;
+    adapter.dispose();
+  }
+}
+
 // ---- dispersive coat (V630) -------------------------------------------------------------------------------------------------
 // A smooth coat over a black base is one delta reflection: the pixel is the coat's Fresnel, per wavelength n(l) of the Cauchy law (the same law as `iorAt`), integrated under D65.
 interface CoatCase { name: string; ior: number; abbe: number; dispersive: boolean }
@@ -341,6 +403,7 @@ try {
   adapterSummary = summarizeAdapter(gpu);
   if (numberArg(args, 'fuzz', 1)) await checkFuzz(spp, bins, numberArg(args, 'tol', 0.02));
   if (numberArg(args, 'film', 1)) await checkFilm(spp, numberArg(args, 'filmtol', 0.012), !!numberArg(args, 'spectral', 0));
+  if (numberArg(args, 's12', 1)) await checkS12(spp, bins, numberArg(args, 's12tol', 0.012));
   if (numberArg(args, 'coat', 0)) await checkCoat(spp, numberArg(args, 'coattol', 0.006));
   const total = Object.entries(metrics).filter(([k]) => k.endsWith('_mismatch')).reduce((sum, [, v]) => sum + v, 0);
   reportResult({ scene: 'lobe-oracle', renderer: 'ours', config: { spp, bins, spectral: numberArg(args, 'spectral', 0) }, valid: total === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } }, { adapter: adapterSummary, deviceErrors: [] });

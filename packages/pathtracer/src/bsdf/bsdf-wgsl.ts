@@ -18,8 +18,8 @@ export function ptBsdfWgsl(options: PtBsdfOptions = {}): string {
   if (options.thinFilm) code = code.replace(/ptFrComplex\((dwo|c), p\.eta, p\.k\)/g, 'ptFrConductor($1, p.eta, p.k)');
   // S12 (V841): a conductor whose `ior` is 0 takes the F0 / F82-tint Fresnel of `reflectance`, `eta` (tint) and `k.x` (weight) instead of the complex one.
   if (options.f82) {
-    code = code.replace(/(ptFrComplex|ptFrConductor)\((dwo|c), p\.eta, p\.k\)/g, '(p.ior == 0.0 ? ptFrF82($2, p.reflectance, p.eta, p.k.x) : $1($2, p.eta, p.k))');
-    code = code.replace(/ptFrComplex\(1\.0, p\.eta, p\.k\)/g, '(p.ior == 0.0 ? p.reflectance : ptFrComplex(1.0, p.eta, p.k))');
+    code = code.replace(/(ptFrComplex|ptFrConductor)\((dwo|c), p\.eta, p\.k\)/g, 'select($1($2, p.eta, p.k), ptFrF82($2, p.reflectance, p.eta, p.k.x), p.ior == 0.0)');
+    code = code.replace(/ptFrComplex\(1\.0, p\.eta, p\.k\)/g, 'select(ptFrComplex(1.0, p.eta, p.k), p.reflectance, p.ior == 0.0)');
   }
   return code;
 }

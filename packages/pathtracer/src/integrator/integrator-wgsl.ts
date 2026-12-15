@@ -939,6 +939,7 @@ export function ptIntegratorWgsl(options: PtIntegratorOptions = {}): string {
   const fuzz = !!mats?.features.fuzz;
   const film = !!mats?.features.thinFilm;
   const dtr = !!mats?.features.diffTrans;
+  const drr = !!mats?.features.diffRough;
   const evalFn = fuzz ? 'ptFuzzedEval' : layered ? 'ptEval' : 'ptBsdfEval';
   const sampleFn = fuzz ? 'ptFuzzedSample' : layered ? 'ptSample' : 'ptBsdfSample';
   const lodS = ptLodSnippets(o, '        ');
@@ -1414,6 +1415,7 @@ ${addPure('beta * mat.emissionColor * w', 'depth', '            ')}${frame && !e
 ` : ''}        }
 
 ${dtr ? `        ptDt = ptMaterialDiffTrans(hit.material);
+` : ''}${drr ? `        ptDr = ptMaterialDiffRough(hit.material);
 ` : ''}${wbDecl}${lodS.bsdf(mixU, shadingNormal, true) ?? `        let bp = ptBsdfFromMaterial(mat${mats ? `, ${mixU}${wbOn ? ', wbU' : ''}` : ''});
 `}${film ? `        ptFilm = select(vec3f(0.0), ptMaterialFilm(hit.material), ${wbOn ? '!ptWbCoat(mat, wbU) && !ptWbTrans(mat, wbU)' : 'mat.coatWeight <= 0.5 && mat.transmissionWeight <= 0.5'}${dtr ? ' && ptDt.x <= 0.0' : ''}${lodS.and});
 ` : ''}${fuzz ? `        ptFuzzW = ${lodS.fuzzW};
