@@ -123,9 +123,9 @@ const CASES: Record<string, Case> = {
   'vol-cornell-smoke-aovs': { scene: 'vol-cornell-smoke', settings: { aovs: true } },
   // V5.1d controls for wf-frame-check's media cases (maxDepth 2, no roulette; with and without the frame planes)
   'vol-cornell-smoke-d2': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0 } },
-  'vol-cornell-smoke-d2-frame': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frame: true }, vs: 'vol-cornell-smoke-d2' },
-  'vol-cornell-smoke-d2-frame-none': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frame: true, frameEmission: 'none' } },
-  'vol-cornell-smoke-d2-frame-primary': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frame: true, frameEmission: 'primary' } },
+  'vol-cornell-smoke-d2-frame': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frameMedia: false, frame: true }, vs: 'vol-cornell-smoke-d2' },
+  'vol-cornell-smoke-d2-frame-none': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frameMedia: false, frame: true, frameEmission: 'none' } },
+  'vol-cornell-smoke-d2-frame-primary': { scene: 'vol-cornell-smoke', settings: { maxDepth: 2, rrStartDepth: 0, frameMedia: false, frame: true, frameEmission: 'primary' } },
   // V741: the forced / equiangular / march in-scatter estimate (V4.1, V4.2, V7.1) and its grid forms (V4.4, V740) run in the wavefront's intersect kernel
   'vol-lamp-fog-forced': { scene: 'vol-lamp-fog', settings: { volumeForcedNee: true } },
   'vol-lamp-fog-equi': { scene: 'vol-lamp-fog', settings: { volumeEquiangular: true } },

@@ -138,6 +138,8 @@ No crossover to raw within 1-1024 spp (the denoised arms are at the 8192 spp ref
 
 **V7.6 (#27, 2026-12-11): the library default and where the bias is.** `frameMedia` is on whenever `frame` and `volumes` are (V760; `false` is the old path, kept for A/B). Stage-by-stage bias of the split chain on a static camera (hashed seeds, `media-realtime scenarios=bias`, `bench/results/v76-media/`): raw frames and the temporal emission plane are unbiased (fog within -0.5% of the plane's own mean, cloud -0.01%), SVGF on the rest plane loses 1.9% (fog) / 6.6% (cloud) of that plane (1.2% / 1.9% of the image), at frame 1 already, worse at frames 4-8, flat from 16. SVGF's luminance edge-stopping weight causes it: `sigmaLuminance` 1e5 removes it (+0.5% fog, -0.1% cloud), a-trous count, anti-lag and alpha do not; removing it costs x1.6 (fog) to x3.8 (cloud) relMSE, so the default stays and the 1-3% is documented, not tuned.
 
+**V7.7 (#27, 2026-12-14): the rest-plane filter and the wavefront.** The wavefront refuses `frameMedia` (V830). Options that change SVGF's luminance weight on the rest plane, 4 hashed seeds, frame 64 (`bench/results/v77-media/`): default fog 0.00347 / -1.4%, cloud 0.0060 / -2.0%; `sigmaLuminance` 16 fog 0.00441 / -0.5%, cloud 0.0144 / -2.2%; `luminanceVariance: 'mean'` fog 0.00322 / -2.5%, cloud 0.00424 / -2.5%. Nothing wins bias and relMSE on both scenes, so defaults stay; a real cap needs a Denoiser option. Moving 4 deg pan: split relMSE 0.006-0.009 (fog), 0.007 (cloud), same bias.
+
 ## Suggested order
 
 V1.1, V1.2, V1.5, V1.6 first (S, minutes to check, direct win on the clouds' grain), then V2.1 + V2.2 + V2.3 as one A/B family, then V3.2. V1.8 and the quiet-pass items run

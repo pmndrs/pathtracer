@@ -102,7 +102,8 @@ describe('realtime preset frameMedia (V7.5)', () => {
   it('is on for a media scene with frame outputs, and only then', () => {
     expect(rt({ volumes: homog }).frameMedia).toBe(true);
     expect(rt({}).frameMedia).toBeUndefined();
-    expect(rt({ volumes: homog }, 'wavefront').frameMedia).toBeUndefined();
+    expect(rt({ volumes: homog }, 'wavefront').frameMedia).toBe(false); // V830: the wavefront has none; the preset says so because the resolved default is on since V760
+    expect(rt({}, 'wavefront').frameMedia).toBeUndefined();
     expect(rt({ volumes: { ...homog, outputs: true } }).frameMedia).toBeUndefined();
     expect(rt({ volumes: homog, frameEmission: 'none' }).frameMedia).toBeUndefined();
     expect(ptApplyMode({ mode: 'preview' as const, integrator: { volumes: homog } }).integrator).not.toHaveProperty('frameMedia');

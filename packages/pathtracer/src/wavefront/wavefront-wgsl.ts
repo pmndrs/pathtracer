@@ -53,6 +53,8 @@ export function ptwfUnsupported(options: PtIntegratorOptions): string | null {
     if (o.frame) return 'integrator.volumes.forcedNee / equiangular / marchSamples with integrator.frame (V7.4: the camera segment goes to the emission plane; megakernel only)';
     if (o.sampler === 'bluenoise') return "integrator.volumes.forcedNee / equiangular / marchSamples with sampler 'bluenoise' (the intersect kernel has no blue-noise binding)";
   }
+  // V830: the megakernel's frameMedia (V7.4 / V7.5) needs a guide ray (walk + scene) and routes the camera segment's estimate to plane 6; no wavefront kernel has both the walk and the scene bound where the guides are written
+  if (o.frameMedia) return "integrator.frameMedia (V7.5: the guide ray of a media scene's frame planes is megakernel only, V830). Set frameMedia: false for the wavefront's own frame planes (V5.1d: the first scatter point is the guide), or use the megakernel; mode 'realtime' does the former";
   if (o.frame && o.aovs) return 'integrator.frame with integrator.aovs (both live in the tail of the accumulation buffer; the real-time mode has no AOVs)';
   if (o.restir && o.alphaMask) return "integrator.restir with alpha MASK (the megakernel tests reservoir visibility with the exact cutout walk; the wavefront's shadow kernel follows the shadow policy)";
   if (o.restir && o.restirShared) return 'integrator.restir.sharedHit (the shared primary hit joins the wavefront camera kernel: TASKS P4.2a follow-up)';

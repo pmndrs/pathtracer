@@ -1,0 +1,37 @@
+# 4 deg pan over 32 frames, 2 hashed seeds, references 1024 spp per pose (own renderer); excess = temporal excess error vs previous pose; load 8-11, quality only
+fog f1 raw relMSE 1.0643 bias -2.40% 
+fog f1 svgf-all relMSE 14.7764 bias +122.02% 
+fog f1 svgf-split relMSE 0.0292 bias -2.80% 
+fog f2 raw relMSE 1.4612 bias -0.05% excess 0.5238
+fog f2 svgf-all relMSE 11.5811 bias +107.67% excess 0.5218
+fog f2 svgf-split relMSE 0.0154 bias -1.94% excess 0.0954
+fog f4 raw relMSE 1.1680 bias -0.23% 
+fog f4 svgf-all relMSE 6.0086 bias +75.41% 
+fog f4 svgf-split relMSE 0.0088 bias -3.08% 
+fog f8 raw relMSE 1.4882 bias +1.14% excess 0.5254
+fog f8 svgf-all relMSE 8.6142 bias +100.47% excess 0.4521
+fog f8 svgf-split relMSE 0.0058 bias -1.82% excess 0.0516
+fog f16 raw relMSE 1.1811 bias -1.09% excess 0.5149
+fog f16 svgf-all relMSE 6.9815 bias +85.42% excess 0.4395
+fog f16 svgf-split relMSE 0.0060 bias -1.74% excess 0.0478
+fog f32 raw relMSE 1.0290 bias -0.33% excess 0.4899
+fog f32 svgf-all relMSE 6.1633 bias +85.66% excess 0.3783
+fog f32 svgf-split relMSE 0.0082 bias -0.90% excess 0.0458
+cloud f1 raw relMSE 2.0344 bias +0.20% 
+cloud f1 svgf-all relMSE 0.0139 bias -0.53% 
+cloud f1 svgf-split relMSE 0.0187 bias -1.55% 
+cloud f2 raw relMSE 1.7406 bias -0.37% excess 0.2867
+cloud f2 svgf-all relMSE 0.0105 bias -1.22% excess 0.0351
+cloud f2 svgf-split relMSE 0.0117 bias -1.84% excess 0.0456
+cloud f4 raw relMSE 2.3164 bias +0.52% 
+cloud f4 svgf-all relMSE 0.0090 bias -1.63% 
+cloud f4 svgf-split relMSE 0.0075 bias -2.33% 
+cloud f8 raw relMSE 2.2583 bias +0.79% excess 0.2892
+cloud f8 svgf-all relMSE 0.0092 bias -1.06% excess 0.0310
+cloud f8 svgf-split relMSE 0.0071 bias -1.70% excess 0.0279
+cloud f16 raw relMSE 1.8632 bias +0.39% excess 0.2839
+cloud f16 svgf-all relMSE 0.0091 bias -0.95% excess 0.0316
+cloud f16 svgf-split relMSE 0.0069 bias -1.47% excess 0.0272
+cloud f32 raw relMSE 2.0556 bias +0.77% excess 0.2925
+cloud f32 svgf-all relMSE 0.0090 bias -0.95% excess 0.0301
+cloud f32 svgf-split relMSE 0.0070 bias -1.36% excess 0.0270

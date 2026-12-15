@@ -20,6 +20,7 @@ describe('wavefront auto policy (P3.9)', () => {
   it('frames (P4.1b): no refill ever; the plain wavefront only for a big scene on a big enough film', () => {
     expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, triangles: 262_000 })).toMatchObject({ scheduler: 'wavefront', refill: false, layers: 1 });
     expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, triangles: 40 }).scheduler).toBe('megakernel');
+    expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true, frame: true, frameMedia: true, triangles: 262_000 }).scheduler).toBe('megakernel'); // V830
     expect(ptwfAutoPolicy({ width: 128, height: 128, maxDepth: 2, subgroups: true, frame: true, triangles: 262_000 }).scheduler).toBe('megakernel');
     expect(ptwfAutoPolicy({ width: 960, height: 540, maxDepth: 2, subgroups: true }).scheduler).toBe('megakernel'); // not a frame: unchanged
   });
@@ -65,6 +66,8 @@ describe('wavefront auto policy (P3.9)', () => {
     expect(small).toMatchObject({ scheduler: 'wavefront', refill: 'inline', layers: 16 });
     expect(small.reason).toMatch(/media.*DXC/);
     expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, frame: true, kernelBytes: 52_000 })).toMatchObject({ scheduler: 'wavefront', refill: false, layers: 1 });
+    // V830 wins over the size rule: a frame with frameMedia has no wavefront form, so it stays a megakernel even over the class
+    expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, frame: true, frameMedia: true, kernelBytes: 52_000 })).toMatchObject({ scheduler: 'megakernel' });
     expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, maxDepth: 2, kernelBytes: 52_000 })).toMatchObject({ scheduler: 'wavefront', refill: false });
     expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, subgroups: false, kernelBytes: 52_000 }).appends).toBe('atomic');
     // compile-heavy materials (D26) count as over the class

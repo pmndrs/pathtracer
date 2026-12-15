@@ -26,6 +26,8 @@ export interface PtwfAutoInput {
   subgroups: boolean;
   /** P4.1b: the caller renders real-time frames (`integrator.frame`, one sample per pixel per encode): refill cannot be used, the choice is megakernel vs the PLAIN wavefront. */
   frame?: boolean;
+  /** V830: the frame's kernel has `integrator.frameMedia` (media scene, `resolveIntegratorOptions(..).frameMedia`): the wavefront has none, so a frame with it stays a megakernel. */
+  frameMedia?: boolean;
   /** Triangles in the scene (used by the `frame` rule only; unknown = treated as small). */
   triangles?: number;
   /**
@@ -206,6 +208,8 @@ export const PTWF_AUTO_KERNEL_LIMIT = 50_000;
  * the ~50 KB class goes to the wavefront whatever the other rules say.
  */
 export function ptwfAutoPolicy(input: PtwfAutoInput): PtwfAutoChoice {
+  // V830 before the media rule (V800): a frame with frameMedia has no wavefront form, whatever its size.
+  if (input.frame && input.frameMedia) return { scheduler: 'megakernel', refill: false, layers: 1, appends: 'atomic', sort: 'none', reason: 'frame with frameMedia (V830: the wavefront has no media guide ray): megakernel' };
   if (input.media) return ptwfAutoLimits(input, ptwfAutoMedia(input));
   const choice = ptwfAutoRules(input);
   if (choice.scheduler === 'megakernel' && input.kernelBytes !== undefined && input.kernelBytes > PTWF_AUTO_KERNEL_LIMIT) {
@@ -275,6 +279,7 @@ function ptwfAutoRules(input: PtwfAutoInput): PtwfAutoChoice {
   if (!(pixels > 0) || !Number.isFinite(pixels)) throw new RangeError(`ptwfAutoPolicy: bad film ${input.width}x${input.height}`);
   const appends = input.subgroups ? ('subgroup' as const) : ('atomic' as const);
   if (input.frame) {
+    if (input.frameMedia) return { scheduler: 'megakernel', refill: false, layers: 1, appends: 'atomic', sort: 'none', reason: 'frame with frameMedia (V830: the wavefront has no media guide ray): megakernel' };
     if ((input.triangles ?? 0) >= PTWF_AUTO_FRAME_TRIANGLES && pixels >= PTWF_AUTO_FRAME_FILM) return { scheduler: 'wavefront', refill: false, layers: 1, appends, sort: 'none', reason: `frame, ${input.triangles} triangles, ${pixels} pixels: plain wavefront (no refill in a frame)` };
     return { scheduler: 'megakernel', refill: false, layers: 1, appends: 'atomic', sort: 'none', reason: 'frame on a small scene or film: megakernel' };
   }

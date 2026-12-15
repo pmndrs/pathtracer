@@ -68,15 +68,16 @@ const CASES: Record<string, Case> = {
   // `foliage` above is the depth-1 case (every indirect hit reduced); this one moves the threshold to depth 2 over 4 bounces, so the bias is applied at some depths and not at others
   'foliage-lod2': { scene: 'foliage-mask', rgbOnly: ['diffuse'], settings: { alphaShadow: 'policy', maxDepth: 4, materialLodDepth: 2 } },
   'tex-mask': { scene: 'tex-mask', rgbOnly: ['diffuse'], settings: { alphaShadow: 'policy', maxDepth: 3 } },
+  // V830: the wavefront has no frameMedia (V7.5), so these cases pin it off on both schedulers (V5.1d: the scatter point is the guide).
   // V5.1d: media (free flight and interface skips in the intersect kernel, the scatter vertex at the top of shade). The realtime preset's materialLod 'secondary' is refused with media on the wavefront.
-  'vol-smoke': { scene: 'vol-cornell-smoke', settings: { materialLod: 'full' } },
-  'vol-cloud': { scene: 'vol-grid-cloud', settings: { materialLod: 'full' } },
-  'vol-emit': { scene: 'vol-emit-sphere', settings: { materialLod: 'full' } },
-  'vol-smoke-d4': { scene: 'vol-cornell-smoke', settings: { materialLod: 'full', maxDepth: 4 } },
+  'vol-smoke': { scene: 'vol-cornell-smoke', settings: { frameMedia: false, materialLod: 'full' } },
+  'vol-cloud': { scene: 'vol-grid-cloud', settings: { frameMedia: false, materialLod: 'full' } },
+  'vol-emit': { scene: 'vol-emit-sphere', settings: { frameMedia: false, materialLod: 'full' } },
+  'vol-smoke-d4': { scene: 'vol-cornell-smoke', settings: { frameMedia: false, materialLod: 'full', maxDepth: 4 } },
   // the smoke cube 1 mm off the floor: vol-cornell-smoke's coplanar cube-bottom / floor faces make ~0.1% of paths depend on the last bit of a scatter point (compiler contraction), see the scene's comment
-  'vol-smoke-lift': { scene: 'vol-cornell-smoke-lift', settings: { materialLod: 'full', maxDepth: 4 } },
+  'vol-smoke-lift': { scene: 'vol-cornell-smoke-lift', settings: { frameMedia: false, materialLod: 'full', maxDepth: 4 } },
   // control: the same without the realtime preset (Owen-Sobol, full materials): separates a preset effect from a frame-plane effect
-  'vol-smoke-plain': { scene: 'vol-cornell-smoke', settings: { mode: undefined, frame: true } },
+  'vol-smoke-plain': { scene: 'vol-cornell-smoke', settings: { frameMedia: false, mode: undefined, frame: true } },
 };
 
 function orbit(scene: SceneDesc, frames: number, stepDeg: number, pan: boolean): PtLookAtCamera[] {
