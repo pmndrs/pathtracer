@@ -256,7 +256,9 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
     n = min(h.w + 1.0, cap);
     out = mix(hist, c, 1.0 / n);
   }
-  textureStore(outH, q, vec4f(out, n));
+  // V910: the history is rgba16float and a storage-texture store of an f32 TRUNCATES on Apple / Metal (V905): round to nearest even here (the count n is an integer <= 2048, exact either way).
+  let v = vec4f(out, n);
+  textureStore(outH, q, vec4f(unpack2x16float(pack2x16float(v.xy)), unpack2x16float(pack2x16float(v.zw))));
 }
 `;
 
