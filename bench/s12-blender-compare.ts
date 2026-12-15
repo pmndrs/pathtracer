@@ -3,15 +3,28 @@
  * renders a unit sphere under a uniform white world (one scattering vertex, 512 spp, Standard view transform): the pixel is the directional albedo at the view angle. This script bins that image by
  * mu_o and compares it with the TypeScript twin of our lobes (which `--page lobe-oracle` ties to the GPU kernels) by the same integral.
  *
- *   node bench/s12-blender-compare.ts <dir with the PFMs>
+ *   node bench/s12-blender-compare.ts <dir with the PFMs> [<report of our renders, defaults> <report of our renders, lobes off>]
+ *
+ * With the two reports (`matrix.ts --name <r>` runs of the `s12-*` scenes; the first with the library defaults, D43, the second with `pt_f82=0,pt_coat_color=0,pt_diffuse_roughness=0`) it also bins OUR
+ * rendered images the same way and prints their mean |cycles - ours| next to the twin's (D43 evidence: the default render against the independent reference, before and after the flip).
  */
 import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { createMaterial, openPbrToRtMaterial } from '@pmndrs/raytracer';
 import { PT_BSDF_LAYERED, ptBsdfEval, ptBsdfFromOpenPbr, ptLayeredEval, ptLayeredExtras, ptLayeredFromBsdf, ptMaterialFeatures, type PtBsdfEval, type PtMaterialOptions, type PtVec3 } from '@pmndrs/pathtracer';
 import { readPFM } from './metrics/pfm.ts';
 import type { OpenPbrParams } from './scenes/schema.ts';
 
 const dir = process.argv[2] ?? '.';
+const [onReport, offReport] = process.argv.slice(3);
+const REPO = resolve(import.meta.dirname, '..');
+/** Our render of `scene` from a `matrix.ts` report (96x96 PFM). */
+function oursImage(report: string, scene: string) {
+  const runs = JSON.parse(readFileSync(join(REPO, 'bench/results/reports', report, 'runs.json'), 'utf8')) as { scene: string; runDir: string }[];
+  const r = runs.find((x) => x.scene === scene);
+  if (!r) throw new Error(`${report} has no ${scene}`);
+  return readPFM(readFileSync(join(REPO, r.runDir, '1-run', `pt-megakernel__${scene}.pfm`)));
+}
 const SIZE = 96;
 const BINS = 24;
 
@@ -44,8 +57,8 @@ function albedo(evalF: (wi: PtVec3) => PtBsdfEval, nt = 300, np = 300): [number,
   return [out[0] * k, out[1] * k, out[2] * k];
 }
 
-function bin(file: string): { mu: number[]; rgb: number[][]; n: number[] } {
-  const img = readPFM(readFileSync(`${dir}/${file}.pfm`));
+function bin(file: string, image?: ReturnType<typeof readPFM>): { mu: number[]; rgb: number[][]; n: number[] } {
+  const img = image ?? readPFM(readFileSync(`${dir}/${file}.pfm`));
   const sum = Array.from({ length: BINS }, () => [0, 0, 0]);
   const muSum = new Array<number>(BINS).fill(0);
   const n = new Array<number>(BINS).fill(0);
@@ -72,7 +85,7 @@ function twin(params: OpenPbrParams, flags: { diffuseRoughness?: boolean; coatCo
   return (wo) => albedo((wi) => (lp ? ptLayeredEval(lp, wo, wi, { layering: 'albedo', ...lo }) : ptBsdfEval(p, wo, wi)));
 }
 
-interface Case { name: string; blender: string; params: OpenPbrParams; flags: { diffuseRoughness?: boolean; coatColor?: boolean; f82?: boolean }; layered?: object; gate: number }
+interface Case { name: string; blender: string; scene?: string; onReport?: string; offReport?: string; params: OpenPbrParams; flags: { diffuseRoughness?: boolean; coatColor?: boolean; f82?: boolean }; layered?: object; gate: number }
 const CASES: Case[] = [
   { name: 'lambert (sanity: Cycles exposure and camera)', blender: 'lambert-ref', params: { baseColor: [0.8, 0.5, 0.2], specularWeight: 0 }, flags: {}, gate: 0.004 },
   { name: 'eon sigma 1, base (0.8, 0.5, 0.2)', blender: 'eon-s1', params: { baseColor: [0.8, 0.5, 0.2], specularWeight: 0, baseDiffuseRoughness: 1 }, flags: { diffuseRoughness: true }, gate: 0.03 },
@@ -83,6 +96,24 @@ const CASES: Case[] = [
   { name: 'F82 copper, tint (0.95, 0.75, 0.7), roughness 0.55', blender: 'f82-copper', params: { baseColor: [0.95, 0.64, 0.54], baseMetalness: 1, specularRoughness: 0.55, specularColor: [0.95, 0.75, 0.7] }, flags: { f82: true }, gate: 0.02 },
   { name: 'F82 copper, tint 1 (Schlick), roughness 0.55', blender: 'f82-neutral', params: { baseColor: [0.95, 0.64, 0.54], baseMetalness: 1, specularRoughness: 0.55 }, flags: { f82: true }, gate: 0.02 },
 ];
+
+/** The `s12-*` scene that renders each Cycles case, and the reports to read when the case needs other settings than the two given (coat: `pt_albedo_base=openpbr`; neutral F82: the option ON, off is the default). */
+const SCENE_OF: Record<string, { scene: string; on?: string; off?: string }> = {
+  'eon-s1': { scene: 's12-eon-sphere' },
+  'eon-white': { scene: 's12-eon-furnace' },
+  'coat-colour': { scene: 's12-coat-colour-sphere', on: 's12coaton', off: 's12coatoff' },
+  'f82-copper': { scene: 's12-f82-copper-sphere' },
+  'f82-neutral': { scene: 's12-f82-neutral-sphere', on: 's12neutralon' },
+};
+function binError(b: ReturnType<typeof bin>, img: ReturnType<typeof readPFM>): number {
+  const o = bin('', img);
+  let sum = 0, n = 0;
+  for (let i = 0; i < BINS; i++) {
+    if (b.n[i]! < 15 || b.mu[i]! < 0.2) continue;
+    for (let k = 0; k < 3; k++) { sum += Math.abs(b.rgb[i]![k]! - o.rgb[i]![k]!); n++; }
+  }
+  return sum / n;
+}
 
 let failed = 0;
 for (const c of CASES) {
@@ -108,5 +139,12 @@ for (const c of CASES) {
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${c.name}: mean |cycles - ours| ${(sum / n).toFixed(4)} (max ${worst.toFixed(4)}); option off: mean ${(sumOff / n).toFixed(4)} (max ${worstOff.toFixed(4)}); gate ${c.gate}`);
   for (const l of lines) console.log(l);
+  const so = SCENE_OF[c.blender];
+  if (so && onReport && offReport) {
+    // our rendered image (GPU kernels, 1024 spp) against Cycles: the library default and the lobes forced off
+    const withLobe = binError(b, oursImage(so.on ?? onReport, so.scene));
+    const without = binError(b, oursImage(so.off ?? offReport, so.scene));
+    console.log(`    rendered ${so.scene}: mean |cycles - ours| ${so.on ? 'option on' : 'default'} ${withLobe.toFixed(4)}; ${so.off || !so.on ? 'lobe off' : 'default (off)'} ${without.toFixed(4)}`);
+  }
 }
 process.exit(failed ? 1 : 0);
