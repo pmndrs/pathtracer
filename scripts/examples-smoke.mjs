@@ -49,7 +49,11 @@ function startServer(port) {
   return new Promise((resolve, reject) => {
     // Its own process group: pnpm wraps vite, and killing only the wrapper leaves the server running.
     const child = spawn('pnpm', ['--filter', '@pathtracer/examples', 'exec', 'vite', '--port', String(port), '--strictPort'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    const stop = () => { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ } };
+    // Windows has no process groups (`-pid` throws, and the vite child kept the port): kill the tree with taskkill.
+    const stop = () => {
+      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      else try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ }
+    };
     let log = '';
     const timer = setTimeout(() => reject(new Error(`vite did not start:\n${log}`)), 60000);
     const onData = (d) => {
@@ -156,7 +160,10 @@ img.save(dst, 'WEBP', quality=82, method=6)
 const entries = EXAMPLES.filter((e) => !e.external && (!only.length || only.includes(e.slug)) && !skip.includes(e.slug) && !(flag('--no-network') && e.network && !e.check?.query));
 const server = value('--url', '') ? { url: value('--url', ''), stop: () => {} } : await startServer(Number(value('--port', '5320')));
 const { chromium } = await playwright();
-const gpuArgs = flag('--gpu') ? ['--enable-unsafe-webgpu', ...(process.env.CHROME_PATH ? ['--headless=new', '--use-angle=metal'] : [])] : ['--no-sandbox', '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+// SMOKE_CHROME_ARGS: extra flags, space-separated (Windows: `--use-adapter-luid=<high>,<low>` picks the GPU; the default window gets the iGPU there).
+const extraArgs = (process.env.SMOKE_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean);
+const angle = process.platform === 'darwin' ? 'metal' : process.platform === 'win32' ? 'd3d11' : 'vulkan';
+const gpuArgs = flag('--gpu') ? ['--enable-unsafe-webgpu', ...(process.env.CHROME_PATH ? ['--headless=new', `--use-angle=${angle}`] : []), ...extraArgs] : ['--no-sandbox', '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 const browser = await chromium.launch({ headless: true, args: gpuArgs, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const results = [];
 try {

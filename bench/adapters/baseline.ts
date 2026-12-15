@@ -176,12 +176,16 @@ function refPath(scene: string, prefix: string): string | null {
   return existsSync(join(dir, file)) ? join(dir, file) : null;
 }
 
-export function analyseCell(entry: RunLogEntry, targets: readonly number[], blockPx = 40): CellAnalysis {
+/**
+ * `refPrefix`: the reference file stem in `bench/references/<scene>/` (`<prefix>-4096spp.pfm`). The default is Mitsuba (with pbrt as the second renderer for the noise floor);
+ * any other stem (e.g. `pt-megakernel`, our own 4096 spp render on a machine without the Mac references) has no pair, so the floor and the reference-noise correction are 0 / absent.
+ */
+export function analyseCell(entry: RunLogEntry, targets: readonly number[], blockPx = 40, refPrefix = 'mitsuba3-llvm_ad_rgb'): CellAnalysis {
   const dir = join(REPO, entry.runDir);
   const run = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')) as RunJson;
-  const mitsubaPath = refPath(entry.scene, 'mitsuba3-llvm_ad_rgb');
-  const pbrtPath = refPath(entry.scene, 'pbrt-v4-cpu');
-  if (!mitsubaPath) throw new Error(`no Mitsuba reference for ${entry.scene}`);
+  const mitsubaPath = refPath(entry.scene, refPrefix);
+  const pbrtPath = refPrefix === 'mitsuba3-llvm_ad_rgb' ? refPath(entry.scene, 'pbrt-v4-cpu') : null;
+  if (!mitsubaPath) throw new Error(`no ${refPrefix} reference for ${entry.scene} (bench/references/${entry.scene}/${refPrefix}-4096spp.pfm)`);
   const mitsuba = readImage(mitsubaPath);
   const pbrt = pbrtPath ? readImage(pbrtPath) : null;
   const floor = pbrt ? compareImages(mitsuba, pbrt).relMse : 0;
@@ -363,10 +367,10 @@ export function csvRows(cells: readonly CellAnalysis[], date: string): CsvRow[] 
 }
 
 function main(): void {
-  const { values } = parseArgs({ options: { report: { type: 'string', default: 'p0-baseline' }, targets: { type: 'string', default: '1e-2,1e-3' }, csv: { type: 'boolean', default: false }, json: { type: 'string', default: '' } } });
+  const { values } = parseArgs({ options: { report: { type: 'string', default: 'p0-baseline' }, targets: { type: 'string', default: '1e-2,1e-3' }, csv: { type: 'boolean', default: false }, json: { type: 'string', default: '' }, ref: { type: 'string', default: 'mitsuba3-llvm_ad_rgb' } } });
   const targets = values.targets!.split(',').map(Number);
   const runs = JSON.parse(readFileSync(join(REPO, 'bench', 'results', 'reports', values.report!, 'runs.json'), 'utf8')) as RunLogEntry[];
-  const cells = runs.map((e) => analyseCell(e, targets));
+  const cells = runs.map((e) => analyseCell(e, targets, 40, values.ref));
   console.log(toMarkdown(cells, targets));
   if (values.json) writeFileSync(values.json, `${JSON.stringify(cells, null, 2)}\n`);
   if (values.csv) {
