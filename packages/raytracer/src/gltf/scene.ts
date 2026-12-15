@@ -6,7 +6,7 @@
  * Geometry policy: world space (node hierarchy baked, TRS and `matrix`), **un-welded** (3 vertices per triangle), zero-area triangles
  * dropped, mirrored transforms flip winding. Vertex normals are the flat **geometric** normal by default; `normals: 'shading'` keeps the
  * file's `NORMAL` (transformed by the inverse transpose, still un-welded; a primitive without `NORMAL` falls back to geometric).
- * Instancing is baked.
+ * Instancing is baked by default; `instancing: 'keep'` keeps a mesh that several nodes reference as one local-space mesh plus one instance per node (`GltfScene.instanced`).
  *
  * Materials: `gltfMaterialToOpenPbr` per entry of `json.materials`, plus the texture slots the scene copy has (baseColor,
  * metallic-roughness, normal, emissive; `KHR_materials_unlit` base colour textures become the emissive texture). Every other texture slot
@@ -19,7 +19,7 @@ import { gltfMaterialToOpenPbr } from './material.ts';
 import type { GltfMaterialJson, GltfOpenPbrResult, GltfTextureInfo } from './material.ts';
 import type { OpenPbrExtTextureKey, OpenPbrParams } from './openpbr.ts';
 import { gltfLocalMatrix as localMatrix, gltfReadAccessor as readAccessor, gltfRootNodes as rootNodes } from './read.ts';
-import type { GltfJson } from './read.ts';
+import type { GltfJson, GltfPrimitive } from './read.ts';
 import { isIdentityUvTransform, uvTransformMatrix } from '../scene/texture.ts';
 import type { TextureUvTransform } from '../scene/texture.ts';
 
@@ -53,6 +53,15 @@ export interface GltfSceneOptions {
    * its own matrix (the mesh's baked transform, with `uvTransform: 'bake'`, belongs to the first set). One texture read from both sets is two entries (keys `t3~1`).
    */
   uvSets?: 'first' | 'slot';
+  /**
+   * Meshes that several nodes reference (S8). `bake` (default): every node's triangles are transformed to world space and merged into the per-material group
+   * (what the reference scenes and the Tier 1 goldens use; their bytes do not move). `keep`: such a mesh is emitted ONCE in its local space per primitive
+   * (`GltfScene.instanced`, one entry per primitive and one list of node world matrices) and the path tracer's instance transform does the rest; a mesh that
+   * only one node uses is still baked. An instance whose matrix mirrors (negative determinant) is paired with a MIRROR TWIN of the mesh (winding flipped,
+   * tangent handedness negated, normals as authored) so front faces, glass and normal-map handedness come out as in the baked scene: the kernel does not
+   * read the matrix's sign. A singular matrix (determinant 0) drops its instance. Non-uniform scale needs nothing extra: normals use the inverse transpose.
+   */
+  instancing?: 'bake' | 'keep';
 }
 
 /** The four texture slots the scene copy's materials have, in the order a material's uv set is chosen. */
@@ -139,6 +148,24 @@ export interface GltfPointLight { type: 'point'; position: Vec3; intensity: Vec3
 export interface GltfSpotLight { type: 'spot'; position: Vec3; direction: Vec3; intensity: Vec3; innerConeAngle: number; outerConeAngle: number }
 export type GltfPunctualLight = GltfPointLight | GltfSpotLight;
 
+/** One glTF mesh primitive kept for instancing (`instancing: 'keep'`): its triangles in the mesh's local space and the node world matrices that place it. */
+export interface GltfInstancedMesh {
+  /** glTF mesh index and primitive index. */
+  mesh: number;
+  primitive: number;
+  /** glTF material index; -1 = the glTF default material. */
+  materialIndex: number;
+  name: string;
+  /** Un-welded local-space triangles (same layout as `GltfMaterialGroup.mesh`). For a mirror twin: winding flipped, tangent w negated. */
+  geometry: GltfMesh;
+  /** The mirror twin of the mesh: every instance has a negative-determinant matrix. */
+  mirrored: boolean;
+  /** Local triangles (per instance). */
+  triangles: number;
+  /** Node world matrices (column-major 4x4) and the names of the nodes. */
+  instances: { objectToWorld: number[]; node: string }[];
+}
+
 export interface GltfScene {
   /** One per `json.materials` entry, in order. */
   materials: GltfSceneMaterial[];
@@ -146,6 +173,8 @@ export interface GltfScene {
   defaultMaterial?: GltfSceneMaterial;
   /** Triangles by material, sorted by material index (default material last). */
   groups: GltfMaterialGroup[];
+  /** `instancing: 'keep'`: meshes several nodes use, in local space with their instance matrices (empty otherwise). */
+  instanced: GltfInstancedMesh[];
   textures: GltfTextureEntry[];
   cameras: GltfCamera[];
   /** `KHR_lights_punctual` directional lights (travel direction, lux taken 1:1 as W/m^2). */
@@ -157,7 +186,7 @@ export interface GltfScene {
   extensionsUsed: string[];
   /** Whole-file notes: dropped textures per material, uv conflicts, unsupported extensions. */
   notes: string[];
-  stats: { fileTriangles: number; degenerateDropped: number; triangles: number; primitives: number; bounds: { min: [number, number, number]; max: [number, number, number] } };
+  stats: { fileTriangles: number; degenerateDropped: number; triangles: number; /** Triangles stored once for instancing (`triangles` counts them once per instance). */ instancedTriangles: number; primitives: number; bounds: { min: [number, number, number]; max: [number, number, number] } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -319,9 +348,11 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
   const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes, opts.uvTransform ?? 'bake', opts.uvSets ?? 'first');
   const lightDefs = json.extensions?.KHR_lights_punctual?.lights ?? [];
   const groups = new Map<number, Group>();
+  const emptyGroup = (): Group => ({ bufs: { pos: new FloatBuf(), nor: new FloatBuf(), uv: new FloatBuf(), uv1: new FloatBuf(), tan: new FloatBuf(), col: new FloatBuf() }, triangles: 0, nodes: new Set(), hasUv: false, hasUv1: false, hasTan: false, hasCol: false });
+  const usedInstancedMaterial = new Set<number>();
   const group = (m: number): Group => {
     let g = groups.get(m);
-    if (!g) groups.set(m, g = { bufs: { pos: new FloatBuf(), nor: new FloatBuf(), uv: new FloatBuf(), uv1: new FloatBuf(), tan: new FloatBuf(), col: new FloatBuf() }, triangles: 0, nodes: new Set(), hasUv: false, hasUv1: false, hasTan: false, hasCol: false });
+    if (!g) groups.set(m, g = emptyGroup());
     return g;
   };
   const cameras: GltfCamera[] = [], lights: GltfDirectionalLight[] = [], punctual: GltfPunctualLight[] = [], unsupportedLights: string[] = [];
@@ -333,6 +364,104 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
     if (!v) { v = readAccessor(json, buffers, a); if (cache.size > 64) cache.clear(); cache.set(String(a), v); }
     return v;
   };
+
+  /**
+   * Appends the triangles of one primitive, transformed by `world`, to `g`. `local` = a mesh kept for instancing: `world` is the identity, nothing is
+   * counted in the file statistics or the bounds, and `mirrorOverride` (a mirror twin, see `instancing`) flips the winding and the tangent handedness
+   * as a negative-determinant `world` would.
+   */
+  const emitPrimitive = (prim: GltfPrimitive, world: readonly number[], nodeName: string, g: Group, local: boolean, mirrorOverride?: boolean): void => {
+    const mirror = mirrorOverride ?? determinant3(world) < 0;
+    const nm = normalMatrix(world);
+    const mode = prim.mode ?? 4;
+    if (mode !== 4) throw new Error(`primitive mode ${mode} is not triangles (only mode 4 is supported)`);
+    const mi = prim.material ?? -1;
+    const sm = mi >= 0 ? materials[mi] : defaultMaterial;
+    if (!sm) throw new Error(`primitive uses material ${mi}, which does not exist`);
+    g.nodes.add(nodeName);
+    const p = read(prim.attributes['POSITION']!);
+    const idx = prim.indices !== undefined ? read(prim.indices) : Array.from({ length: p.length / 3 }, (_, i) => i);
+    const useShading = normalsMode === 'shading' && prim.attributes['NORMAL'] !== undefined;
+    const nIn = useShading ? read(prim.attributes['NORMAL']!) : undefined;
+    // An anisotropic material (P2.26) with `tangents` on also carries TEXCOORD_0: pbrt and Mitsuba take the GGX axis from dp/du of the mesh uvs.
+    const uvSlot = sm.texCoord ?? (opts.tangents && (sm.params.specularRoughnessAnisotropy ?? 0) > 0 ? 0 : undefined);
+    const uvAttr = wantUv && uvSlot !== undefined ? prim.attributes[`TEXCOORD_${uvSlot}`] : undefined;
+    if (wantUv && uvSlot !== undefined && uvAttr === undefined) notes.push(`material ${mi}: primitive of '${nodeName}' lacks TEXCOORD_${uvSlot}; uvs are zero`);
+    const uvIn = uvAttr !== undefined ? read(uvAttr) : undefined;
+    const emitUv = wantUv && uvSlot !== undefined;
+    const uv1Slot = wantUv ? sm.texCoord1 : undefined;
+    const uv1Attr = uv1Slot !== undefined ? prim.attributes[`TEXCOORD_${uv1Slot}`] : undefined;
+    if (uv1Slot !== undefined && uv1Attr === undefined) notes.push(`material ${mi}: primitive of '${nodeName}' lacks TEXCOORD_${uv1Slot}; its second uv set is zero`);
+    const uv1In = uv1Attr !== undefined ? read(uv1Attr) : undefined;
+    const tanIn = opts.tangents && prim.attributes['TANGENT'] !== undefined ? read(prim.attributes['TANGENT']!) : undefined;
+    const colIn = opts.colors && prim.attributes['COLOR_0'] !== undefined ? read(prim.attributes['COLOR_0']!) : undefined;
+    const colN = colIn ? (json.accessors![prim.attributes['COLOR_0']!]!.type === 'VEC3' ? 3 : 4) : 0;
+    const handed = mirror ? -1 : 1;
+    // A mirror twin of a local mesh stores the OUTWARD normal of the original winding: the flipped winding makes its own cross product point inward in local space.
+    const flat = local && mirror ? -1 : 1;
+    for (let t = 0; t + 2 < idx.length; t += 3) {
+      if (!local) fileTriangles++;
+      const order = mirror ? [0, 2, 1] : [0, 1, 2];
+      const vi = order.map((k) => idx[t + k]!);
+      const v = vi.map((i) => transformPoint(world, [p[i * 3]!, p[i * 3 + 1]!, p[i * 3 + 2]!]));
+      const f = v.map((q) => q.map(Math.fround) as unknown as Vec3);
+      const e1: Vec3 = [f[1]![0] - f[0]![0], f[1]![1] - f[0]![1], f[1]![2] - f[0]![2]];
+      const e2: Vec3 = [f[2]![0] - f[0]![0], f[2]![1] - f[0]![1], f[2]![2] - f[0]![2]];
+      const c = cross3(e1, e2);
+      const len = Math.hypot(c[0], c[1], c[2]);
+      if (!(len > 0)) { if (!local) degenerate++; continue; }
+      g.triangles++;
+      for (let k = 0; k < 3; k++) {
+        const q = f[k]!, i = vi[k]!;
+        g.bufs.pos.push(q[0], q[1], q[2]);
+        if (nIn) {
+          const nx = nIn[i * 3]!, ny = nIn[i * 3 + 1]!, nz = nIn[i * 3 + 2]!;
+          const x = nm[0]! * nx + nm[1]! * ny + nm[2]! * nz, y = nm[3]! * nx + nm[4]! * ny + nm[5]! * nz, z = nm[6]! * nx + nm[7]! * ny + nm[8]! * nz;
+          const l = Math.hypot(x, y, z);
+          if (l > 0) g.bufs.nor.push(x / l, y / l, z / l); else g.bufs.nor.push((flat * c[0]) / len, (flat * c[1]) / len, (flat * c[2]) / len);
+        } else g.bufs.nor.push((flat * c[0]) / len, (flat * c[1]) / len, (flat * c[2]) / len);
+        if (!local) for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a]!, q[a]!); max[a] = Math.max(max[a]!, q[a]!); }
+        if (emitUv) {
+          g.hasUv = true;
+          if (uvIn) {
+            let u = uvIn[i * 2]!, w = uvIn[i * 2 + 1]!;
+            if (sm.uvTransform && sm.uvTransform !== IDENTITY_UV) [u, w] = applyGltfUvTransform(sm.uvTransform, u, w);
+            g.bufs.uv.push(u, w);
+          } else g.bufs.uv.push(0, 0);
+        }
+        if (uv1Slot !== undefined) {
+          g.hasUv1 = true;
+          if (uv1In) g.bufs.uv1.push(uv1In[i * 2]!, uv1In[i * 2 + 1]!); else g.bufs.uv1.push(0, 0);
+        }
+        if (tanIn) {
+          g.hasTan = true;
+          const tx = tanIn[i * 4]!, ty = tanIn[i * 4 + 1]!, tz = tanIn[i * 4 + 2]!, tw = tanIn[i * 4 + 3]!;
+          const x = world[0]! * tx + world[4]! * ty + world[8]! * tz, y = world[1]! * tx + world[5]! * ty + world[9]! * tz, z = world[2]! * tx + world[6]! * ty + world[10]! * tz;
+          const l = Math.hypot(x, y, z) || 1;
+          g.bufs.tan.push(x / l, y / l, z / l, tw * handed);
+        }
+        if (colIn) {
+          g.hasCol = true;
+          g.bufs.col.push(colIn[i * colN]!, colIn[i * colN + 1]!, colIn[i * colN + 2]!, colN === 4 ? colIn[i * 4 + 3]! : 1);
+        }
+      }
+    }
+  };
+
+  // Instancing: how many nodes use each mesh (only counted when kept), and the world matrices of the uses of the shared ones.
+  const keepInstances = opts.instancing === 'keep';
+  const meshUses = new Map<number, number>();
+  const instancedUses = new Map<number, { world: number[]; nodeName: string }[]>();
+  if (keepInstances) {
+    const count = (ni: number, depth: number): void => {
+      if (depth > 64) throw new Error('glTF node hierarchy too deep (cycle?)');
+      const n = nodes[ni];
+      if (!n) throw new Error(`node ${ni} missing`);
+      if (n.mesh !== undefined) meshUses.set(n.mesh, (meshUses.get(n.mesh) ?? 0) + 1);
+      for (const c of n.children ?? []) count(c, depth + 1);
+    };
+    for (const r of rootNodes(json)) count(r, 0);
+  }
 
   const visit = (ni: number, parent: readonly number[], depth: number): void => {
     if (depth > 64) throw new Error('glTF node hierarchy too deep (cycle?)');
@@ -374,87 +503,67 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
       } else unsupportedLights.push(`${l?.type ?? 'unknown'} ${l?.name ?? nodeName}`);
     }
     if (node.mesh !== undefined) {
-      const mirror = determinant3(world) < 0;
-      const nm = normalMatrix(world);
-      for (const prim of meshes[node.mesh]!.primitives) {
-        const mode = prim.mode ?? 4;
-        if (mode !== 4) throw new Error(`primitive mode ${mode} is not triangles (only mode 4 is supported)`);
-        primitives++;
-        const mi = prim.material ?? -1;
-        const sm = mi >= 0 ? materials[mi] : defaultMaterial;
-        if (!sm) throw new Error(`primitive uses material ${mi}, which does not exist`);
-        const g = group(mi);
-        g.nodes.add(nodeName);
-        const p = read(prim.attributes['POSITION']!);
-        const idx = prim.indices !== undefined ? read(prim.indices) : Array.from({ length: p.length / 3 }, (_, i) => i);
-        const useShading = normalsMode === 'shading' && prim.attributes['NORMAL'] !== undefined;
-        const nIn = useShading ? read(prim.attributes['NORMAL']!) : undefined;
-        // An anisotropic material (P2.26) with `tangents` on also carries TEXCOORD_0: pbrt and Mitsuba take the GGX axis from dp/du of the mesh uvs.
-        const uvSlot = sm.texCoord ?? (opts.tangents && (sm.params.specularRoughnessAnisotropy ?? 0) > 0 ? 0 : undefined);
-        const uvAttr = wantUv && uvSlot !== undefined ? prim.attributes[`TEXCOORD_${uvSlot}`] : undefined;
-        if (wantUv && uvSlot !== undefined && uvAttr === undefined) notes.push(`material ${mi}: primitive of '${nodeName}' lacks TEXCOORD_${uvSlot}; uvs are zero`);
-        const uvIn = uvAttr !== undefined ? read(uvAttr) : undefined;
-        const emitUv = wantUv && uvSlot !== undefined;
-        const uv1Slot = wantUv ? sm.texCoord1 : undefined;
-        const uv1Attr = uv1Slot !== undefined ? prim.attributes[`TEXCOORD_${uv1Slot}`] : undefined;
-        if (uv1Slot !== undefined && uv1Attr === undefined) notes.push(`material ${mi}: primitive of '${nodeName}' lacks TEXCOORD_${uv1Slot}; its second uv set is zero`);
-        const uv1In = uv1Attr !== undefined ? read(uv1Attr) : undefined;
-        const tanIn = opts.tangents && prim.attributes['TANGENT'] !== undefined ? read(prim.attributes['TANGENT']!) : undefined;
-        const colIn = opts.colors && prim.attributes['COLOR_0'] !== undefined ? read(prim.attributes['COLOR_0']!) : undefined;
-        const colN = colIn ? (json.accessors![prim.attributes['COLOR_0']!]!.type === 'VEC3' ? 3 : 4) : 0;
-        const handed = mirror ? -1 : 1;
-        for (let t = 0; t + 2 < idx.length; t += 3) {
-          fileTriangles++;
-          const order = mirror ? [0, 2, 1] : [0, 1, 2];
-          const vi = order.map((k) => idx[t + k]!);
-          const v = vi.map((i) => transformPoint(world, [p[i * 3]!, p[i * 3 + 1]!, p[i * 3 + 2]!]));
-          const f = v.map((q) => q.map(Math.fround) as unknown as Vec3);
-          const e1: Vec3 = [f[1]![0] - f[0]![0], f[1]![1] - f[0]![1], f[1]![2] - f[0]![2]];
-          const e2: Vec3 = [f[2]![0] - f[0]![0], f[2]![1] - f[0]![1], f[2]![2] - f[0]![2]];
-          const c = cross3(e1, e2);
-          const len = Math.hypot(c[0], c[1], c[2]);
-          if (!(len > 0)) { degenerate++; continue; }
-          g.triangles++;
-          for (let k = 0; k < 3; k++) {
-            const q = f[k]!, i = vi[k]!;
-            g.bufs.pos.push(q[0], q[1], q[2]);
-            if (nIn) {
-              const nx = nIn[i * 3]!, ny = nIn[i * 3 + 1]!, nz = nIn[i * 3 + 2]!;
-              const x = nm[0]! * nx + nm[1]! * ny + nm[2]! * nz, y = nm[3]! * nx + nm[4]! * ny + nm[5]! * nz, z = nm[6]! * nx + nm[7]! * ny + nm[8]! * nz;
-              const l = Math.hypot(x, y, z);
-              if (l > 0) g.bufs.nor.push(x / l, y / l, z / l); else g.bufs.nor.push(c[0] / len, c[1] / len, c[2] / len);
-            } else g.bufs.nor.push(c[0] / len, c[1] / len, c[2] / len);
-            for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a]!, q[a]!); max[a] = Math.max(max[a]!, q[a]!); }
-            if (emitUv) {
-              g.hasUv = true;
-              if (uvIn) {
-                let u = uvIn[i * 2]!, w = uvIn[i * 2 + 1]!;
-                if (sm.uvTransform && sm.uvTransform !== IDENTITY_UV) [u, w] = applyGltfUvTransform(sm.uvTransform, u, w);
-                g.bufs.uv.push(u, w);
-              } else g.bufs.uv.push(0, 0);
-            }
-            if (uv1Slot !== undefined) {
-              g.hasUv1 = true;
-              if (uv1In) g.bufs.uv1.push(uv1In[i * 2]!, uv1In[i * 2 + 1]!); else g.bufs.uv1.push(0, 0);
-            }
-            if (tanIn) {
-              g.hasTan = true;
-              const tx = tanIn[i * 4]!, ty = tanIn[i * 4 + 1]!, tz = tanIn[i * 4 + 2]!, tw = tanIn[i * 4 + 3]!;
-              const x = world[0]! * tx + world[4]! * ty + world[8]! * tz, y = world[1]! * tx + world[5]! * ty + world[9]! * tz, z = world[2]! * tx + world[6]! * ty + world[10]! * tz;
-              const l = Math.hypot(x, y, z) || 1;
-              g.bufs.tan.push(x / l, y / l, z / l, tw * handed);
-            }
-            if (colIn) {
-              g.hasCol = true;
-              g.bufs.col.push(colIn[i * colN]!, colIn[i * colN + 1]!, colIn[i * colN + 2]!, colN === 4 ? colIn[i * 4 + 3]! : 1);
-            }
-          }
+      if (keepInstances && (meshUses.get(node.mesh) ?? 0) >= 2) {
+        // Kept for instancing: the node's world matrix is recorded, the geometry is emitted once after the walk.
+        const list = instancedUses.get(node.mesh) ?? [];
+        instancedUses.set(node.mesh, list);
+        list.push({ world, nodeName });
+      } else {
+        for (const prim of meshes[node.mesh]!.primitives) {
+          primitives++;
+          emitPrimitive(prim, world, nodeName, group(prim.material ?? -1), false);
         }
       }
     }
     for (const c of node.children ?? []) visit(c, world, depth + 1);
   };
   for (const r of rootNodes(json)) visit(r, compose(), 0);
+
+  // Kept meshes: one local-space mesh per primitive (and per handedness of its instances), bounds from the transformed vertices.
+  const instanced: GltfInstancedMesh[] = [];
+  let instancedStored = 0, instancedExpanded = 0, droppedSingular = 0;
+  const identityM = compose();
+  for (const [mi, uses] of instancedUses) {
+    const prims = meshes[mi]!.primitives;
+    const usable = uses.filter((u) => { const ok = determinant3(u.world) !== 0; if (!ok) droppedSingular++; return ok; });
+    prims.forEach((prim, pi) => {
+      for (const mirrored of [false, true]) {
+        const these = usable.filter((u) => (determinant3(u.world) < 0) === mirrored);
+        if (!these.length) continue;
+        const material = prim.material ?? -1;
+        const g = emptyGroup();
+        emitPrimitive(prim, identityM, these[0]!.nodeName, g, true, mirrored);
+        const nv = g.bufs.pos.length / 3;
+        const fileTris = Math.floor((prim.indices !== undefined ? read(prim.indices).length : read(prim.attributes['POSITION']!).length / 3) / 3);
+        if (!nv) { primitives += these.length; fileTriangles += fileTris * these.length; degenerate += fileTris * these.length; continue; }
+        const indices = new Uint32Array(nv);
+        for (let i = 0; i < nv; i++) indices[i] = i;
+        const geometry: GltfMesh = { positions: g.bufs.pos.done(), normals: g.bufs.nor.done(), indices };
+        if (g.hasUv && g.bufs.uv.length === nv * 2) geometry.uvs = g.bufs.uv.done();
+        if (g.hasUv1 && g.bufs.uv1.length === nv * 2) geometry.uvs1 = g.bufs.uv1.done();
+        if (g.hasTan && g.bufs.tan.length === nv * 4) geometry.tangents = g.bufs.tan.done();
+        if (g.hasCol && g.bufs.col.length === nv * 4) geometry.colors = g.bufs.col.done();
+        const tris = nv / 3;
+        primitives += these.length;
+        fileTriangles += fileTris * these.length;
+        degenerate += (fileTris - tris) * these.length;
+        instancedStored += tris;
+        instancedExpanded += tris * these.length;
+        for (const u of these) {
+          for (let v = 0; v < geometry.positions.length; v += 3) {
+            const q = transformPoint(u.world, [geometry.positions[v]!, geometry.positions[v + 1]!, geometry.positions[v + 2]!]);
+            for (let a = 0; a < 3; a++) { const f = Math.fround(q[a]!); min[a] = Math.min(min[a]!, f); max[a] = Math.max(max[a]!, f); }
+          }
+        }
+        instanced.push({
+          mesh: mi, primitive: pi, materialIndex: material, name: `${meshes[mi]!.name ?? `mesh${mi}`}${prims.length > 1 ? `#${pi}` : ''}${mirrored ? ' (mirrored)' : ''}`, geometry, mirrored, triangles: tris,
+          instances: these.map((u) => ({ objectToWorld: u.world, node: u.nodeName })),
+        });
+        usedInstancedMaterial.add(material);
+      }
+    });
+  }
+  if (droppedSingular) notes.push(`${droppedSingular} instance${droppedSingular === 1 ? '' : 's'} with a singular matrix (determinant 0) dropped`);
 
   const out: GltfMaterialGroup[] = [...groups.entries()]
     .sort(([a], [b]) => (a < 0 ? Infinity : a) - (b < 0 ? Infinity : b))
@@ -471,11 +580,11 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
     });
 
   for (const m of materials) for (const n of m.notes) if (/not mapped|different uv/.test(n)) notes.push(`material ${m.index}${m.name ? ` '${m.name}'` : ''}: ${n}`);
-  const usedDefault = groups.has(-1);
+  const usedDefault = groups.has(-1) || usedInstancedMaterial.has(-1);
   const unsupportedExt = (json.extensionsUsed ?? []).filter((e) => !/^KHR_(materials_(ior|specular|transmission|volume|clearcoat|sheen|iridescence|anisotropy|emissive_strength|dispersion|diffuse_transmission|unlit)|lights_punctual|texture_transform)$|^KHR_mesh_quantization$/.test(e));
   if (unsupportedExt.length) notes.push(`extensions not read: ${unsupportedExt.join(', ')}`);
   return {
-    materials, ...(usedDefault ? { defaultMaterial } : {}), groups: out, textures, cameras, lights, punctual, unsupportedLights, extensionsUsed: json.extensionsUsed ?? [], notes,
-    stats: { fileTriangles, degenerateDropped: degenerate, triangles: out.reduce((s, g) => s + g.triangles, 0), primitives, bounds: { min, max } },
+    materials, ...(usedDefault ? { defaultMaterial } : {}), groups: out, instanced, textures, cameras, lights, punctual, unsupportedLights, extensionsUsed: json.extensionsUsed ?? [], notes,
+    stats: { fileTriangles, degenerateDropped: degenerate, triangles: out.reduce((s, g) => s + g.triangles, 0) + instancedExpanded, instancedTriangles: instancedStored, primitives, bounds: { min, max } },
   };
 }

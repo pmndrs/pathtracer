@@ -1,15 +1,17 @@
 /**
  * `loadGltf`: a .glb / .gltf file (URL or bytes) -> the input of `buildSceneCopy` / `buildGpuScene`, with the file's cameras, notes and bounds.
  *
- * One mesh and one instance per glTF material (the triangles of every node that uses it, baked to world space, `gltfSceneFromJson`), one
+ * One mesh and one instance per glTF material (the triangles of every node that uses it, baked to world space, `gltfSceneFromJson`; with `instancing: 'keep'` a mesh that several nodes use stays one local-space mesh with an instance per node), one
  * scene-copy material per glTF material (`gltfMaterialToOpenPbr` -> `openPbrToRtMaterial`), plus the glTF default material when a primitive
  * has none. Textures: base colour, metallic-roughness, normal and emissive images, decoded to RGBA8 (row 0 = top). The first
  * `KHR_lights_punctual` directional light becomes the sun; point and spot lights become `punctualLights` (delta lights in the scene copy: the kernel needs `integrator.punctual`, which `ptSceneOptions` sets from the scene). No environment: set
  * `input.environment` yourself.
  *
- * Images are decoded with `createImageBitmap` + `OffscreenCanvas` by default (browsers and workers): 8 bits per channel, no colour-space
- * conversion, no premultiplication on the bitmap. A 2D canvas may still premultiply internally, so the colour of nearly transparent texels
- * can lose precision; pass `decodeImage` for an exact decoder (and in Node, where there is no default).
+ * Images: PNG is decoded by the exact decoder of `png.ts` (every colour type, 16-bit, Adam7, `tRNS`; the bytes the file stores, the same in
+ * Node, browsers and workers; `exactPng: false` opts out). Other formats (JPEG, ...) go to `createImageBitmap` + `OffscreenCanvas` by default
+ * (browsers and workers): 8 bits per channel, no colour-space conversion, no premultiplication on the bitmap, though a 2D canvas may still
+ * premultiply internally, so the colour of nearly transparent texels can lose precision. Pass `decodeImage` for your own decoder (JPEG in Node,
+ * where there is no canvas).
  */
 import type { PunctualLightInput, SunInput } from '../scene/lights.ts';
 import type { RtMaterialInput } from '../scene/material.ts';
@@ -19,6 +21,7 @@ import { gltfDecodersReady, gltfDecompress, gltfImageDecoder } from './decompres
 import type { GltfDecoders } from './decompress.ts';
 import { isGlb, parseGlb } from './glb.ts';
 import { openPbrToRtMaterial } from './material.ts';
+import { decodePng, isPng } from './png.ts';
 import type { GltfJson } from './read.ts';
 import { gltfSceneFromJson } from './scene.ts';
 import type { GltfCamera, GltfNormalMode, GltfScene } from './scene.ts';
@@ -36,8 +39,10 @@ export interface LoadGltfOptions {
   textures?: boolean;
   /** Carry `TANGENT` for anisotropic materials. Default: when the file uses `KHR_materials_anisotropy`. */
   tangents?: boolean;
-  /** Image decoder. Default: `createImageBitmap` + `OffscreenCanvas` (see the module comment); required where those do not exist (Node). */
+  /** Image decoder for what is not a PNG (or every image with `exactPng: false`). Default: `createImageBitmap` + `OffscreenCanvas` (see the module comment); required for JPEG where those do not exist (Node). */
   decodeImage?: GltfImageDecoder;
+  /** Decode PNG with the exact decoder (`decodePng`) instead of `decodeImage` / the canvas (default true; a custom `decodeImage` still sees every non-PNG image). */
+  exactPng?: boolean;
   /**
    * Opt-in decoders for compressed files (none is a dependency of this package): `draco` (draco3d's decoder module, `KHR_draco_mesh_compression`),
    * `meshopt` (meshoptimizer's `MeshoptDecoder`, `EXT_meshopt_compression` / `KHR_meshopt_compression`), `ktx2` (`createBasisKtx2Decoder(basis)`,
@@ -51,6 +56,12 @@ export interface LoadGltfOptions {
   uvTransform?: 'bake' | 'slot';
   /** Which uv sets the texture slots read: `first` (default: the material's first slot's set) or `slot` (the first slot's and one more, `TextureInput.texCoord`; P1.4c1). See `GltfSceneOptions.uvSets`. */
   uvSets?: 'first' | 'slot';
+  /**
+   * Meshes that several nodes reference: `bake` (default, one world-space mesh per material) or `keep` (one local-space mesh and one scene-copy instance per node, with
+   * its world matrix; mirrored nodes get a mirror twin of the mesh). See `GltfSceneOptions.instancing`. Memory and BVH size fall with the number of copies; the image is the
+   * same up to float rounding of the transformed vertices (a ray that grazes an edge may pick the other of two triangles).
+   */
+  instancing?: 'bake' | 'keep';
   /** `fetch` to use (default the global one): add credentials, caching or progress reporting. */
   fetch?: (url: string) => Promise<Response>;
 }
@@ -166,7 +177,8 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
   const notes: string[] = [...decompressed.notes];
   const images = new Map<number, GltfDecodedImage>();
   if (options.textures ?? true) {
-    const decode = gltfImageDecoder(options.decoders, options.decodeImage ?? decodeImageWithCanvas);
+    const other = options.decodeImage ?? decodeImageWithCanvas;
+    const decode = gltfImageDecoder(options.decoders, (options.exactPng ?? true) ? async (b, m) => (isPng(b) ? decodePng(b) : other(b, m)) : other);
     await Promise.all(usedImages(json).map(async (i) => {
       try {
         const { bytes: data, mimeType } = await imageBytes(json, buffers, i, resolve);
@@ -182,6 +194,7 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
     uvs: options.textures ?? true,
     ...(options.uvTransform ? { uvTransform: options.uvTransform } : {}),
     ...(options.uvSets ? { uvSets: options.uvSets } : {}),
+    ...(options.instancing ? { instancing: options.instancing } : {}),
     tangents,
     imageSize: (i) => {
       const image = images.get(i);
@@ -221,6 +234,12 @@ export function gltfSceneToInput(scene: GltfScene, images: ReadonlyMap<number, G
     const { positions, normals, indices, uvs, uvs1, tangents } = group.mesh;
     meshes.push({ positions, normals, indices, ...(uvs ? { uvs } : {}), ...(uvs1 ? { uvs1 } : {}), ...(tangents ? { tangents } : {}) });
     instances.push({ meshIndex: meshes.length - 1, instanceIndex: meshes.length - 1, objectToWorld: identity, material: materialOf(group.materialIndex), mask: 0x01 });
+  }
+
+  for (const inst of scene.instanced) {
+    const { positions, normals, indices, uvs, uvs1, tangents } = inst.geometry;
+    meshes.push({ positions, normals, indices, ...(uvs ? { uvs } : {}), ...(uvs1 ? { uvs1 } : {}), ...(tangents ? { tangents } : {}) });
+    for (const node of inst.instances) instances.push({ meshIndex: meshes.length - 1, instanceIndex: instances.length, objectToWorld: node.objectToWorld, material: materialOf(inst.materialIndex), mask: 0x01 });
   }
 
   const light = scene.lights[0];
