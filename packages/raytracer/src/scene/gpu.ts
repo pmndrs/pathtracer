@@ -86,6 +86,8 @@ export interface UploadSceneCopyOptions {
   label?: string;
   /** Add COPY_SRC (tests that read the buffers back). Default false. */
   copySrc?: boolean;
+  /** Sampler `maxAnisotropy` of the texture arrays (tex-lod, V885-V889; 1-16, default 1 = isotropic). Only a kernel built with `textureFilter.aniso: 'grad'` hands the hardware gradients to use it. */
+  textureAnisotropy?: number;
   /**
    * `split` (two buffers) or `packed` (one: frees a storage binding in every kernel, needs the whole scene copy under one binding limit). Default `DEFAULT_SCENE_PACKING`. The kernels must be built with the same packing.
    * A chunked packing (`'split:KxN'` / `'packed:KxN'`, P1.4e) splits the data over K bindings for a scene copy past the binding limit: pick it with `chooseSceneCopyPacking`, build the kernels with the same string.
@@ -187,7 +189,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   const byteLength = copy.byteLength + (copy.textures?.byteLength ?? 0);
   if (packing === 'shared') {
     // No buffer of its own: `rtPackShared` writes the table and the data into the walk's buffer. Only the textures are uploaded here.
-    const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc) : undefined;
+    const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc, options.textureAnisotropy) : undefined;
     return {
       packing,
       envSampler: copy.envSampler,
@@ -214,7 +216,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
     const packedCopy = packSceneCopy(copy);
     const packed = device.createBuffer({ label: `${label} packed`, size: Math.max(16, packedCopy.byteLength), usage: STORAGE | COPY_DST | (options.copySrc ? COPY_SRC : 0) });
     device.queue.writeBuffer(packed, 0, packedCopy.words.buffer as ArrayBuffer, packedCopy.words.byteOffset, packedCopy.words.byteLength);
-    const textures = copy.textures ? withExtFlag(uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc), copy.textureLayout) : undefined;
+    const textures = copy.textures ? withExtFlag(uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc, options.textureAnisotropy), copy.textureLayout) : undefined;
     return {
       packing,
       envSampler: copy.envSampler,
@@ -244,7 +246,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
   };
   const table = make('table', copy.table);
   const data = make('data', copy.data);
-  const textures = copy.textures ? withExtFlag(uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc), copy.textureLayout) : undefined;
+  const textures = copy.textures ? withExtFlag(uploadSceneTextures(device, copy.textures, label, options.mipGenerator, options.copySrc, options.textureAnisotropy), copy.textureLayout) : undefined;
   return {
     packing,
     envSampler: copy.envSampler,
@@ -269,7 +271,7 @@ export function uploadSceneCopy(device: GPUDevice, copy: SceneCopy, options: Upl
 }
 
 /** `uploadSceneCopy` with chunked data: the table (or header + table) in one buffer, the data in K buffers of `2^N` words (the last holds the rest). */
-function uploadChunked(device: GPUDevice, copy: SceneCopy, o: { label: string; packing: SceneCopyPacking; limit: number; byteLength: number; copySrc?: boolean; mipGenerator?: RtMipGenerator }): SceneCopyBuffers {
+function uploadChunked(device: GPUDevice, copy: SceneCopy, o: { label: string; packing: SceneCopyPacking; limit: number; byteLength: number; copySrc?: boolean; mipGenerator?: RtMipGenerator; textureAnisotropy?: number }): SceneCopyBuffers {
   const { label, packing, limit } = o;
   const { base, chunks, chunkWordsLog2 } = parseScenePacking(packing);
   const usage = STORAGE | COPY_DST | (o.copySrc ? COPY_SRC : 0);
@@ -295,7 +297,7 @@ function uploadChunked(device: GPUDevice, copy: SceneCopy, o: { label: string; p
     if (piece.byteLength) device.queue.writeBuffer(buffer, 0, piece.buffer as ArrayBuffer, piece.byteOffset, piece.byteLength);
     return buffer;
   });
-  const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, o.mipGenerator, o.copySrc) : undefined;
+  const textures = copy.textures ? uploadSceneTextures(device, copy.textures, label, o.mipGenerator, o.copySrc, o.textureAnisotropy) : undefined;
   return {
     packing,
     ...(table ? { table } : {}),
@@ -436,7 +438,7 @@ function destroySceneTextures(textures: SceneTextureBuffers | undefined): void {
 /** Chrome's table cap (no adapter limit yet; gpuweb proposals/bindless.md). */
 export const RT_RESOURCE_TABLE_MAX = 65536;
 
-export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, label = 'rt scene', mipGenerator?: RtMipGenerator, copySrc = false): SceneTextureBuffers {
+export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, label = 'rt scene', mipGenerator?: RtMipGenerator, copySrc = false, maxAnisotropy = 1): SceneTextureBuffers {
   const generator = mipGenerator ?? (textures.gpuMips ? rtMipGenerator(device) : undefined);
   const { limits } = device;
   const encoder = generator ? device.createCommandEncoder({ label: `${label} mips` }) : null;
@@ -470,7 +472,7 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
     gpuTextures.push(texture);
     views.push(texture.createView({ dimension: '2d-array' }));
     const address = ADDRESS_MODE[bucket.wrap];
-    samplers.push(device.createSampler({ label: `${label} sampler ${index}`, magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: address, addressModeV: address, lodMinClamp: 0, lodMaxClamp: Math.max(0, bucket.mipLevels - 1) }));
+    samplers.push(device.createSampler({ label: `${label} sampler ${index}`, magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: address, addressModeV: address, ...(maxAnisotropy > 1 ? { maxAnisotropy: Math.min(16, Math.floor(maxAnisotropy)) } : {}), lodMinClamp: 0, lodMaxClamp: Math.max(0, bucket.mipLevels - 1) }));
   });
   if (encoder) {
     device.queue.submit([encoder.finish()]);

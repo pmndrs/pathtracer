@@ -653,3 +653,105 @@ export function applyNormalMap(n: readonly number[], tangent: readonly number[],
   const ol = Math.hypot(out[0] as number, out[1] as number, out[2] as number) || 1;
   return [(out[0] as number) / ol, (out[1] as number) / ol, (out[2] as number) / ol];
 }
+
+// ---- tex-lod (issue #52, V885-V889): ray-cone curvature spread and elliptical footprints --------------------------------------------------------------------
+
+type V3 = readonly [number, number, number];
+
+/**
+ * CPU twin of `rtTexSetFootprint`: the footprint of a ray cone of width `w` (metres across the ray) at a hit with unit geometric normal `n` and ray direction `d`, as two uv-space
+ * axes `[majorU, majorV, minorU, minorV]`. In the surface plane the footprint is an ellipse (Akenine-Moller et al. 2021): minor axis `w` perpendicular to the ray's trace on
+ * the surface, major axis `w / |n . d|` along it (the cosine floored at 1e-3), `a` = the trace; head-on (no trace) `a` falls back to dp/du. `dpdu` / `dpdv` are the world derivatives of the
+ * triangle's uv map (in its plane); the axes go through their inverse: exact for any affine uv map, not only conformal ones. Null for a degenerate uv map.
+ */
+export function coneFootprintUv(w: number, n: V3, d: V3, dpdu: V3, dpdv: V3): [number, number, number, number] | null {
+  const dot = (p: V3, q: V3) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const nd = dot(n, d);
+  let a: V3 = [d[0] - n[0] * nd, d[1] - n[1] * nd, d[2] - n[2] * nd];
+  const al = dot(a, a);
+  if (al > 1e-12) {
+    const s = 1 / Math.sqrt(al);
+    a = [a[0] * s, a[1] * s, a[2] * s];
+  } else {
+    const s = 1 / Math.hypot(dpdu[0], dpdu[1], dpdu[2]);
+    a = [dpdu[0] * s, dpdu[1] * s, dpdu[2] * s];
+  }
+  const cm = w / Math.max(Math.abs(nd), 0.001);
+  const major: V3 = [a[0] * cm, a[1] * cm, a[2] * cm];
+  const b: V3 = [(n[1] * a[2] - n[2] * a[1]) * w, (n[2] * a[0] - n[0] * a[2]) * w, (n[0] * a[1] - n[1] * a[0]) * w];
+  const g11 = dot(dpdu, dpdu);
+  const g12 = dot(dpdu, dpdv);
+  const g22 = dot(dpdv, dpdv);
+  const det = g11 * g22 - g12 * g12;
+  if (!(Math.abs(det) > 1e-30)) return null;
+  const inv = 1 / det;
+  const solve = (x: V3): [number, number] => {
+    const m1 = dot(x, dpdu);
+    const m2 = dot(x, dpdv);
+    return [(g22 * m1 - g12 * m2) * inv, (g11 * m2 - g12 * m1) * inv];
+  };
+  const [mu, mv] = solve(major);
+  const [nu, nv] = solve(b);
+  return [mu, mv, nu, nv];
+}
+
+/**
+ * CPU twin of the `'taps'` lookup plan of `rtTexFetchA`: for uv axes `g` (`coneFootprintUv`) on a `width` x `height` texture, the number of trilinear taps along the longer axis
+ * (`ceil(major / minor)`, at most `maxTaps`), the mip level each taps at (the level of the minor axis, or of `major / taps` when capped; at least 0) and the uv offsets of the taps
+ * (`(i + 0.5) / n - 0.5` of the major axis: a box of the footprint's length). `taps` 1 with `lod` 0 when the longer axis is within one texel (a single level-0 lookup).
+ */
+export function anisoTapPlan(g: readonly [number, number, number, number], width: number, height: number, maxTaps = 8): { taps: number; lod: number; offsets: [number, number][] } {
+  const lx = Math.hypot(g[0] * width, g[1] * height);
+  const ly = Math.hypot(g[2] * width, g[3] * height);
+  const pmax = Math.max(lx, ly);
+  if (!(pmax > 1)) return { taps: 1, lod: 0, offsets: [[0, 0]] };
+  const pmin = Math.max(Math.min(lx, ly), 1e-6);
+  const n = Math.min(Math.max(Math.ceil(pmax / pmin), 1), Math.max(1, Math.floor(maxTaps)));
+  const lod = Math.log2(Math.max(Math.max(pmax / n, pmin), 1));
+  const major: readonly [number, number] = lx >= ly ? [g[0], g[1]] : [g[2], g[3]];
+  const offsets: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const s = (i + 0.5) / n - 0.5;
+    offsets.push([major[0] * s, major[1] * s]);
+  }
+  return { taps: n, lod, offsets };
+}
+
+/** CPU twin of `rtTexFetchA` with `'taps'` (the WGSL multiplies the same offsets, so mesh-uv axes in, mesh-uv point in; `sampleSceneTexture` applies the slot's transform to the point only: pass axes already in slot uv). */
+export function sampleAnisoTaps(textures: SceneTextures, slot: number, u: number, v: number, g: readonly [number, number, number, number], maxTaps = 8): [number, number, number, number] {
+  const s = textures.slots[slot] as TextureSlot;
+  const bucket = textures.buckets[s.bucket] as TextureBucket;
+  const plan = anisoTapPlan(g, bucket.width, bucket.height, maxTaps);
+  const acc: [number, number, number, number] = [0, 0, 0, 0];
+  for (const [ou, ov] of plan.offsets) {
+    const t = sampleSceneTexture(textures, slot, u + ou, v + ov, plan.lod);
+    for (let k = 0; k < 4; k++) acc[k] = (acc[k] as number) + (t[k] as number);
+  }
+  return [(acc[0] as number) / plan.taps, (acc[1] as number) / plan.taps, (acc[2] as number) / plan.taps, (acc[3] as number) / plan.taps];
+}
+
+/**
+ * CPU twin of the WGSL `rtSurfaceCurvature`: the mean normal curvature of a triangle from its vertex normals, `(n_i - n_j) . (p_i - p_j) / |p_i - p_j|^2` averaged over the three
+ * edges (positions and normals in the same, world, space). Exact `1 / R` on a sphere whose normals point out; half of it on a cylinder's average edge; 0 on a flat-shaded or planar
+ * triangle. `frontFace` false (the ray hit the inside of the authored normals) flips the sign, so the result is positive when the VISIBLE side is convex.
+ */
+export function triangleMeanCurvature(p: readonly [V3, V3, V3], n: readonly [V3, V3, V3], frontFace = true): number {
+  let k = 0;
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    const [pi, pj, ni, nj] = [p[i] as V3, p[j] as V3, n[i] as V3, n[j] as V3];
+    const e: V3 = [pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]];
+    const dn: V3 = [nj[0] - ni[0], nj[1] - ni[1], nj[2] - ni[2]];
+    const l = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+    if (l > 1e-30) k += (dn[0] * e[0] + dn[1] * e[1] + dn[2] * e[2]) / l;
+  }
+  return (frontFace ? k : -k) / 3;
+}
+
+/**
+ * The spread (radians, `dwidth / dt`) a specular REFLECTION adds to a ray cone of width `w` at a surface of mean curvature `H` (positive convex): `2 H w`. Derivation (V885): across the footprint the
+ * normal turns by `H s`; a mirror turns the reflected ray by twice that, by `2 H w / cos` along the plane of incidence (footprint `w / cos`) and `2 H w cos` across it, whose geometric mean is `2 H w`.
+ */
+export function coneCurvatureSpread(meanCurvature: number, width: number): number {
+  return 2 * meanCurvature * width;
+}

@@ -115,6 +115,16 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
    */
   textureLod?: 'cone' | 0;
   /**
+   * Texture footprint refinements of the ray cone (tex-lod, issue #52, V885-V889; need `textures` and `textureLod: 'cone'`; default off: every default kernel keeps its text).
+   * `curvature`: a SPECULAR REFLECTION widens the cone by the mean curvature of the surface it left (`2 H w` radians, `H` from the hit triangle's vertex normals,
+   * positive when convex, signed: a concave mirror narrows the cone, the total spread stays >= 0), so a ball's reflection of a texture is filtered by the spread of its image.
+   * `aniso`: an elliptical footprint instead of the isotropic one (minor axis `w` across the ray, major axis `w / |cos|` along it, through the triangle's uv map):
+   * `'grad'` hands the two axes to `textureSampleGrad` (hardware anisotropy: build the scene copy with `uploadSceneCopy({ textureAnisotropy })` >= 2, else the hardware
+   * filters isotropically on the longer axis), `'taps'` averages up to `anisoMax` (default 8) trilinear taps along the major axis at the level of the minor one
+   * (no sampler setting needed). The megakernel and the wavefront; ReSTIR refuses both.
+   */
+  textureFilter?: { curvature?: boolean; aniso?: 'grad' | 'taps'; anisoMax?: number };
+  /**
    * The scene has `alphaMode` MASK materials (P1.4c5; set by the adapter from the scene copy; needs `textures`): a hit whose base colour alpha
    * times `opacity` is below `alphaCutoff` is passed through without costing a bounce (a hard cutoff, as pbrt's `alpha` texture and Mitsuba's `mask`
    * BSDF), and shadow rays pass through such hits too (`ptVisibleMasked`). Default false: no mask code at all (the kernel text is unchanged).
@@ -308,6 +318,15 @@ export interface PtIntegratorOptions extends PtBsdfOptions {
 
 export type PtPrimary = 'trace' | 'vbuffer';
 
+/**
+ * tex-lod: the spread a delta bounce adds to the ray cone with `textureFilter.curvature` (WGSL expression; `flags` = the sample's flags, `coneW`, `hit` in scope): a
+ * reflection off a surface of mean curvature H (rtSurfaceCurvature, positive convex) widens the cone by 2 H w (twin: coneCurvatureSpread in scene/texture.ts);
+ * a transmission keeps its spread (no refraction model).
+ */
+export function ptConeCurvatureAdd(flags: string): string {
+  return `select(2.0 * rtSurfaceCurvature(hit) * coneW, 0.0, (${flags} & PT_FLAG_TRANSMISSION) != 0u)`;
+}
+
 /** R1: factor on the texture footprint (`fp`) of a reduced vertex with `textureLod: 'cone'`: 2 = one mip level coarser. */
 export const PT_LOD_TEX_BIAS = '2.0';
 
@@ -358,6 +377,8 @@ export interface ResolvedIntegratorOptions {
   sunVisible: boolean;
   textures: boolean;
   textureLod: 'cone' | 0;
+  /** tex-lod (V885-V889): the curvature spread and / or the elliptical footprint of the cone, or null (only with `textures` and `textureLod: 'cone'`). */
+  texFilter: { curvature: boolean; aniso: 'grad' | 'taps' | 0; anisoMax: number } | null;
   alphaMask: boolean;
   /** Stochastic pass-through of BLEND hits (S12); implies `alphaMask`. */
   alphaBlend: boolean;
@@ -482,6 +503,11 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   if ((nonFinite === 'zero' || sampleClamp !== 'none') && o.volumes) throw new Error('integrator.nonFinite / sampleClamp cannot be combined with integrator.volumes yet (the medium radiance sites are not covered)');
   if (sampleClamp !== 'none' && o.spectral) throw new Error('integrator.sampleClamp cannot be combined with integrator.spectral (the lanes are wavelengths, not RGB: a luminance clamp has no meaning there)');
   if (sampleClamp === 'all' && o.frame) throw new Error("integrator.sampleClamp 'all' cannot be combined with integrator.frame (the demodulated planes would no longer sum to the beauty); use 'indirect'");
+  const tfIn = o.textureFilter;
+  if (tfIn?.aniso !== undefined && tfIn.aniso !== 'grad' && tfIn.aniso !== 'taps') throw new RangeError(`integrator.textureFilter.aniso must be 'grad' or 'taps', got ${String(tfIn.aniso)}`);
+  if (tfIn?.anisoMax !== undefined && !(tfIn.anisoMax >= 1 && tfIn.anisoMax <= 32)) throw new RangeError(`integrator.textureFilter.anisoMax must be in [1, 32], got ${tfIn.anisoMax}`);
+  const texFilter = tfIn && (tfIn.curvature || tfIn.aniso) && o.textures ? { curvature: !!tfIn.curvature, aniso: tfIn.aniso ?? (0 as const), anisoMax: Math.floor(tfIn.anisoMax ?? 8) } : null;
+  if (texFilter && o.textureLod !== 'cone') throw new Error("integrator.textureFilter needs textureLod: 'cone' (the footprint is the ray cone's)");
   const cutoutWanted = o.cutoutLod ?? (o.restir ? 'primary' : 'cone');
   const cutoutLod: 'cone' | 'primary' = cutoutWanted === 'primary' && alphaMask && o.textureLod === 'cone' && (alphaPolicy === 'exact' || alphaPolicy === 'opaqueShadow') ? 'primary' : 'cone';
   if (cutoutLod === 'primary' && o.materialx) throw new Error("integrator.cutoutLod 'primary' does not combine with materialx (a graph may change the opacity; the level-0 cutout test reads the plain material): set cutoutLod: 'cone'");
@@ -516,7 +542,7 @@ export function resolveIntegratorOptions(o: PtIntegratorOptions = {}): ResolvedI
   }
   if (spectral && (o.hooks || o.frame || o.aovs || o.restir)) throw new Error('integrator.spectral does not combine with hooks, frame, aovs or restir (their RGB planes / callbacks are not wavelength aware)');
   if (spectral && o.volumes) throw new Error('integrator.spectral does not combine with volumes yet (media sigma_a / sigma_s are RGB and the delta-tracking lanes are not wavelength aware)');
-  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && (o.frameMedia ?? (o.frameEmission ?? 'mirror') !== 'none')), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, secondaryRis, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
+  return { sampler: o.sampler ?? 'owen-sobol', blueNoise: { ...(o.blueNoisePairs !== undefined ? { pairs: o.blueNoisePairs } : {}), ...(o.blueNoiseShift ? { shift: o.blueNoiseShift } : {}) }, frame: o.frame ?? false, frameEmission: o.frame ? (o.frameEmission ?? 'mirror') : 'none', frameMedia: !!(o.frame && o.volumes && (o.frameMedia ?? (o.frameEmission ?? 'mirror') !== 'none')), throughputCutoff: o.throughputCutoff ?? 0, accumulate: o.accumulate ?? !(o.frame ?? false), nee: o.nee ?? true, envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, envSampler: o.envSampler ?? 'cdf', texturedEmitters: !!o.texturedEmitters && (o.textures ?? false), punctual: o.punctual ?? false, lightGrid: o.lightGrid ?? false, lightTree: o.lightTree ?? false, secondaryRis, sunVisible: o.sunVisible ?? false, textures: o.textures ?? false, textureLod: o.textureLod ?? 0, texFilter, alphaMask, alphaBlend, alphaPolicy, cutoutLod, alphaShadow, alphaRoulette, alphaFirstK, alphaCoverage, alphaMixedMask, alphaTransmit, materials: o.materials ?? null, hooks: o.hooks ?? null, counters: o.counters ?? false, walkTripBudget: o.walkTripBudget == null ? null : rtCheckWalkTripBudget(o.walkTripBudget), countWalk: !!(o.counters && o.countWalk), aovs: o.aovs ?? false, nonFinite, sampleClamp, sampleClampMax, primary: o.primary ?? 'trace', cameraJitter: o.cameraJitter ?? 'sampler', lod: (o.materialLod ?? 'full') === 'secondary' ? (o.lodKernel === 'secondary' ? 'always' : 'branch') : 'off', lodDepth: Math.max(0, Math.floor(o.materialLodDepth ?? 1)), restir: !!o.restir, restirShared: !!(o.restir && o.restir.sharedHit && (o.primary ?? 'trace') === 'trace'), restirGi: !!(o.restir && o.restir.gi), volumes: o.volumes ?? null, spectral, mtlx: !!o.materialx && (o.textures ?? false), mtlxNormal: !!o.materialx?.normal && (o.textures ?? false) };
 }
 
 /** Shadow rays of this kernel honour cutouts (`ptVisibleMasked`); false: plain any-hit `rtVisible`. Only meaningful with `alphaMask`. */
@@ -1358,7 +1384,8 @@ ${frame ? `        if (depth == 1u && fBounce == 0.0) {
 ` : ''}${volSurface}${lodS.decl}${tex ? `        let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL | RT_SURF_UV | RT_SURF_TEXFRAME${aniso ? ' | RT_SURF_TANGENT' : ''});
         let coneW = rtConeAt(cone, hit.t);
         let fp = select(0.0, coneW * surf.uvDensity / max(abs(dot(hit.normal, ray.direction)), 0.001)${lodS.texBias}, PT_TEX_CONE);
-        let mat = ${spec ? 'ptSpecMaterial(' : ''}${o.mtlx ? 'ptMtlxApply(' : ''}rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, fp)${o.mtlx ? ', hit.material, surf.uv, surf.position, surf.shadingNormal, surf.tangent.xyz, fp)' : ''}${spec ? ', hit.material)' : ''};
+${o.texFilter?.aniso ? `        rtTexSetFootprint(coneW${lodS.texBias}, hit.normal, ray.direction, surf.dpdu, surf.dpdv);
+` : ''}        let mat = ${spec ? 'ptSpecMaterial(' : ''}${o.mtlx ? 'ptMtlxApply(' : ''}rtApplyMaterialTextures(rtMaterial(hit.material), surf.uv, fp)${o.mtlx ? ', hit.material, surf.uv, surf.position, surf.shadingNormal, surf.tangent.xyz, fp)' : ''}${spec ? ', hit.material)' : ''};
         var shadingN = surf.shadingNormal;
         if (mat.normalTexture != RT_TEXTURE_NONE) {
             let nr = rtTexRecord(mat.normalTexture);
@@ -1478,8 +1505,13 @@ ${term(5)}            break;
         beta = beta * s.f * (abs(s.wi.z) / s.pdf);
         specularBounce = (s.flags & PT_FLAG_DELTA) != 0u;
 ${emitMirror ? `        fPure = ptFramePureNext(fPure, specularBounce, bp.kind);
-` : ''}${tex ? `        cone = RtCone(coneW, cone.spread + select(PT_CONE_DIFFUSE_SPREAD, 0.0, specularBounce));
-` : ''}        if ((s.flags & PT_FLAG_TRANSMISSION) != 0u) {
+` : ''}${tex ? (o.texFilter?.curvature ? `        var coneAdd = PT_CONE_DIFFUSE_SPREAD;
+        if (specularBounce) {
+            coneAdd = ${ptConeCurvatureAdd('s.flags')};
+        }
+        cone = RtCone(coneW, max(cone.spread + coneAdd, 0.0));
+` : `        cone = RtCone(coneW, cone.spread + select(PT_CONE_DIFFUSE_SPREAD, 0.0, specularBounce));
+`) : ''}        if ((s.flags & PT_FLAG_TRANSMISSION) != 0u) {
             etaScale = etaScale * s.etap * s.etap;
 ${medium ? `            sigma = select(vec3f(0.0), ptMediumSigma(mat), wo.z > 0.0);
 ` : ''}        }

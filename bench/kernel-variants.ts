@@ -14,6 +14,15 @@ const ALPHA_SHADOW_VARIANTS = {
   classified: { alphaShadow: 'classified' },
 } as const;
 
+/** tex-lod (V885-V889) filter settings, one kernel variant each (`tex-cone-<name>`). */
+const TEX_FILTER_VARIANTS = {
+  plain: {},
+  curv: { curvature: true },
+  'aniso-grad': { aniso: 'grad' },
+  'aniso-taps': { aniso: 'taps' },
+  'curv-aniso-taps': { curvature: true, aniso: 'taps' },
+} as const;
+
 export type KernelVariants = Record<string, () => string>;
 
 /** Name -> builder of the shipped WGSL text for `caps`. Order is the print order. */
@@ -125,6 +134,10 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   variants['tex-xf-uvset1'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true } });
   // Alpha MASK (P1.4c5): the textured kernel + the cutout pass-through and the masked shadow-ray loop (only compiled for scenes with a MASK material).
   variants['tex-mask'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true } });
+  // tex-lod (V885-V889): ray-cone curvature spread and elliptical footprints (new files only; every variant above stays byte-identical).
+  for (const [name, textureFilter] of Object.entries(TEX_FILTER_VARIANTS)) variants[`tex-cone-${name}`] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { textureLod: 'cone', textureFilter } });
+  variants['tex-xf-uvset1-cone-aniso-taps'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true }, integrator: { textureLod: 'cone', textureFilter: { aniso: 'taps' } } });
+  variants['tex-mask-cone-aniso-grad'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', textureFilter: { aniso: 'grad' } } });
   // S12: MASK without textures (a constant opacity decides) and BLEND (stochastic pass-through, with and without textures).
   variants['mask'] = () => mk(caps, { format: {}, layout, integrator: { alphaMask: true } });
   variants['blend'] = () => mk(caps, { format: {}, layout, integrator: { alphaBlend: true } });
@@ -235,6 +248,10 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
     // P4.1b / P4.2a: the real-time options on the plain scheduler (frame planes in the accumulator tail, blue noise, ReSTIR DI at the first vertex).
     // P4.1c: R1 (`materialLod: 'secondary'`) x cone texture LOD x alpha MASK: the intersect kernel's cutout test takes the widened footprint of depth >= N (`PtwfConfig.lodTexDepth`); the other kernels are the plain `tex-mask` text.
     'tex-mask-cone-lod': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', materialLod: 'secondary' } },
+    // tex-lod (V885-V889): the same filter variants on the wavefront (shade + intersect kernels; the masked ones carry the cutout footprint).
+    ...Object.fromEntries(Object.entries(TEX_FILTER_VARIANTS).map(([name, textureFilter]) => [`tex-cone-${name}`, { format: {}, layout: texLayout, textures, integrator: { textureLod: 'cone', textureFilter } }])),
+    'tex-mask-cone-aniso-grad': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', textureFilter: { aniso: 'grad' } } },
+    'tex-mask-cone-aniso-taps-lod': { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', materialLod: 'secondary', textureFilter: { aniso: 'taps', curvature: true } } },
     'rt-light-grid': { format: {}, layout, integrator: { lightGrid: true } },
     'rt-secondary-ris-4': { format: {}, layout, integrator: { secondaryRis: 4 } },
     'rt-frame': { format: {}, layout, integrator: { frame: true } },

@@ -77,6 +77,21 @@ describe('materialLod (R1)', () => {
     expect(bytes.shadeSecondary).toBeLessThan(50_000);
   });
 
+  it('texture filter (issue #52): the wavefront shade kernel sets the footprint and widens the cone by the curvature; the cutout loop of intersect sets the footprint; off = the same text', () => {
+    const build = (integrator: object) => ptWavefrontBuild(caps, { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { alphaMask: true, textureLod: 'cone' as const, ...integrator }, shortenNames: false, minify: false });
+    const off = build({});
+    expect(build({ textureFilter: {} }).shade.code).toBe(off.shade.code);
+    expect(off.shade.code).not.toContain('rtTexSetFootprint');
+    const on = build({ textureFilter: { curvature: true, aniso: 'taps' } });
+    expect(on.shade.code).toContain('rtTexSetFootprint(');
+    expect(on.shade.code).toContain('rtSurfaceCurvature(');
+    expect(on.intersect.code).toContain('rtTexSetFootprint(');
+    for (const k of ['camera', 'args'] as const) expect(on[k].code, k).toBe(off[k].code);
+    expect(on.shadow.code).not.toContain('rtTexSetFootprint'); // the shadow kernel's module carries the uv Jacobian of rtSurface (dpdu / dpdv), nothing sets a footprint there
+    expect(balanced(on.shade.code)).toBe(true);
+    expect(balanced(on.intersect.code)).toBe(true);
+  });
+
   it('alpha MASK x cone LOD (P4.1c): the intersect kernel decides cutouts with the widened footprint of depth >= N, as the megakernel does; no other combination changes its text', () => {
     const build = (integrator: object, extra: object = {}) => ptWavefrontBuild(caps, { format: {}, layout: texLayout, textures: { buckets: [bucket] }, integrator: { alphaMask: true, ...integrator }, shortenNames: false, minify: false, ...extra });
     const cone = { textureLod: 'cone' as const };

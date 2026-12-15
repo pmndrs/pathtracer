@@ -80,6 +80,18 @@ Thin film needs `layering: 'albedo'`. See [Materials](/concepts/materials).
 
 With `textureLod: 'cone'`, `PtLimits.textureConeScale` (default 1) scales the starting cone. At many samples per pixel a smaller value avoids blurring the texture twice.
 
+`textureFilter` (off by default, `textureLod: 'cone'` only; megakernel and wavefront, not ReSTIR) sharpens the lookup where the isotropic cone is wrong:
+
+| Option | What it does |
+|---|---|
+| `curvature: true` | A smooth mirror (delta reflection) widens the cone by the surface curvature, `2 H w` (from the vertex normals), so a reflection in a convex ball is filtered over the footprint it really covers. Needs vertex normals; a flat mirror is unchanged. |
+| `aniso: 'taps'` | The footprint is an ellipse (minor axis the cone width across the ray, major `w / cos` along it): up to `anisoMax` (default 8) trilinear taps along the major axis, at the level of the minor one. Portable and deterministic. |
+| `aniso: 'grad'` | The same ellipse through hardware `textureSampleGrad`; create the scene copy with `uploadSceneCopy(device, copy, { textureAnisotropy: 16 })` so the sampler may use it. Implementation defined, so images differ a little between GPUs. |
+
+```ts
+integrator: { textureLod: 'cone', textureFilter: { curvature: true, aniso: 'taps' } }
+```
+
 ## Alpha cutouts
 
 Cutouts need a material with `alphaMode` mask, textured or not (a constant `opacity` below `alphaCutoff` cuts the whole card); `ptSceneOptions` then sets `alphaMask: true`. A hit below the material's `alphaCutoff` is passed through without costing a bounce. A material with `alphaMode` blend and an opacity below 1 sets `alphaBlend: true`: the hit is kept with probability equal to its opacity and passed through otherwise, on every ray class. The [cutouts example](https://pmndrs.github.io/pathtracer/examples/pathtracer/cutouts/) shows the policies side by side.
