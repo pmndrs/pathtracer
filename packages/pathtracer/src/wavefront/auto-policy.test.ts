@@ -52,6 +52,34 @@ describe('wavefront auto policy (P3.9)', () => {
     expect(ptwfAutoPolicy({ width: 512, height: 512, maxDepth: 32, subgroups: true, materials: { features: { ...base, fuzz: true } } })).toMatchObject({ scheduler: 'wavefront', refill: 'inline' });
   });
 
+  it('media (P5.v12): megakernel unless the kernel is over the size class; then inline refill, plain for a frame or 2 vertices', () => {
+    const m = { maxDepth: 16, subgroups: true, media: true };
+    // never for speed alone: every film size stays on the megakernel when the size is under the limit or unknown
+    for (const [width, height] of [[256, 256], [512, 512], [1280, 720]] as const) {
+      expect(ptwfAutoPolicy({ width, height, ...m }).scheduler).toBe('megakernel');
+      expect(ptwfAutoPolicy({ width, height, ...m, kernelBytes: PTWF_AUTO_KERNEL_LIMIT }).scheduler).toBe('megakernel');
+    }
+    expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, kernelBytes: PTWF_AUTO_KERNEL_LIMIT + 1 })).toMatchObject({ scheduler: 'wavefront', refill: 'inline', layers: 1, appends: 'subgroup', sort: 'none' });
+    expect(ptwfAutoPolicy({ width: 1280, height: 720, ...m, kernelBytes: 52_000 })).toMatchObject({ scheduler: 'wavefront', refill: 'inline', layers: 1 }); // a big film too: media paths are long
+    const small = ptwfAutoPolicy({ width: 384, height: 256, ...m, kernelBytes: 52_000 });
+    expect(small).toMatchObject({ scheduler: 'wavefront', refill: 'inline', layers: 16 });
+    expect(small.reason).toMatch(/media.*DXC/);
+    expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, frame: true, kernelBytes: 52_000 })).toMatchObject({ scheduler: 'wavefront', refill: false, layers: 1 });
+    expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, maxDepth: 2, kernelBytes: 52_000 })).toMatchObject({ scheduler: 'wavefront', refill: false });
+    expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, subgroups: false, kernelBytes: 52_000 }).appends).toBe('atomic');
+    // compile-heavy materials (D26) count as over the class
+    const heavy = { features: { mix: false, thin: false, layered: false, medium: false, fuzz: true } as PtMaterialFeatures };
+    expect(ptwfAutoPolicy({ width: 512, height: 512, ...m, kernelBytes: 44_000, materials: heavy })).toMatchObject({ scheduler: 'wavefront', refill: 'inline' });
+    // without media the old rules are untouched (a media flag false is the same as absent)
+    expect(ptwfAutoPolicy({ width: 1280, height: 720, maxDepth: 16, subgroups: true, media: false })).toMatchObject({ scheduler: 'wavefront', refill: false });
+  });
+
+  it('media (P5.v12): the device-limit rules still apply (four shadow vec4s, volume state)', () => {
+    const base = { width: 4096, height: 4096, maxDepth: 16, subgroups: true, media: true, kernelBytes: 52_000 };
+    const pick = ptwfAutoPolicy({ ...base, limits: { maxStorageBufferBindingSize: 128 << 20 } });
+    expect(pick).toMatchObject({ scheduler: 'wavefront', refill: false, tiles: true }); // 16.7 M paths do not fit one binding: slabs
+  });
+
   it('layers: monotone in the film, 1..32', () => {
     let last = 33;
     for (const pixels of [1000, 10_000, 50_000, 98_304, 150_000, 262_144, 1_000_000]) {

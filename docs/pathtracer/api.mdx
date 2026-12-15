@@ -20,6 +20,7 @@ The package also exports the constants, binding numbers and WGSL fragments the k
 | `PtLookAtCamera` | type | `position`, `target`, `up`, `yFovDeg` for `setCamera`. |
 | `PtImage` | type | Result of `readImage`: `width`, `height`, `data` (RGBA `float32`), `samples`. |
 | `ptwfAutoPolicy` | function | Picks the scheduler and its settings for a film, path length and device. |
+| `ptwfAutoPolicyForKernel` | function | `ptwfAutoPolicy` from the kernel options: reads the megakernel size, media, frame and materials itself. |
 | `ptwfAutoLayers` | function | The policy's `layers` for a film of `pixels` pixels. |
 | `ptwfUnsupported` | function | Why the wavefront cannot compile these integrator options, or `null`. |
 | `ptMegakernelBuild` | function | The megakernel's WGSL and source map, without a device. |
