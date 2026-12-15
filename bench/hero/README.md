@@ -29,7 +29,7 @@ A third switch is off by default: **Upscaler / Cache → Moving clamp** (`?clamp
 
 **Cache → Remember the trained network** (on) keeps the trained weights in the browser and loads them on the next visit, so the page does not start with plain path tracing behind the warm-up gate. A saved network is only used for the scene, settings and lighting it was trained under; **Reset cache** forgets it, `?saved=0` switches it off.
 
-**Scene → Lower the resolution if the GPU is slow** (on) measures the first seconds at 960 × 540 and drops to 640 × 360 once if a frame takes longer than 50 ms; the network is kept across the switch. A size you pick yourself is remembered and ends the automatic choice (`?autoRes=0`, or any `?res=`).
+**Scene → Lower the resolution if the GPU is slow** (on) measures the first seconds at 960 × 540 and drops to 640 × 360 once if a frame takes longer than 50 ms; the network is kept across the switch, and since issue #40 item 4 the switch is a live resize (no reload; the canvas keeps its size, the upscaler goes from 2x to 3x). `?dynRes=1` (optionally `&dynTarget=<ms>`, default 16.7) turns on a frame-time controller that moves the render size between 50% and 100% of the chosen one in steps of 1/8; off by default. A size you pick yourself is remembered and ends the automatic choice (`?autoRes=0`, or any `?res=`).
 
 ### Bright specks while moving
 

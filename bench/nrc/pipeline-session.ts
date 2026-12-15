@@ -131,7 +131,7 @@ export class NrcPipelineSession {
       plainClamped.setLimits({ ...limits, ...((o.textureLod ?? 'cone') === 'cone' ? { textureConeScale: NrcPipelineSession.coneScale(o) } : {}) });
       await cache.createRenderVariant(integrator);
     }
-    return new NrcPipelineSession({ adapter, device, plain, plainBase: plain, plainClamped, cache, arms: { plain: pa, nrc: na }, options: o, bounds, inferDescription: cache.hash ? cache.description : arm.description });
+    return new NrcPipelineSession({ adapter, device, plain, plainBase: plain, plainClamped, cache, arms: { plain: pa, nrc: na }, options: { ...o }, bounds, inferDescription: cache.hash ? cache.description : arm.description });
   }
 
   static limits(o: SessionOptions): { maxDepth: number; rrStartDepth?: number } {
@@ -157,6 +157,45 @@ export class NrcPipelineSession {
       this.plain = next;
     }
     this.cache.useRenderVariant(on);
+  }
+
+  /**
+   * Issue #40 item 4: render at another size while the display size stays (or moves with `display`), without a rebuild: kernels, pipelines, the NRC network, the hash grid and the
+   * scene stay; the film-sized state is allocated again for the new size (`NrcCache.resize`, both kernels, both arms' `PipelineArm.setRenderSize`, the gradient textures). History is cut
+   * (every history is on the old grid; the next frame is a camera cut) and the cache's per-frame training budget follows the film (fewer training paths on a smaller film). The texture
+   * cone scale follows the new render / display ratio unless `options.textureConeScale` is set. Call between frames. Same size: nothing happens.
+   */
+  async setRenderSize(width: number, height: number, display?: { width: number; height: number }): Promise<void> {
+    width = Math.round(width);
+    height = Math.round(height);
+    const o = this.options;
+    const dw = Math.round(display?.width ?? o.displayWidth);
+    const dh = Math.round(display?.height ?? o.displayHeight);
+    if (width === o.width && height === o.height && dw === o.displayWidth && dh === o.displayHeight) return;
+    if (this.cache.hash === null && this.cache.mlp === null) throw new Error('NrcPipelineSession.setRenderSize: no cache');
+    if (width !== o.width || height !== o.height) {
+      await this.device.queue.onSubmittedWorkDone();
+      this.plainBase.setFilm(width, height);
+      if (this.plainClamped) {
+        this.plainClamped.adoptFilm(this.plainBase);
+        this.plainClamped.adoptFrameState(this.plainBase);
+      }
+      this.cache.resize(width, height);
+      for (const g of Object.values(this.grad)) g.destroy();
+      this.grad = {};
+    }
+    o.width = width;
+    o.height = height;
+    o.displayWidth = dw;
+    o.displayHeight = dh;
+    await Promise.all([this.arms.plain.setRenderSize(width, height, { width: dw, height: dh }), this.arms.nrc.setRenderSize(width, height, { width: dw, height: dh })]);
+    if ((o.textureLod ?? 'cone') === 'cone') {
+      const s = { textureConeScale: NrcPipelineSession.coneScale(o) };
+      for (const k of [this.plainBase, this.plainClamped, this.cache.render].filter((k): k is PtMegakernel => !!k)) k.setLimits({ ...k['limits'], ...s });
+    }
+    this.samples.plain = 0;
+    this.samples.nrc = 0;
+    this.cutNext();
   }
 
   /** A camera cut on the next frame: zero motion, and both arms drop their denoiser and upscaler history. */

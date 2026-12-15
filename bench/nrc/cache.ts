@@ -779,41 +779,41 @@ export class NrcCache {
   /** The hash grid (`model: 'hash'`), null for the network. */
   readonly hash!: HashGrid | null;
   readonly settings!: NrcSettings;
-  readonly width!: number;
-  readonly height!: number;
+  width!: number;
+  height!: number;
   /** Training paths per frame: trainer pixels (replay) or update-path slots (inline). */
-  readonly trainPaths!: number;
-  private readonly hookParams!: GPUBuffer;
-  private readonly trainGroups!: GPUBindGroup[];
-  private readonly trainVerts!: GPUBuffer;
-  private readonly trainRadiance!: GPUBuffer | null;
-  private readonly tailPred!: GPUBuffer | null;
-  private readonly trainSet!: GPUBuffer;
-  private readonly trainCount!: GPUBuffer;
-  private readonly tailCount!: GPUBuffer | null;
-  private readonly queries!: GPUBuffer;
-  private readonly preds!: GPUBuffer;
-  private readonly queryCount!: GPUBuffer;
+  trainPaths!: number;
+  private hookParams!: GPUBuffer;
+  private trainGroups!: GPUBindGroup[];
+  private trainVerts!: GPUBuffer;
+  private trainRadiance!: GPUBuffer | null;
+  private tailPred!: GPUBuffer | null;
+  private trainSet!: GPUBuffer;
+  private trainCount!: GPUBuffer;
+  private tailCount!: GPUBuffer | null;
+  private queries!: GPUBuffer;
+  private preds!: GPUBuffer;
+  private queryCount!: GPUBuffer;
   private readonly box!: GPUBuffer;
   private readonly normalizedBox!: Float32Array;
   private readonly recordVec4!: number;
   private readonly targetsPipeline!: GPUComputePipeline;
   private readonly finishPipeline!: GPUComputePipeline;
   private readonly resolvePipeline!: GPUComputePipeline;
-  private readonly targetsGroup!: GPUBindGroup;
-  private readonly finishGroup!: GPUBindGroup;
-  private readonly resolveGroup!: GPUBindGroup;
-  private readonly tailInferGroup!: GPUBindGroup | null;
-  private readonly renderInferGroup!: GPUBindGroup | null;
-  private readonly trainHookGroup!: GPUBindGroup | null;
-  private readonly targetParams!: GPUBuffer;
-  private readonly resolveParams!: GPUBuffer;
-  private readonly queryCapacity!: number;
+  private targetsGroup!: GPUBindGroup;
+  private finishGroup!: GPUBindGroup;
+  private resolveGroup!: GPUBindGroup;
+  private tailInferGroup!: GPUBindGroup | null;
+  private renderInferGroup!: GPUBindGroup | null;
+  private trainHookGroup!: GPUBindGroup | null;
+  private targetParams!: GPUBuffer;
+  private resolveParams!: GPUBuffer;
+  private queryCapacity!: number;
   /** The kernel carries the ramp / local-familiarity code (`warmupKernel` or a non-'gate' `warmupMode` at create). */
   readonly warmKernel!: boolean;
   private readonly fixupPipeline!: GPUComputePipeline | null;
-  private readonly fixupGroup!: GPUBindGroup | null;
-  private readonly fixupParams!: GPUBuffer | null;
+  private fixupGroup!: GPUBindGroup | null;
+  private fixupParams!: GPUBuffer | null;
   private frame = 0;
 
   private constructor(init: Record<string, unknown>) {
@@ -859,15 +859,30 @@ export class NrcCache {
     const recordVec4 = evaluated && !useHash ? NRC_RECORD_VEC4 + 1 : NRC_RECORD_VEC4;
     const recordBytes = recordVec4 * 16;
     const M = s.trainDepth;
-    const pixels = film.width * film.height;
     const B = Math.max(1, Math.floor(s.updateBlock));
-    const slotsX = Math.ceil(film.width / B);
     const subgroupSelect = s.trainSelect === 'subgroup';
     if (subgroupSelect && !inline) throw new Error("trainSelect 'subgroup' needs inline training");
     const tileEvery = s.trainSelect === 'pixel' ? 0 : s.trainEvery > 0 ? Math.floor(s.trainEvery) : subgroupSelect ? 32 : B * B;
-    const tilesX = Math.ceil(film.width / 8);
     const unitRows = subgroupSelect ? 4 : 8;
-    const trainPaths = !inline ? s.trainWidth * s.trainHeight : tileEvery ? Math.ceil(film.height / unitRows) * Math.ceil(tilesX / tileEvery) * 8 * unitRows : slotsX * Math.ceil(film.height / B);
+    const alignment = device.limits.minStorageBufferOffsetAlignment;
+    /** Everything the film size decides (issue #40 item 4: `resize` runs it again). */
+    const sizesOf = (f: { width: number; height: number }) => {
+      const pixels = f.width * f.height;
+      const slotsX = Math.ceil(f.width / B);
+      const tilesX = Math.ceil(f.width / 8);
+      const trainPaths = !inline ? s.trainWidth * s.trainHeight : tileEvery ? Math.ceil(f.height / unitRows) * Math.ceil(tilesX / tileEvery) * 8 * unitRows : slotsX * Math.ceil(f.height / B);
+      const capacity = M * trainPaths;
+      // One query per pixel, plus (inline) a training path's display query and tail: up to two per training path.
+      const queryCapacity = pixels + (inline ? trainPaths : 0);
+      const vertexBytes = Math.max(16, (inline ? M : M + 1) * trainPaths * recordBytes);
+      // The frame-mode hook has ten storage bindings available on Chrome/Metal. Share one for vertices and sums
+      // so the optional hash lookup fits too. Target and fix-up passes bind the two aligned ranges individually.
+      const sumsOffset = Math.ceil(vertexBytes / alignment) * alignment;
+      return { pixels, slotsX, tilesX, trainPaths, capacity, queryCapacity, vertexBytes, sumsOffset };
+    };
+    type Sizes = ReturnType<typeof sizesOf>;
+    const sz = sizesOf(film);
+    const { trainPaths, queryCapacity, pixels } = sz;
     const hash = useHash ? await HashGrid.create(device, s.hash, { yFovDeg: film.camera.yFovDeg, filmHeight: film.height }) : null;
     const displayHook = hash?.settings.continueOnMiss ? hash.displayHook : null;
     const warmKernel = s.warmupKernel || s.warmupMode !== 'gate';
@@ -892,50 +907,30 @@ export class NrcCache {
     }
 
     const buf = (label: string, size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ label, size: Math.max(16, size), usage });
-    // The frame-mode hook has ten storage bindings available on Chrome/Metal. Share one for vertices and sums
-    // so the optional hash lookup fits too. Target and fix-up passes bind the two aligned ranges individually.
-    const vertexBytes = Math.max(16, (inline ? M : M + 1) * trainPaths * recordBytes);
-    const alignment = device.limits.minStorageBufferOffsetAlignment;
-    const sumsOffset = Math.ceil(vertexBytes / alignment) * alignment;
-    const trainVerts = buf('nrc training vertices and sums', inline ? sumsOffset + trainPaths * (M + 1 + Number(mirrorEmission) + Number(s.fullSuffixEvery > 0)) * 16 : vertexBytes);
-    const inlineRanges: GPUBufferBinding[] = [{ buffer: trainVerts, size: vertexBytes }, { buffer: trainVerts, offset: sumsOffset }];
-    const entriesOf = (resources: GPUBufferBinding[]) => resources.map((resource, binding) => ({ binding, resource }));
-    const trainRadiance = inline ? null : buf('nrc train radiance', (M + 1) * trainPaths * 16);
-    const tailPred = inline ? null : buf('nrc tail predictions', trainPaths * 16);
-    const capacity = M * trainPaths;
-    const trainSet = buf('nrc training set', capacity * recordBytes);
-    const trainCount = buf('nrc training count', 16);
-    const tailCount = inline ? null : buf('nrc tail count', 16);
-    if (tailCount) device.queue.writeBuffer(tailCount, 0, new Uint32Array([trainPaths, 0, 0, 0]));
-    // One query per pixel, plus (inline) a training path's display query and tail: up to two per training path.
-    const queryCapacity = pixels + (inline ? trainPaths : 0);
-    const queries = buf('nrc queries', queryCapacity * recordBytes);
-    const preds = buf('nrc predictions', queryCapacity * 16);
-    const queryCount = buf('nrc query count', warmKernel ? (NRC_WARM_GRID_WORD + NRC_WARM_GRID ** 3) * 4 : s.terminationStats ? 44 : 16);
+    /** The buffers whose size follows the film (`allocFilm`) and the groups over them (`wireFilm`). */
+    const allocFilm = (z: Sizes) => {
+      const trainVerts = buf('nrc training vertices and sums', inline ? z.sumsOffset + z.trainPaths * (M + 1 + Number(mirrorEmission) + Number(s.fullSuffixEvery > 0)) * 16 : z.vertexBytes);
+      const trainRadiance = inline ? null : buf('nrc train radiance', (M + 1) * z.trainPaths * 16);
+      const tailPred = inline ? null : buf('nrc tail predictions', z.trainPaths * 16);
+      const trainSet = buf('nrc training set', z.capacity * recordBytes);
+      const trainCount = buf('nrc training count', 16);
+      const tailCount = inline ? null : buf('nrc tail count', 16);
+      if (tailCount) device.queue.writeBuffer(tailCount, 0, new Uint32Array([z.trainPaths, 0, 0, 0]));
+      const queries = buf('nrc queries', z.queryCapacity * recordBytes);
+      const preds = buf('nrc predictions', z.queryCapacity * 16);
+      const queryCount = buf('nrc query count', warmKernel ? (NRC_WARM_GRID_WORD + NRC_WARM_GRID ** 3) * 4 : s.terminationStats ? 44 : 16);
+      const hookParams = buf('nrc hook params', (M + 2) * HOOK_SLOT, UNIFORM | COPY_DST);
+      return { trainVerts, trainRadiance, tailPred, trainSet, trainCount, tailCount, queries, preds, queryCount, hookParams };
+    };
+    type FilmBuffers = ReturnType<typeof allocFilm>;
+    const bufs = allocFilm(sz);
+    const { trainVerts, trainRadiance, tailPred, trainSet, trainCount, tailCount, queries, preds, queryCount, hookParams } = bufs;
     const box = buf('nrc box', 32, UNIFORM | COPY_DST);
     const lo = bounds.min;
     const scale = bounds.max.map((h, i) => 2 / Math.max(h - (lo[i] as number), 1e-6));
     const normalizedBox = new Float32Array([...lo, 0, ...scale, 0]);
     device.queue.writeBuffer(box, 0, normalizedBox);
-
-    // Hook params: replay slots 0..M (trainer run k), slot M+1 the render kernel; inline uses slot M+1 only.
-    const hookParams = buf('nrc hook params', (M + 2) * HOOK_SLOT, UNIFORM | COPY_DST);
-    for (let k = 0; k <= M; k++) device.queue.writeBuffer(hookParams, k * HOOK_SLOT, new Uint32Array([1, k, k * trainPaths, 0]));
-    const renderParams = new Uint32Array([0, s.queryDepth, 0, queryCapacity, M, film.width, subgroupSelect ? 7 : B, slotsX, trainPaths, tileEvery, tilesX, sumsOffset / 16, 1 << 24, 0]);
-    device.queue.writeBuffer(hookParams, (M + 1) * HOOK_SLOT, renderParams);
-    const paramsEntry = (k: number) => ({ binding: 0, resource: { buffer: hookParams, offset: k * HOOK_SLOT, size: inline ? (warmKernel ? 56 : 48) : 16 } });
-    let trainGroups: GPUBindGroup[] = [];
-    if (inline) {
-      render.setHookBindGroup(device.createBindGroup({
-        layout: render.hookBindGroupLayout as GPUBindGroupLayout,
-        entries: [paramsEntry(M + 1), ...[queries, queryCount, trainVerts].map((buffer, i) => ({ binding: i + 1, resource: { buffer } })), ...(displayHook?.entries ?? [])],
-      }));
-    } else {
-      const dummyCount = buf('nrc trainer hook count', 16);
-      const group = (k: number, records: GPUBuffer, count: GPUBuffer, layout: GPUBindGroupLayout) => device.createBindGroup({ layout, entries: [paramsEntry(k), { binding: 1, resource: { buffer: records } }, { binding: 2, resource: { buffer: count } }] });
-      trainGroups = Array.from({ length: M + 1 }, (_, k) => group(k, trainVerts, dummyCount, (trainer as PtMegakernel).hookBindGroupLayout as GPUBindGroupLayout));
-      render.setHookBindGroup(group(M + 1, queries, queryCount, render.hookBindGroupLayout as GPUBindGroupLayout));
-    }
+    const entriesOf = (resources: GPUBufferBinding[]) => resources.map((resource, binding) => ({ binding, resource }));
 
     const mlp = useHash ? null : await MlpEngine.create(device, {
       shape: MLP_SHAPES[s.network],
@@ -957,11 +952,6 @@ export class NrcCache {
     ) : null;
     spatial?.reset(s.seed);
     const spatialEntry = spatial ? [{ binding: 3, resource: { buffer: spatial.values } }] : [];
-    const tailInferGroup = inline || !mlp
-      ? null
-      : device.createBindGroup({ layout: mlp.inferLayout, entries: [{ binding: 0, resource: { buffer: trainVerts, offset: M * trainPaths * recordBytes, size: trainPaths * recordBytes } }, { binding: 1, resource: { buffer: tailPred as GPUBuffer } }, { binding: 2, resource: { buffer: box } }, ...spatialEntry] });
-    const renderInferGroup = !mlp ? null : device.createBindGroup({ layout: mlp.inferLayout, entries: [{ binding: 0, resource: { buffer: queries } }, { binding: 1, resource: { buffer: preds } }, { binding: 2, resource: { buffer: box } }, ...spatialEntry] });
-    const trainHookGroup = !mlp ? null : device.createBindGroup({ layout: mlp.trainLayout, entries: [{ binding: 0, resource: { buffer: trainSet } }, { binding: 1, resource: { buffer: trainCount } }, { binding: 2, resource: { buffer: box } }, ...spatialEntry] });
 
     const targetsModule = device.createShaderModule({ label: 'nrc targets', code: inline ? targetsInlineWgsl(recordVec4, s.factorization) : TARGETS_WGSL });
     const [targetsPipeline, finishPipeline, resolvePipeline] = await Promise.all([
@@ -969,38 +959,65 @@ export class NrcCache {
       device.createComputePipelineAsync({ label: 'nrc finish', layout: 'auto', compute: { module: targetsModule, entryPoint: 'nrcFinish' } }),
       device.createComputePipelineAsync({ label: 'nrc resolve', layout: 'auto', compute: { module: device.createShaderModule({ label: 'nrc resolve', code: resolveWgsl(frame, recordVec4) }), entryPoint: 'nrcResolve' } }),
     ]);
-    const targetParams = buf('nrc targets params', 16, UNIFORM | COPY_DST);
-    device.queue.writeBuffer(targetParams, 0, new Uint32Array([trainPaths, M, s.batch, capacity]));
-    const targetInputs = inline
-      ? [...inlineRanges, { buffer: queries }, { buffer: preds }]
-      : [{ buffer: trainVerts }, { buffer: trainRadiance as GPUBuffer }, { buffer: tailPred as GPUBuffer }];
-    const targetEntries = entriesOf([{ buffer: targetParams }, ...targetInputs, { buffer: trainSet }, { buffer: trainCount }]);
-    const targetsGroup = device.createBindGroup({ layout: targetsPipeline.getBindGroupLayout(0), entries: targetEntries });
-    // nrcFinish uses the params and the count only (auto layout drops the rest).
-    const finishGroup = device.createBindGroup({ layout: finishPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: targetParams } }, { binding: targetEntries.length - 1, resource: { buffer: trainCount } }] });
-    const resolveParams = buf('nrc resolve params', 16, UNIFORM | COPY_DST);
-    device.queue.writeBuffer(resolveParams, 0, new Uint32Array([queryCapacity, pixels, 0, 0]));
-    const resolveGroup = device.createBindGroup({
-      layout: resolvePipeline.getBindGroupLayout(0),
-      entries: [resolveParams, queries, preds, queryCount, render.accumulator as GPUBuffer, ...(frame ? [render.frameBuffers.planes] : [])].map((buffer, binding) => ({ binding, resource: { buffer } })),
-    });
     // Inline training: the fix-up that gives training pixels the same image estimate as the rest.
-    let fixupPipeline: GPUComputePipeline | null = null;
-    let fixupGroup: GPUBindGroup | null = null;
-    let fixupParams: GPUBuffer | null = null;
-    if (inline) {
-      fixupPipeline = await device.createComputePipelineAsync({ label: 'nrc fixup', layout: 'auto', compute: { module: device.createShaderModule({ label: 'nrc fixup', code: fixupWgsl(frame, mirrorEmission, recordVec4, s.fullSuffixEvery > 0, s.termination === 'diffuse-first') }), entryPoint: 'nrcFixup' } });
-      fixupParams = buf('nrc fixup params', 16, UNIFORM | COPY_DST);
-      device.queue.writeBuffer(fixupParams, 0, new Uint32Array([trainPaths, s.queryDepth, M, pixels]));
-      fixupGroup = device.createBindGroup({ layout: fixupPipeline.getBindGroupLayout(0), entries: entriesOf([{ buffer: fixupParams }, ...inlineRanges, { buffer: render.accumulator as GPUBuffer }, ...(frame ? [{ buffer: render.frameBuffers.planes }] : [])]) });
-    }
+    const fixupPipeline: GPUComputePipeline | null = inline ? await device.createComputePipelineAsync({ label: 'nrc fixup', layout: 'auto', compute: { module: device.createShaderModule({ label: 'nrc fixup', code: fixupWgsl(frame, mirrorEmission, recordVec4, s.fullSuffixEvery > 0, s.termination === 'diffuse-first') }), entryPoint: 'nrcFixup' } }) : null;
 
-    // The hash grid reads the same query records (lookup instead of inference) and the same training set (update instead of steps).
-    if (hash) {
-      hash.bindQueries(queries, queryCount, preds, queryCapacity);
-      hash.bindRecords(trainSet, trainCount, capacity);
-      hash.setCameraPosition(film.camera.position);
-    }
+    /** Parameters and bind groups over the film-sized buffers `b` (the hook params, the hook bind group, the infer / train / targets / resolve / fix-up groups; the hash grid's bindings). */
+    const wireFilm = (f: { width: number; height: number }, z: Sizes, b: FilmBuffers) => {
+      // Hook params: replay slots 0..M (trainer run k), slot M+1 the render kernel; inline uses slot M+1 only.
+      for (let k = 0; k <= M; k++) device.queue.writeBuffer(b.hookParams, k * HOOK_SLOT, new Uint32Array([1, k, k * z.trainPaths, 0]));
+      const renderParams = new Uint32Array([0, s.queryDepth, 0, z.queryCapacity, M, f.width, subgroupSelect ? 7 : B, z.slotsX, z.trainPaths, tileEvery, z.tilesX, z.sumsOffset / 16, 1 << 24, 0]);
+      device.queue.writeBuffer(b.hookParams, (M + 1) * HOOK_SLOT, renderParams);
+      const paramsEntry = (k: number) => ({ binding: 0, resource: { buffer: b.hookParams, offset: k * HOOK_SLOT, size: inline ? (warmKernel ? 56 : 48) : 16 } });
+      const inlineRanges: GPUBufferBinding[] = [{ buffer: b.trainVerts, size: z.vertexBytes }, { buffer: b.trainVerts, offset: z.sumsOffset }];
+      const hookEntries = (): GPUBindGroupEntry[] => [paramsEntry(M + 1), ...[b.queries, b.queryCount, b.trainVerts].map((buffer, i) => ({ binding: i + 1, resource: { buffer } })), ...(displayHook?.entries ?? [])];
+      let trainGroups: GPUBindGroup[] = [];
+      if (inline) {
+        render.setHookBindGroup(device.createBindGroup({ layout: render.hookBindGroupLayout as GPUBindGroupLayout, entries: hookEntries() }));
+      } else {
+        const dummyCount = buf('nrc trainer hook count', 16);
+        const group = (k: number, records: GPUBuffer, count: GPUBuffer, layout: GPUBindGroupLayout) => device.createBindGroup({ layout, entries: [paramsEntry(k), { binding: 1, resource: { buffer: records } }, { binding: 2, resource: { buffer: count } }] });
+        trainGroups = Array.from({ length: M + 1 }, (_, k) => group(k, b.trainVerts, dummyCount, (trainer as PtMegakernel).hookBindGroupLayout as GPUBindGroupLayout));
+        render.setHookBindGroup(group(M + 1, b.queries, b.queryCount, render.hookBindGroupLayout as GPUBindGroupLayout));
+      }
+      const tailInferGroup = inline || !mlp
+        ? null
+        : device.createBindGroup({ layout: mlp.inferLayout, entries: [{ binding: 0, resource: { buffer: b.trainVerts, offset: M * z.trainPaths * recordBytes, size: z.trainPaths * recordBytes } }, { binding: 1, resource: { buffer: b.tailPred as GPUBuffer } }, { binding: 2, resource: { buffer: box } }, ...spatialEntry] });
+      const renderInferGroup = !mlp ? null : device.createBindGroup({ layout: mlp.inferLayout, entries: [{ binding: 0, resource: { buffer: b.queries } }, { binding: 1, resource: { buffer: b.preds } }, { binding: 2, resource: { buffer: box } }, ...spatialEntry] });
+      const trainHookGroup = !mlp ? null : device.createBindGroup({ layout: mlp.trainLayout, entries: [{ binding: 0, resource: { buffer: b.trainSet } }, { binding: 1, resource: { buffer: b.trainCount } }, { binding: 2, resource: { buffer: box } }, ...spatialEntry] });
+      const targetParams = buf('nrc targets params', 16, UNIFORM | COPY_DST);
+      device.queue.writeBuffer(targetParams, 0, new Uint32Array([z.trainPaths, M, s.batch, z.capacity]));
+      const targetInputs = inline
+        ? [...inlineRanges, { buffer: b.queries }, { buffer: b.preds }]
+        : [{ buffer: b.trainVerts }, { buffer: b.trainRadiance as GPUBuffer }, { buffer: b.tailPred as GPUBuffer }];
+      const targetEntries = entriesOf([{ buffer: targetParams }, ...targetInputs, { buffer: b.trainSet }, { buffer: b.trainCount }]);
+      const targetsGroup = device.createBindGroup({ layout: targetsPipeline.getBindGroupLayout(0), entries: targetEntries });
+      // nrcFinish uses the params and the count only (auto layout drops the rest).
+      const finishGroup = device.createBindGroup({ layout: finishPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: targetParams } }, { binding: targetEntries.length - 1, resource: { buffer: b.trainCount } }] });
+      const resolveParams = buf('nrc resolve params', 16, UNIFORM | COPY_DST);
+      device.queue.writeBuffer(resolveParams, 0, new Uint32Array([z.queryCapacity, z.pixels, 0, 0]));
+      const resolveGroup = device.createBindGroup({
+        layout: resolvePipeline.getBindGroupLayout(0),
+        entries: [resolveParams, b.queries, b.preds, b.queryCount, render.accumulator as GPUBuffer, ...(frame ? [render.frameBuffers.planes] : [])].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      });
+      let fixupGroup: GPUBindGroup | null = null;
+      let fixupParams: GPUBuffer | null = null;
+      if (fixupPipeline) {
+        fixupParams = buf('nrc fixup params', 16, UNIFORM | COPY_DST);
+        device.queue.writeBuffer(fixupParams, 0, new Uint32Array([z.trainPaths, s.queryDepth, M, z.pixels]));
+        fixupGroup = device.createBindGroup({ layout: fixupPipeline.getBindGroupLayout(0), entries: entriesOf([{ buffer: fixupParams }, ...inlineRanges, { buffer: render.accumulator as GPUBuffer }, ...(frame ? [{ buffer: render.frameBuffers.planes }] : [])]) });
+      }
+      // The hash grid reads the same query records (lookup instead of inference) and the same training set (update instead of steps).
+      if (hash) {
+        hash.bindQueries(b.queries, b.queryCount, b.preds, z.queryCapacity);
+        hash.bindRecords(b.trainSet, b.trainCount, z.capacity);
+      }
+      return { trainGroups, tailInferGroup, renderInferGroup, trainHookGroup, targetParams, targetsGroup, finishGroup, resolveParams, resolveGroup, fixupGroup, fixupParams, hookEntries };
+    };
+    const wired = wireFilm(film, sz, bufs);
+    const { trainGroups, tailInferGroup, renderInferGroup, trainHookGroup, targetParams, targetsGroup, finishGroup, resolveParams, resolveGroup, fixupGroup, fixupParams } = wired;
+    hash?.setCameraPosition(film.camera.position);
+    const filmState = { bufs, wired };
 
     // Issue #40: a second render kernel of different text (a firefly clamp) on the same film, accumulator, hook buffers and training state.
     const makeRenderVariant = inline
@@ -1010,16 +1027,61 @@ export class NrcCache {
           v.adoptFilm(render);
           v.setHookBindGroup(device.createBindGroup({
             layout: v.hookBindGroupLayout as GPUBindGroupLayout,
-            entries: [paramsEntry(M + 1), ...[queries, queryCount, trainVerts].map((buffer, i) => ({ binding: i + 1, resource: { buffer } })), ...(displayHook?.entries ?? [])],
+            entries: filmState.wired.hookEntries(),
           }));
           return v;
         }
       : null;
+    /** Issue #40 item 4 (`NrcCache.resize`): the film-sized state for another film; the old buffers are destroyed, the network, hash grid and every pipeline are kept. */
+    const resizeFilm = (f: { width: number; height: number }) => {
+      if (spatial) throw new Error('NrcCache.resize: not with spatial features (their buffers follow the training set)');
+      if (!inline) throw new Error('NrcCache.resize: inline training only');
+      const z = sizesOf(f);
+      const old = { bufs: filmState.bufs, wired: filmState.wired };
+      render.setFilm(f.width, f.height);
+      const b = allocFilm(z);
+      const w = wireFilm(f, z, b);
+      filmState.bufs = b;
+      filmState.wired = w;
+      for (const x of [...Object.values(old.bufs), old.wired.targetParams, old.wired.resolveParams, old.wired.fixupParams]) (x as GPUBuffer | null)?.destroy();
+      if (mlp) (mlp as { inferCapacity: number }).inferCapacity = Math.max(z.queryCapacity, z.trainPaths);
+      return { width: f.width, height: f.height, trainPaths: z.trainPaths, queryCapacity: z.queryCapacity, ...b, ...w };
+    };
     return new NrcCache({
-      renderBase: render, makeRenderVariant,
+      renderBase: render, makeRenderVariant, resizeFilm, filmState, yFovDeg: film.camera.yFovDeg,
       device, render, trainer, mlp, hash, spatial, settings: s, width: film.width, height: film.height, trainPaths, hookParams, trainGroups, trainVerts, trainRadiance, tailPred, trainSet, trainCount, tailCount, queries, preds, queryCount, box, normalizedBox, recordVec4,
       targetsPipeline, finishPipeline, resolvePipeline, targetsGroup, finishGroup, resolveGroup, tailInferGroup, renderInferGroup, trainHookGroup, targetParams, resolveParams, fixupPipeline, fixupGroup, fixupParams, queryCapacity, warmKernel,
     });
+  }
+
+  private resizeFilm!: (film: { width: number; height: number }) => Record<string, unknown>;
+  private filmState!: unknown;
+  private yFovDeg!: number;
+
+  /**
+   * Issue #40 item 4: the cache for another render size WITHOUT a rebuild: the kernels, pipelines, network (weights, optimiser, EMA) and hash grid are kept; the render kernel's film
+   * (`setFilm`) and every buffer and bind group whose size follows it (the training vertices / set, the queries and predictions, the hook parameters, the resolve / targets / fix-up
+   * parameters) are allocated again, the old ones destroyed. The number of training paths per frame follows the film (it is a tile / slot grid over it), so a smaller film trains fewer
+   * records per frame. The warm-up counters (`trained`) and the network stay; the frame counter, the warm grid ('local' mode) and the hook's cached words restart, and the accumulator
+   * is new (the caller resets / cuts). A render-variant kernel (`createRenderVariant`) is put back on the new film. Inline training without spatial features only (throws otherwise).
+   */
+  resize(width: number, height: number): void {
+    width = Math.round(width);
+    height = Math.round(height);
+    if (width === this.width && height === this.height) return;
+    Object.assign(this, this.resizeFilm({ width, height }));
+    this.hash?.setView(this.yFovDeg, height);
+    if (this.renderVariant) {
+      this.renderVariant.adoptFilm(this.renderBase);
+      this.renderVariant.adoptFrameState(this.renderBase);
+      this.renderVariant.setHookBindGroup(this.device.createBindGroup({ layout: this.renderVariant.hookBindGroupLayout as GPUBindGroupLayout, entries: (this.filmState as { wired: { hookEntries(): GPUBindGroupEntry[] } }).wired.hookEntries() }));
+    }
+    this.frame = 0;
+    this.stopWritten = -1;
+    this.fixupStopWritten = -1;
+    this.displayOnlyWritten = false;
+    this.warmWritten = [-1, -1];
+    this.clearWarmGrid();
   }
 
   /**

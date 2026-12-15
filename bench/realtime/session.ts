@@ -134,7 +134,7 @@ export class RealtimePipelineSession {
       ...(o.emissionTemporal !== undefined ? (o.emissionTemporal ? { emissionTemporal: o.emissionTemporal } : {}) : resolveIntegratorOptions(kernel.options.integrator ?? {}).frameMedia ? { emissionTemporal: {} } : {}),
     };
     const arm = await PipelineArm.create(device, ps, o.preview ? 'preview' : 'realtime');
-    const session = new RealtimePipelineSession({ adapter, device, kernel, arm, options: o, limits });
+    const session = new RealtimePipelineSession({ adapter, device, kernel, arm, options: { ...o }, limits });
     session.spp = Math.max(1, Math.round(o.spp ?? 1));
     return session;
   }
@@ -169,6 +169,39 @@ export class RealtimePipelineSession {
       k.setCamera(this.camera);
       k.setPrevCamera(this.camera);
     }
+  }
+
+  /** The render (path tracer, denoiser) size and the display size now. */
+  get size(): { width: number; height: number; displayWidth: number; displayHeight: number } {
+    const { width, height, displayWidth, displayHeight } = this.options;
+    return { width, height, displayWidth, displayHeight };
+  }
+
+  /**
+   * Issue #40 item 4: changes the render resolution (and, with `display`, the display size) of a running session WITHOUT a rebuild: no kernel, scene copy, pipeline or shader is
+   * recompiled or uploaded again. Every scheduler arm's film (`PtMegakernel.setFilm`: accumulator, frame planes, ReSTIR G-buffer and reservoirs) and the chain's render-size textures
+   * (`PipelineArm.setRenderSize`: reallocated at the new size, see there for why not "largest size seen") are replaced; the display stays as it is unless `display` is given, so
+   * the upscale ratio changes. Call it BETWEEN frames (no frame of this session in flight: `await` the last `frame()`).
+   *
+   * Histories are CUT: the next frame is a camera cut (zero motion, SVGF / upscaler / OIDN / emission / ReSTIR histories restart; the kernels' frame index restarts at 0, as a session
+   * created at the new size). A call with the current size does nothing (no cut), so the frames that follow are bit-identical to a run without the call. The camera is not touched:
+   * the same `PtLookAtCamera` renders at the new aspect. Kernel limits (`textureConeScale` and the like) are not changed here; a caller that ties the cone scale to the
+   * render / display ratio sets it with `kernel.setLimits` (the NRC session does).
+   */
+  async setRenderSize(width: number, height: number, display?: { width: number; height: number }): Promise<void> {
+    width = Math.round(width);
+    height = Math.round(height);
+    const o = this.options;
+    const dw = display ? Math.round(display.width) : o.displayWidth;
+    const dh = display ? Math.round(display.height) : o.displayHeight;
+    if (width === o.width && height === o.height && dw === o.displayWidth && dh === o.displayHeight) return;
+    for (const k of this.armMap().values()) k.setFilm(width, height);
+    await this.arm.setRenderSize(width, height, { width: dw, height: dh });
+    o.width = width;
+    o.height = height;
+    o.displayWidth = dw;
+    o.displayHeight = dh;
+    this.cutNext();
   }
 
   /** A camera cut on the next frame: zero motion, the denoiser and upscaler histories (and ReSTIR's) restart. */

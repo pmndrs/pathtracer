@@ -192,11 +192,11 @@ const TEX = 0x04; // GPUTextureUsage.TEXTURE_BINDING (a literal: the pure helper
 export class HistoryConfidence {
   readonly settings: Required<ConfidenceSettings>;
   /** The motion plane the filters read (a copy of the kernel's with the dropped pixels pushed off screen); same size and format as the kernel's. */
-  readonly motion: GPUTexture;
+  motion!: GPUTexture;
   /** 1 - c per pixel in `.r` (rgba8unorm), render size. */
-  readonly mask: GPUTexture;
-  private readonly lum: [GPUTexture, GPUTexture];
-  private readonly latch: [GPUTexture, GPUTexture];
+  mask!: GPUTexture;
+  private lum!: [GPUTexture, GPUTexture];
+  private latch!: [GPUTexture, GPUTexture];
   private lumIndex = 0;
   private readonly lumPipe: GPUComputePipeline;
   private readonly pipe: GPUComputePipeline;
@@ -207,16 +207,29 @@ export class HistoryConfidence {
   private frame = 0;
   private havePrev = false;
 
-  private constructor(private readonly device: GPUDevice, private readonly size: { width: number; height: number }, settings: ConfidenceSettings, lumPipe: GPUComputePipeline, pipe: GPUComputePipeline) {
+  private constructor(private readonly device: GPUDevice, private size: { width: number; height: number }, settings: ConfidenceSettings, lumPipe: GPUComputePipeline, pipe: GPUComputePipeline) {
     this.settings = { light: 'off', objects: false, motion: true, reactive: true, gain: 2, hold: 4, lo: 0.15, hi: 0.45, window: 16, ...settings };
     this.lumPipe = lumPipe;
     this.pipe = pipe;
+    this.allocate();
+    this.uniform = device.createBuffer({ label: 'confidence params', size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  }
+
+  private allocate(): void {
+    const { device, size } = this;
     const mk = (name: string, format: GPUTextureFormat, usage: number) => device.createTexture({ label: `confidence ${name}`, size, format, usage });
     this.motion = mk('motion', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC);
     this.mask = mk('mask', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC);
     this.lum = [mk('lum a', 'r32float', TEX | GPUTextureUsage.STORAGE_BINDING), mk('lum b', 'r32float', TEX | GPUTextureUsage.STORAGE_BINDING)];
     this.latch = [mk('latch a', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING), mk('latch b', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING)];
-    this.uniform = device.createBuffer({ label: 'confidence params', size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  }
+
+  /** Issue #40 item 4: the render size changed (`PipelineArm.setRenderSize`): textures reallocated, the detector's history dropped. */
+  resize(width: number, height: number): void {
+    for (const t of [this.motion, this.mask, ...this.lum, ...this.latch]) t.destroy();
+    this.size = { width, height };
+    this.allocate();
+    this.reset();
   }
 
   static async create(device: GPUDevice, width: number, height: number, settings: ConfidenceSettings): Promise<HistoryConfidence> {
