@@ -171,3 +171,55 @@ Median of 3 ABBA runs (image numbers are clock-independent; the frame time is be
 
 Continuing a path past an empty cell removes most of the cold-start darkening, at the cost of the first frames' noise (the continued paths are plain path tracing); from ~16 frames on the two arms are
 level. Same shape as the Mac (nrc-experiments.md phase 1); the Windows arm of N7a is done. Spread termination (N-H6) was not run here.
+
+## Overnight (14:05-14:25 JST): #19, #62 N-H6, #30 shader dumps
+
+### #19 god rays from a local mirror
+
+`node scripts/mirror-assets.mjs Sponza/glTF` copies the pinned Khronos files (71 files) to `.cache/assets-mirror/Models/`; `examples-smoke.mjs --assets .cache/assets-mirror/Models` serves them on a
+localhost port and adds `?assets=` (the examples accept only a localhost base). godrays: **PASS** on the RTX 3060 (11 s) and the Intel UHD (10 s), where the streamed runs took 190 s and failed on
+`ERR_HTTP2_PROTOCOL_ERROR`. With cloud and fog from the first pass, all three V6 examples run on both GPUs: #19 closed.
+
+### #62 N-H6 spread termination on the RTX 3060 (the Mac's commands from NRC-ADAPTIVE.md, `--gpu nvidia`)
+
+`nrc-check --ab check=spread,mirror`: PASS (spread: 1024 rough display queries, 0 on delta; mirror: `max_error` 0). `nrc-study scene=sponza-glossy res=320x180 ref=ours refSpp=1024 scenario=static
+--ab termination=fixed,spread --repeat 2` (image numbers are clock-independent; the frame times are best effort, card 82-84 °C):
+
+| spread / fixed | hash grid (hgContinue=1) | MLP (tiled f16) |
+|---|---|---|
+| relMSE f256 whole / glossy (warm) | 0.98 / 0.94 | 0.89 / 0.82 |
+| relMSE f1 glossy (warm) | 1.26 | 1.29 |
+| relBias f256 (warm) | -0.48% -> -0.54% | -0.62% -> -1.11% |
+| cache frame ms | 3.55 -> 4.85 | 7.45 -> 7.95 |
+
+Same picture as the Mac on error (MLP glossy -18% at 256 frames there -9%), not on time: spread costs frame time here (+7% MLP, +37% hash, best effort) where it saved some on the Mac. The bias doubling on the
+MLP arm at f256 is new and worth a seed check before spread becomes a default.
+
+### #30 cause found: a three-level loop exit in the CWBVH8 any-hit walk
+
+A DXIL loop analysis of the dumped kernels (`dump_shaders`) found one shape only the cwbvh8 any-hit kernel has: a hit jumps from the triangle loop (depth 3) straight to the function's exit, across
+the mesh and top-level loops. `trace-timing tweak=anymask` removes every early exit (a hit zeroes the loop state; each loop ends through its own exit; flags returned after). sponza-white, ABBA x 3,
+batch, B/A Mrays/s, result checksums bit-identical in every pair:
+
+| A/B | primary | bounce | shadow | AO |
+|---|---|---|---|---|
+| cwbvh8 `tweak=none,anymask` | 1.03 | 1.12 | **2.54** | **3.01** |
+| binary `tweak=none,anymask` | 1.17 | 1.05 | 0.99 | 0.99 |
+| both rewritten, `nodeFormat=quantized,cwbvh8` | 0.91 | 0.90 | 1.05 | 1.07 |
+
+The earlier flag + `break` rewrite kept the shape: DXC threaded the flags back into the direct edge (the DXIL still exits the depth-3 loop to depth 0), hence its 1.03-1.05x. Evidence, the
+suggested bvh patch and the tables: `docs/internal/issue-30-anyhit-exit-d3d12.md`. The fix is bvh's to ship; with it, CWBVH8 is about level with binary on D3D12 (as on Vulkan) and the default question
+becomes the M5 / Bistro one again.
+
+### #62 N-H6 seed check (6 hashed seeds, MLP tiled arm, same command plus `seed=<s>`, `--ab termination=fixed,spread --repeat 1`)
+
+spread / fixed per seed, cold start at frame 256: relMSE 0.87-0.91 (mean 0.89), glossy 0.78-0.83 (0.80), glossy at frame 1 1.22 in every seed. relBias at f256: fixed -0.50..-1.01%
+(mean -0.79%), spread -1.24..-1.47% (mean -1.38%). Spread is more negative in all 6 seeds (paired difference -0.30..-0.86 points, mean -0.59, about 6 standard errors), so the deeper bias is
+real, not noise. Warm start: relMSE 0.80-1.01 (0.92), glossy 0.72-1.03 (0.86), biases +-3% with no consistent sign. Caveat: the plain arm reads exactly -0.23% in every seed, so `seed` moves the
+cache (network init, training) but not the path sampler's stream: these are 6 cache realisations on one noise realisation of the frames.
+
+### bvh fix for #30 (pmndrs/bvh#34)
+
+The text rewrite (`tweak=anymask`) as a bvh change. bvh main's #31 (flag + `break`) is the form DXC folds back. With the branch linked in place of 0.1.1, `trace-timing scene=sponza-white --ab
+nodeFormat=quantized,cwbvh8 --repeat 3`: cwbvh8 / binary primary 0.80, bounce 0.77, shadow 0.90, AO 0.93 (0.1.1 in the same session: about 0.63 / 0.60 / 0.33 / 0.26; card 80-90 °C, best effort).
+cwbvh8 checksums are bit-identical to 0.1.1, and bvh's `trace-oracle` GPU page passes on the 3060.
