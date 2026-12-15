@@ -210,3 +210,16 @@ batch, B/A Mrays/s, result checksums bit-identical in every pair:
 The earlier flag + `break` rewrite kept the shape: DXC threaded the flags back into the direct edge (the DXIL still exits the depth-3 loop to depth 0), hence its 1.03-1.05x. Evidence, the
 suggested bvh patch and the tables: `docs/internal/issue-30-anyhit-exit-d3d12.md`. The fix is bvh's to ship; with it, CWBVH8 is about level with binary on D3D12 (as on Vulkan) and the default question
 becomes the M5 / Bistro one again.
+
+### #62 N-H6 seed check (6 hashed seeds, MLP tiled arm, same command plus `seed=<s>`, `--ab termination=fixed,spread --repeat 1`)
+
+spread / fixed per seed, cold start at frame 256: relMSE 0.87-0.91 (mean 0.89), glossy 0.78-0.83 (0.80), glossy at frame 1 1.22 in every seed. relBias at f256: fixed -0.50..-1.01%
+(mean -0.79%), spread -1.24..-1.47% (mean -1.38%). Spread is more negative in all 6 seeds (paired difference -0.30..-0.86 points, mean -0.59, about 6 standard errors), so the deeper bias is
+real, not noise. Warm start: relMSE 0.80-1.01 (0.92), glossy 0.72-1.03 (0.86), biases +-3% with no consistent sign. Caveat: the plain arm reads exactly -0.23% in every seed, so `seed` moves the
+cache (network init, training) but not the path sampler's stream: these are 6 cache realisations on one noise realisation of the frames.
+
+### bvh fix for #30 (pmndrs/bvh#34)
+
+The text rewrite (`tweak=anymask`) as a bvh change. bvh main's #31 (flag + `break`) is the form DXC folds back. With the branch linked in place of 0.1.1, `trace-timing scene=sponza-white --ab
+nodeFormat=quantized,cwbvh8 --repeat 3`: cwbvh8 / binary primary 0.80, bounce 0.77, shadow 0.90, AO 0.93 (0.1.1 in the same session: about 0.63 / 0.60 / 0.33 / 0.26; card 80-90 °C, best effort).
+cwbvh8 checksums are bit-identical to 0.1.1, and bvh's `trace-oracle` GPU page passes on the 3060.
