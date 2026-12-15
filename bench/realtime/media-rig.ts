@@ -1,10 +1,12 @@
 /**
- * V7.4: media in the real-time chain. A rig of two kernels fed the same cameras and seed:
+ * V7.4: media in the real-time chain. A rig of two (three, V890) kernels fed the same cameras and seed:
  *
  *   A  (`frameMedia` off)  arms `raw` (the frame's own 1 spp beauty), `raw-acc` (the mean of the raw frames since the cut) and `svgf-all`
  *                          (SVGF on everything: the chain as it is; the medium's single scattering sits in the demodulated planes)
  *   B  (`frameMedia` on)   arm `svgf-split`: the camera ray's single scattering (orders 0-1 of the medium) is plane 6, accumulated over time with a
  *                          reprojected exponential history and NOT spatially filtered (`emissionTemporal`); SVGF filters only the rest (surfaces + multiple scattering)
+ *
+ *   C  (V890, `kernels` has 'rest') arm `rest-temporal`: kernel B's frames, but the rest plane goes through the rest-plane temporal accumulator (`rest-temporal.ts`) instead of SVGF
  *
  * Both run the same path length and the same estimator (forced + equiangular on homogeneous media), so `raw` of A and B are the same image up to float rounding.
  * The upscaler is created by the chain but never run (`post(..., { upscale: false })`): the denoised stage is what is measured.
@@ -15,9 +17,10 @@ import type { PtLookAtCamera } from '@pmndrs/pathtracer';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { readTextureRgba16f, type PipelineStage } from './chain.ts';
 import { RealtimePipelineSession } from './session.ts';
+import type { RestTemporalOptions } from './rest-temporal.ts';
 
-export type MediaArm = 'raw' | 'raw-acc' | 'svgf-all' | 'svgf-split';
-export const MEDIA_ARMS: readonly MediaArm[] = ['raw', 'raw-acc', 'svgf-all', 'svgf-split'];
+export type MediaArm = 'raw' | 'raw-acc' | 'svgf-all' | 'svgf-split' | 'rest-temporal';
+export const MEDIA_ARMS: readonly MediaArm[] = ['raw', 'raw-acc', 'svgf-all', 'svgf-split', 'rest-temporal'];
 
 export interface MediaImg {
   width: number;
@@ -35,7 +38,9 @@ export interface MediaRigOptions {
   media: Record<string, unknown>;
   seed: number;
   /** Which kernels to build (default both). */
-  kernels?: ('all' | 'split')[];
+  kernels?: ('all' | 'split' | 'rest')[];
+  /** Options of the rest-plane temporal accumulator of kernel C (`rest`). */
+  rest?: Partial<RestTemporalOptions>;
   /** The plane's history floor and variance clip (`emissionTemporal`). */
   alpha?: number;
   clip?: number;
@@ -50,6 +55,7 @@ export interface MediaRigOptions {
 export class MediaRig {
   readonly a?: RealtimePipelineSession;
   readonly b?: RealtimePipelineSession;
+  readonly c?: RealtimePipelineSession;
   readonly o!: MediaRigOptions;
   frames = 0;
   private rawSum: Float64Array | null = null;
@@ -61,7 +67,7 @@ export class MediaRig {
 
   static async create(o: MediaRigOptions): Promise<MediaRig> {
     const kernels = o.kernels ?? ['all', 'split'];
-    const mk = (split: boolean, share?: RealtimePipelineSession) =>
+    const mk = (split: boolean, share?: RealtimePipelineSession, rest = false) =>
       RealtimePipelineSession.create({
         scene: o.scene,
         width: o.width,
@@ -73,10 +79,12 @@ export class MediaRig {
         ...(share ? { shareDeviceWith: share } : {}),
         adapter: { ...o.media, seed: o.seed, ...(split && o.autoSplit ? {} : { frameMedia: split }) },
         ...(split && o.autoSplit ? {} : { emissionTemporal: split ? { alpha: o.alpha ?? 0.1, clip: o.clip ?? 0 } : false }),
+        ...(rest ? { restTemporal: o.rest ?? true } : {}),
       });
     const a = kernels.includes('all') ? await mk(false) : undefined;
     const b = kernels.includes('split') ? await mk(true, a) : undefined;
-    return new MediaRig({ a, b, o });
+    const c = kernels.includes('rest') ? await mk(true, a ?? b, true) : undefined;
+    return new MediaRig({ a, b, c, o });
   }
 
   /** A camera cut on the next frame (histories restart; the frame counter and the raw mean too). */
@@ -84,6 +92,7 @@ export class MediaRig {
     this.cutNext = true;
     this.a?.cutNext();
     this.b?.cutNext();
+    this.c?.cutNext();
   }
 
   /** One frame of every kernel at `camera` (denoised stage only; no upscaler). */
@@ -93,7 +102,7 @@ export class MediaRig {
       this.frames = 0;
       this.rawSum = null;
     }
-    for (const s of [this.a, this.b]) if (s) await s.frame(camera, { upscale: false });
+    for (const s of [this.a, this.b, this.c]) if (s) await s.frame(camera, { upscale: false });
     this.frames++;
     if (this.o.trackRaw && this.a) {
       const img = await readTextureRgba16f(this.a.device, this.a.arm.tex.raw);
@@ -103,13 +112,13 @@ export class MediaRig {
   }
 
   async device(): Promise<GPUDevice[]> {
-    return [this.a?.device, this.b?.device].filter((d): d is GPUDevice => !!d);
+    return [this.a?.device, this.b?.device, this.c?.device].filter((d): d is GPUDevice => !!d);
   }
 
   /** Stage images of the split kernel B for the bias hunt (V760): raw beauty, the raw emission plane, the temporal emission history, the denoised colour. */
-  async stages(): Promise<Record<'raw' | 'emission' | 'emissionTemporal' | 'denoised', MediaImg>> {
-    const s = this.b;
-    if (!s) throw new Error('stages: build the split kernel');
+  async stages(which: 'split' | 'rest' = 'split'): Promise<Record<'raw' | 'emission' | 'emissionTemporal' | 'denoised', MediaImg>> {
+    const s = which === 'rest' ? this.c : this.b;
+    if (!s) throw new Error(`stages: build the ${which} kernel`);
     const arm = s.arm as unknown as { tex: Record<string, GPUTexture>; emisHist?: [GPUTexture, GPUTexture]; emisIndex: number };
     const read = (t: GPUTexture) => readTextureRgba16f(s.device, t);
     const hist = arm.emisHist ? (arm.emisHist[arm.emisIndex] as GPUTexture) : (arm.tex.emission as GPUTexture);
@@ -124,7 +133,7 @@ export class MediaRig {
       for (let i = 0; i < data.length; i++) data[i] = (this.rawSum[i] as number) / this.frames;
       return { width: this.o.width, height: this.o.height, channels: 4, data };
     }
-    const session = arm === 'svgf-split' ? this.b : this.a;
+    const session = arm === 'svgf-split' ? this.b : arm === 'rest-temporal' ? this.c : this.a;
     if (!session) throw new Error(`arm ${arm}: its kernel was not built`);
     const stage: PipelineStage = arm === 'raw' ? 'raw' : 'denoised';
     return readTextureRgba16f(session.device, session.arm.stage(stage));
@@ -133,5 +142,6 @@ export class MediaRig {
   destroy(): void {
     this.a?.destroy();
     this.b?.destroy();
+    this.c?.destroy();
   }
 }

@@ -19,6 +19,7 @@ import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { PIPE_FAR } from './chain-math.ts';
 import { PipelineArm, type DenoiserKind, type OidnArmSettings, type PipelineSettings } from './chain.ts';
+import { RestTemporalArm, type RestTemporalOptions } from './rest-temporal.ts';
 
 export interface RealtimeSessionOptions {
   scene: SceneDesc;
@@ -45,6 +46,11 @@ export interface RealtimeSessionOptions {
   confidence?: PipelineSettings['confidence'];
   /** V7.4: temporal accumulation of the emission plane before it is added back (with `adapter.frameMedia`: the camera ray's single scattering). */
   emissionTemporal?: PipelineSettings['emissionTemporal'];
+  /**
+   * V890 (#27): replace SVGF by the rest-plane temporal accumulator (`rest-temporal.ts`: reprojected history + geometry-only a-trous blur, no luminance weight) for a
+   * `frameMedia` kernel. `true` = its defaults. Default off: the chain is unchanged (the built-in denoiser runs).
+   */
+  restTemporal?: Partial<RestTemporalOptions> | boolean;
   /** The P4.7 preview pipeline: maxDepth 4 and OIDN small every frame unless the options above say otherwise. */
   preview?: boolean;
   /** V7.4: run on the device of another session (textures of the two can then be combined, e.g. in a live split view). */
@@ -134,6 +140,7 @@ export class RealtimePipelineSession {
       ...(o.emissionTemporal !== undefined ? (o.emissionTemporal ? { emissionTemporal: o.emissionTemporal } : {}) : resolveIntegratorOptions(kernel.options.integrator ?? {}).frameMedia ? { emissionTemporal: {} } : {}),
     };
     const arm = await PipelineArm.create(device, ps, o.preview ? 'preview' : 'realtime');
+    if (o.restTemporal) arm.setArm(await RestTemporalArm.create(device, o.restTemporal === true ? {} : o.restTemporal));
     const session = new RealtimePipelineSession({ adapter, device, kernel, arm, options: { ...o }, limits });
     session.spp = Math.max(1, Math.round(o.spp ?? 1));
     return session;
