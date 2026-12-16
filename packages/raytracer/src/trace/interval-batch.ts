@@ -19,14 +19,15 @@
  * per ray from a PCG hash of ray index and seed). Semantics of the interval: see `interval.ts`.
  *
  * Group 0: the scene (bvh walk bindings, as `RtBatchTracer`). Group 1: this batch's IO (`rtIntervalEntries`). Group 2: the scene copy
- * (`shaded` only, `rtSceneCopyLayoutEntries`). Kernel text size: the shaded kernel is built with the module minified (the shade module
+ * (`shaded` only, `rtSceneCopyLayoutEntries`; textures built with `binding: 'table'` have no bindings there: `dispatch` sets the scene copy's resource table
+ * on the pass, P1.4c2b). Kernel text size: the shaded kernel is built with the module minified (the shade module
  * with the scene copy is over the ~50 KB DXC class otherwise).
  */
 import { traceSourceFormats, type TraceSceneBuffers } from '@pmndrs/bvh';
 import type { Caps } from '../caps/detect.ts';
 import { buildWgsl } from '../caps/wgsl.ts';
 import { DEFAULT_SCENE_PACKING, type SceneCopyPacking } from '../scene/constants.ts';
-import { rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, type SceneCopyBuffers } from '../scene/gpu.ts';
+import { rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtSetResourceTable, rtUsesResourceTable, type SceneCopyBuffers } from '../scene/gpu.ts';
 import { rtApplyScenePacking } from '../scene/scene-wgsl.ts';
 import type { SurfaceLayout } from './surface-table.ts';
 import type { TextureLayout } from '../scene/texture.ts';
@@ -448,6 +449,8 @@ export class RtIntervalTracer {
   private readonly sceneLayout: GPUBindGroupLayout;
   private readonly ioLayout: GPUBindGroupLayout;
   private readonly copyLayout: GPUBindGroupLayout | null;
+  /** The shaded kernel reads its textures through a resource table (`binding: 'table'`). */
+  private readonly table: boolean;
   private readonly argsPipeline: GPUComputePipeline | null;
   private readonly argsLayout: GPUBindGroupLayout | null;
   private readonly ring: GPUBuffer;
@@ -457,7 +460,7 @@ export class RtIntervalTracer {
   private readonly shapes = new Map<string, IntervalShape>();
   private readonly owned: GPUBuffer[] = [];
 
-  private constructor(device: GPUDevice, options: ResolvedIntervalOptions, format: ResolvedSceneFormat, label: string, bytes: number, parts: { pipeline: GPUComputePipeline; sceneLayout: GPUBindGroupLayout; ioLayout: GPUBindGroupLayout; copyLayout: GPUBindGroupLayout | null; argsPipeline: GPUComputePipeline | null; argsLayout: GPUBindGroupLayout | null }) {
+  private constructor(device: GPUDevice, options: ResolvedIntervalOptions, format: ResolvedSceneFormat, label: string, bytes: number, parts: { pipeline: GPUComputePipeline; sceneLayout: GPUBindGroupLayout; ioLayout: GPUBindGroupLayout; copyLayout: GPUBindGroupLayout | null; table: boolean; argsPipeline: GPUComputePipeline | null; argsLayout: GPUBindGroupLayout | null }) {
     this.device = device;
     this.options = options;
     this.format = format;
@@ -468,6 +471,7 @@ export class RtIntervalTracer {
     this.sceneLayout = parts.sceneLayout;
     this.ioLayout = parts.ioLayout;
     this.copyLayout = parts.copyLayout;
+    this.table = parts.table;
     this.argsPipeline = parts.argsPipeline;
     this.argsLayout = parts.argsLayout;
     this.ring = device.createBuffer({ label: `${label} params ring`, size: INTERVAL_RING_STRIDE * INTERVAL_RING_SLOTS, usage: UNIFORM | COPY_DST });
@@ -480,11 +484,11 @@ export class RtIntervalTracer {
     const sceneLayout = device.createBindGroupLayout({ label: `${label} scene`, entries: withBindings(rtWalkEntries(format)) });
     const ioLayout = device.createBindGroupLayout({ label: `${label} io`, entries: rtIntervalEntries(resolved) });
     const shaded = resolved.output === 'shaded';
-    if (options.scene?.textures?.binding === 'table') throw new Error("RtIntervalTracer: textures with binding 'table' (resource table) are not wired into the interval tracer; use binding 'arrays'");
+    const table = shaded && rtUsesResourceTable(options.scene?.textures);
     const copyLayout = shaded ? device.createBindGroupLayout({ label: `${label} scene copy`, entries: rtSceneCopyLayoutEntries(0, options.scene?.textures ?? undefined, options.scene?.packing ?? DEFAULT_SCENE_PACKING) }) : null;
     const code = rtIntervalKernelWgsl(caps, { ...options, ...resolved });
     const layouts = copyLayout ? [sceneLayout, ioLayout, copyLayout] : [sceneLayout, ioLayout];
-    const pipeline = await rtCreateComputePipelineAsync(device, { label, layout: device.createPipelineLayout({ bindGroupLayouts: layouts }), code, entryPoint: 'rtInterval' });
+    const pipeline = await rtCreateComputePipelineAsync(device, { label, layout: device.createPipelineLayout({ bindGroupLayouts: layouts, ...(table ? { usesResourceTable: true } : {}) } as GPUPipelineLayoutDescriptor), code, entryPoint: 'rtInterval' });
     let argsPipeline: GPUComputePipeline | null = null;
     let argsLayout: GPUBindGroupLayout | null = null;
     if (resolved.indirect) {
@@ -498,7 +502,7 @@ export class RtIntervalTracer {
       });
       argsPipeline = await rtCreateComputePipelineAsync(device, { label: `${label} args`, layout: device.createPipelineLayout({ bindGroupLayouts: [argsLayout] }), code: rtIntervalArgsKernelWgsl(caps, resolved), entryPoint: 'rtIntervalArgs' });
     }
-    return new RtIntervalTracer(device, resolved, format, label, code.length, { pipeline, sceneLayout, ioLayout, copyLayout, argsPipeline, argsLayout });
+    return new RtIntervalTracer(device, resolved, format, label, code.length, { pipeline, sceneLayout, ioLayout, copyLayout, table, argsPipeline, argsLayout });
   }
 
   /** Resets the uniform ring: call once per frame, before the first job of the frame's submit. */
@@ -566,7 +570,11 @@ export class RtIntervalTracer {
     pass.setBindGroup(1, shape.io, [offset]);
     if (shaded) {
       if (job.sceneCopy?.texturedEmitters) throw new Error('RtIntervalTracer: the scene copy has textured emitters (texturedEmitters), which only the pathtracer kernels render');
-      pass.setBindGroup(2, this.copyGroup(job.sceneCopy as SceneCopyBuffers));
+      const copy = job.sceneCopy as SceneCopyBuffers;
+      if (this.table !== rtUsesResourceTable(copy.textures?.layout)) throw new Error(`${this.label}: the kernel reads textures through ${this.table ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${copy.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
+      // P1.4c2b: the table is pass state; setting it again for each job of a shared pass is harmless.
+      if (this.table && copy.textures?.table) rtSetResourceTable(pass, copy.textures.table);
+      pass.setBindGroup(2, this.copyGroup(copy));
     }
     if (shape.args) {
       pass.dispatchWorkgroupsIndirect(shape.args.buffer, 0);

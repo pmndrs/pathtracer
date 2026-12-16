@@ -15,8 +15,8 @@
  * The params uniform is a ring of dynamic-offset slots like the megakernel's, with one record per depth iteration
  * (`PTWF_PARAM_SLOTS`; `maxPassesPerEncode()` says how many sample passes fit in one `encode`).
  */
-import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings } from '@pmndrs/raytracer';
-import type { BlueNoiseTexture, Caps, RtTripLog, RtWgslBuild, SceneCopyBuffers } from '@pmndrs/raytracer';
+import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
+import type { BlueNoiseTexture, Caps, RtResourceTable, RtTripLog, RtWgslBuild, SceneCopyBuffers } from '@pmndrs/raytracer';
 import { ptDecodeTripLog, ptMergeTripLogs } from '../integrator/trip-log.ts';
 import { ptFuzzTableF32 } from '../bsdf/fuzz.ts';
 import { PT_LAYER_CORR_BINDING, ptLayerCorrCreateTexture, ptLayerCorrLayoutEntry, ptLayerCorrNeedsTexture } from '../bsdf/layered-correction.ts';
@@ -348,6 +348,8 @@ export class PtWavefront {
   private slot = 0;
   private walkGroup: GPUBindGroup | null = null;
   private sceneGroup: GPUBindGroup | null = null;
+  /** The scene copy's texture table (`binding: 'table'`, P1.4c2b), set on every compute pass the kernels record. */
+  private textureTable: RtResourceTable | null = null;
   private ioGroups: Record<PtwfKernel, GPUBindGroup> | null = null;
   private emptyGroup: GPUBindGroup | null = null;
   private argsGroup: GPUBindGroup | null = null;
@@ -423,7 +425,6 @@ export class PtWavefront {
     const specTable = resolved.spectral ? (options.spectralTable ?? defaultRgb2SpecTable(resolved.spectral.res)) : null;
     if (resolved.spectral && specTable && specTable.res !== resolved.spectral.res) throw new Error(`PtWavefront: integrator.spectral.res is ${resolved.spectral.res} but the spectral table has res ${specTable.res} (pass \`spectral: { res: ${specTable.res} }\`)`);
     if (extra.blueNoise) validateBlueNoise(options.blueNoise);
-    if (options.textures?.binding === 'table') throw new Error("PtWavefront: textures with binding 'table' (resource table, P1.4c2) run on the megakernel only for now; build the textures with binding 'arrays'");
     device.pushErrorScope('validation');
     // One layout per kernel with only the buffers it declares: a shared layout would bind 3 (walk) + 2 (scene) + 7 buffers and pass the
     // 10-storage-buffers-per-stage limit of Apple GPUs (Chrome/Metal). A kernel that has no walk (or no scene) gets an empty group there.
@@ -443,8 +444,11 @@ export class PtWavefront {
       : null;
     const scenePerKernel = Object.fromEntries([...PTWF_KERNELS, ...PTWF_EXTRA_KERNELS].map((k) => [k, usesScene(k, options.integrator, options.textures)])) as Record<PtwfKernel, boolean>;
     const layouts = { hooks, hooksRadiance: radianceHooks, empty, walk, scene, io, args: argsLayout, scene_: scenePerKernel };
+    // P1.4c2b: with `binding: 'table'` the scene layout has no texture bindings; every kernel that binds the scene copy (shade, and intersect / shadow with alpha MASK, V-buffer or
+    // forced NEE) reads its textures through the pass's resource table, so its pipeline layout says `usesResourceTable`. The other kernels keep their layouts.
+    const tableLayout = rtUsesResourceTable(options.textures);
     const pipelineLayout = (k: PtwfKernel): GPUPipelineLayout =>
-      device.createPipelineLayout({ label: `${label} ${k}`, bindGroupLayouts: [USES_WALK[k] ? walk : empty, scenePerKernel[k] ? scene : empty, io[k], ...(k === 'args' ? [argsLayout] : []), ...(k === 'shade' && hooks ? [hooks] : []), ...(k === 'shadow' && radianceHooks ? [radianceHooks] : [])] });
+      device.createPipelineLayout({ label: `${label} ${k}`, bindGroupLayouts: [USES_WALK[k] ? walk : empty, scenePerKernel[k] ? scene : empty, io[k], ...(k === 'args' ? [argsLayout] : []), ...(k === 'shade' && hooks ? [hooks] : []), ...(k === 'shadow' && radianceHooks ? [radianceHooks] : [])], ...(tableLayout && scenePerKernel[k] ? { usesResourceTable: true } : {}) } as GPUPipelineLayoutDescriptor);
     const pipelineLayouts = Object.fromEntries([...PTWF_KERNELS, ...PTWF_EXTRA_KERNELS].map((k) => [k, pipelineLayout(k)])) as Record<PtwfKernel, GPUPipelineLayout>;
     const layoutError = await device.popErrorScope();
     if (layoutError) throw new Error(`PtWavefront: invalid bind group / pipeline layout: ${layoutError.message}${scenePackingChunks(options.scenePacking ?? DEFAULT_SCENE_PACKING) > 0 ? ` (the scene copy is chunked, '${options.scenePacking}': ${sceneCopyStorageBuffers(options.scenePacking)} storage buffers; fewer, larger chunks, or ask chooseSceneCopyPacking with otherStorageBuffers / stageLimit)` : ''}`);
@@ -501,6 +505,8 @@ export class PtWavefront {
     if (!!this.options.textures !== !!scene.textures) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures ? 'with' : 'without'} textures but the scene copy has ${scene.textures ? 'some' : 'none'}`);
     if (scene.texturedEmitters && !resolveIntegratorOptions({ ...this.options.integrator, ...(this.options.textures ? { textures: true } : {}) }).texturedEmitters) throw new Error('PtWavefront.setScene: the scene copy has textured emitters but the kernel was built without integrator.texturedEmitters (it would read their light radiance as a constant)');
     if (!!this.options.textures?.ext !== !!scene.textures?.layout.ext) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures?.ext ? 'with' : 'without'} the extension texture maps (TextureLayout.ext) but the scene copy has ${scene.textures?.layout.ext ? 'some' : 'none'}`);
+    if (rtUsesResourceTable(this.options.textures) !== rtUsesResourceTable(scene.textures?.layout)) throw new Error(`PtWavefront.setScene: the kernels read textures through ${rtUsesResourceTable(this.options.textures) ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${scene.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
+    this.textureTable = scene.textures?.table ?? null;
     this.walkGroup = this.device.createBindGroup({ label: 'ptwf walk', layout: this.layouts.walk, entries: rtSceneBindGroupEntries(trace) });
     this.sceneGroup = this.device.createBindGroup({ label: 'ptwf scene', layout: this.layouts.scene, entries: rtSceneCopyBindGroupEntries(scene) });
   }
@@ -828,9 +834,13 @@ export class PtWavefront {
       if (!timer) return;
       if (open) pass.end();
       pass = encoder.beginComputePass({ label: `ptwf ${kind}`, timestampWrites: timer.next(kind) });
+      if (this.textureTable) rtSetResourceTable(pass, this.textureTable);
       open = true;
     };
-    if (!timer) pass = encoder.beginComputePass({ label: 'ptwf samples', timestampWrites });
+    if (!timer) {
+      pass = encoder.beginComputePass({ label: 'ptwf samples', timestampWrites });
+      if (this.textureTable) rtSetResourceTable(pass, this.textureTable);
+    }
     const gx = Math.ceil(this.width / 8);
     let gy = Math.ceil(this.height / 8);
     let offset = 0;
@@ -952,9 +962,13 @@ export class PtWavefront {
       if (!timer) return;
       if (open) pass.end();
       pass = encoder.beginComputePass({ label: `ptwf ${kind}`, timestampWrites: timer.next(kind) });
+      if (this.textureTable) rtSetResourceTable(pass, this.textureTable);
       open = true;
     };
-    if (!timer) pass = encoder.beginComputePass({ label: 'ptwf refill', timestampWrites });
+    if (!timer) {
+      pass = encoder.beginComputePass({ label: 'ptwf refill', timestampWrites });
+      if (this.textureTable) rtSetResourceTable(pass, this.textureTable);
+    }
     const use = (kernel: PtwfKernel, offset: number, kind: string = kernel): void => {
       phase(kind);
       pass.setPipeline(this.pipelines[kernel]);

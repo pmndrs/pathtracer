@@ -7,13 +7,19 @@
  * wo on both sides), black. Tolerance: |gpu - cpu| <= tol * max(|gpu|, |cpu|) + abs for f and pdf, direction 1e-3 abs.
  * A flag mismatch (u at a Fresnel decision boundary, grazing TIR) is counted, not compared, and must stay under 0.5 %.
  *
- * Args: cases=3000 (per configuration), tol=5e-3
+ * Sampled values off by more than tol are accepted only as RIM PRECISION (#31 finding 2): u on the rim of the VNDF disk (u0 >= 0.98), error <= rimrel,
+ * and the case's own lobe passes the distribution test of `bsdf-chi2.ts` (GPU samples vs the TS pdf, chi-square p >= pmin, albedo z < 4); they are counted
+ * (`*_sample_rim_precision`, limit rimlimit x compared) and listed in notes. `check=chi2` runs the distribution test on the narrow lobes of #31, the tangent
+ * threshold, controls and a negative control (must be rejected), plus a GPU sin / cos / sqrt probe.
+ *
+ * Args: cases=3000 (per configuration), tol=5e-3, check=values|chi2, chi2n=2097152, chi2seed, pmin=1e-3, rimrel=0.05, rimlimit=1e-3
  */
 
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { PT_BSDF_BLACK, PT_BSDF_CONDUCTOR, PT_BSDF_DIELECTRIC, PT_BSDF_DIFFTRANS, PT_BSDF_DIFFUSE, ptBsdfEval, ptBsdfSample, type PtBsdfOptions, type PtBsdfParams, type PtVec3 } from '../../packages/pathtracer/src/bsdf/bsdf.ts';
 import { ptBsdfWgsl } from '../../packages/pathtracer/src/bsdf/bsdf-wgsl.ts';
+import { defaultChi2Lobes, gpuChi2, trigProbe, type Chi2Lobe, type Chi2Result, type Chi2Settings } from './bsdf-chi2.ts';
 
 const IN_STRIDE = 24;
 const OUT_STRIDE = 16;
@@ -82,7 +88,7 @@ function unit(rand: () => number, upperOnly: boolean): PtVec3 {
   return [f32(v[0] / l), f32(v[1] / l), f32(v[2] / l)];
 }
 
-function makeCases(n: number, seed: number, diffTrans = false): Case[] {
+function makeCases(n: number, seed: number, diffTrans = false, diffRough = false): Case[] {
   const rand = rng(seed);
   const cases: Case[] = [];
   for (let i = 0; i < n; i++) {
@@ -90,6 +96,12 @@ function makeCases(n: number, seed: number, diffTrans = false): Case[] {
     const a = ROUGH_ALPHA[Math.floor(rand() * ROUGH_ALPHA.length)] as number;
     const aniso = rand() < 0.2;
     const alpha: [number, number] = aniso ? [f32(a), f32(Math.max(0.05, a * (0.3 + rand())))] : [f32(a), f32(a)];
+    // S12 (V840): a Lambert with alpha.x > 0 is the EON rough diffuse in the TS twin, but WGSL compiles it only with `diffRough`.
+    // Without the option the diffuse cases are plain Lambert (alpha 0); the random stream is unchanged.
+    if (kind === PT_BSDF_DIFFUSE && !diffRough) {
+      alpha[0] = 0;
+      alpha[1] = 0;
+    }
     const p: PtBsdfParams = {
       kind,
       reflectance: [f32(rand()), f32(rand()), f32(rand())],
@@ -127,14 +139,28 @@ interface Stats {
   failedSamples: number;
   basisSkips: number;
   firstBad: string[];
+  /** sampled values off by more than tol, with the case they belong to (classified after the run) */
+  sampleMismatches: SampleMismatch[];
 }
+
+interface SampleMismatch {
+  index: number;
+  what: string;
+  rel: number;
+  /** u lands on the rim of the VNDF disk (standard: u0 >= RIM_U) / cap (u1 >= RIM_U), where pz -> 0 amplifies GPU sin / cos error */
+  rim: boolean;
+  text: string;
+}
+
+/** Rim of the sampler's disk: r = sqrt(u0) >= 0.99. There pz^2 = 1 - px^2 - py^2 is ~1e-2 and an absolute sin / cos error of the GPU is amplified ~100x. */
+const RIM_U = 0.98;
 
 function rel(a: number, b: number, abs: number): number {
   return Math.abs(a - b) / (Math.max(Math.abs(a), Math.abs(b)) + abs / 1);
 }
 
 function compare(cases: Case[], out: Float32Array, options: PtBsdfOptions, tol: number): Stats {
-  const st: Stats = { evalCompared: 0, evalBad: 0, evalMaxRel: 0, sampleCompared: 0, sampleBad: 0, sampleMaxRel: 0, flagMismatch: 0, nonFinite: 0, failedSamples: 0, basisSkips: 0, firstBad: [] };
+  const st: Stats = { evalCompared: 0, evalBad: 0, evalMaxRel: 0, sampleCompared: 0, sampleBad: 0, sampleMaxRel: 0, flagMismatch: 0, nonFinite: 0, failedSamples: 0, basisSkips: 0, firstBad: [], sampleMismatches: [] };
   const note = (m: string) => {
     if (st.firstBad.length < 8) st.firstBad.push(m);
   };
@@ -198,7 +224,9 @@ function compare(cases: Case[], out: Float32Array, options: PtBsdfOptions, tol: 
       if (r > st.sampleMaxRel) st.sampleMaxRel = r;
       if (r > tol) {
         st.sampleBad++;
-        note(`sample ${what} case ${i} kind ${c.p.kind} alpha ${c.p.alpha} wo ${c.wo} u ${c.u} flags ${s.flags}: gpu ${gv} cpu ${cv}`);
+        const text = `sample ${what} case ${i} kind ${c.p.kind} alpha ${c.p.alpha} ior ${c.p.ior} wo ${c.wo} u ${c.u} flags ${s.flags}: gpu ${gv} cpu ${cv} (rel ${r.toPrecision(3)})`;
+        const rim = c.p.kind !== PT_BSDF_DIFFUSE && c.p.kind !== PT_BSDF_DIFFTRANS && (options.vndf === 'cap' ? c.u[2] : c.u[1]) >= RIM_U;
+        st.sampleMismatches.push({ index: i, what, rel: r, rim, text });
       }
     }
   });
@@ -212,6 +240,13 @@ try {
   const args = getArgs();
   const count = numberArg(args, 'cases', 3000);
   const tol = numberArg(args, 'tol', 5e-3);
+  const check = args.check ?? 'values';
+  if (check !== 'values' && check !== 'chi2') throw new Error(`check=${check}: expected values or chi2`);
+  const chi2N = numberArg(args, 'chi2n', 1 << 21);
+  const chi2Seed = numberArg(args, 'chi2seed', 0x5eed31);
+  const pMin = numberArg(args, 'pmin', 1e-3);
+  const rimRelMax = numberArg(args, 'rimrel', 0.05);
+  const rimLimit = numberArg(args, 'rimlimit', 1e-3);
 
   if (!navigator.gpu) throw new Error('navigator.gpu is undefined: no WebGPU in this browser.');
   const adapter = await navigator.gpu.requestAdapter();
@@ -227,13 +262,43 @@ try {
     { name: 'standard-turquin', options: { vndf: 'standard', transport: 'radiance', msCompensation: 'turquin' } },
     // P2.29: the diffuse-transmission lobe (kind 6) is compiled only with the option; its cases mix it with Lambert, a dielectric and black.
     { name: 'difftrans', options: { vndf: 'standard', transport: 'radiance', diffTrans: true } },
+    // S12 (V840): the EON rough diffuse (a Lambert with alpha.x > 0) is compiled only with `diffRough`.
+    { name: 'diffrough', options: { vndf: 'standard', transport: 'radiance', diffRough: true } },
   ];
   const metrics: Record<string, number> = {};
   const problems: string[] = [];
+  const problemsRim: string[] = [];
   let seed = 20261114;
+  const pipelines = new Map<string, GPUComputePipeline>();
+  const notes: Record<string, unknown> = { kind: 'correctness only, no timing' };
+  const chi2Rows: Chi2Result[] = [];
+  const chi2Settings: Chi2Settings = { n: chi2N, seed: chi2Seed };
+  const chi2Metrics = (r: Chi2Result) => {
+    const k = `chi2_${r.name.replace(/[^A-Za-z0-9]+/g, '_')}`;
+    metrics[`${k}_gpu_chi2_dof`] = r.gpu.stat / r.gpu.dof;
+    metrics[`${k}_gpu_p`] = r.gpu.p;
+    if (r.cpu) {
+      metrics[`${k}_cpu_chi2_dof`] = r.cpu.stat / r.cpu.dof;
+      metrics[`${k}_cpu_p`] = r.cpu.p;
+    }
+    metrics[`${k}_dof`] = r.gpu.dof;
+    metrics[`${k}_albedo_z`] = r.albedoZ;
+    metrics[`${k}_gpu_mean_g`] = r.gpu.mean[1];
+    metrics[`${k}_albedo_g`] = r.albedo[1];
+    metrics[`${k}_pdf_twin_p99`] = r.pdfTwin[1];
+    metrics[`${k}_pdf_self_p99`] = r.pdfSelf[1];
+    chi2Rows.push(r);
+  };
+  // The GPU must match the TS pdf (p >= pmin), or at least be no worse than the TS twin's own sampler in the same bins: pbrt-v4's standard VNDF
+  // sampler uses t1 = (1, 0, 0) for wh.z >= 0.99999 although wh is not exactly +z there (a non-orthogonal frame), a real but tiny distribution
+  // error that the CPU twin shares (chi2/dof 1.21-1.23 at 16M samples for wh.z = 0.999995, p ~1e-9; 1.00 at wh.z = 0.9999).
+  const chi2Ok = (r: Chi2Result) => r.albedoZ < 4 && (r.gpu.p >= pMin || (r.cpu !== null && r.gpu.stat / r.gpu.dof <= r.cpu.stat / r.cpu.dof + 4 * Math.sqrt(2 / r.gpu.dof)));
+  const configCases = new Map<string, Case[]>();
 
   for (const config of configs) {
-    const cases = makeCases(count, seed++, config.options.diffTrans === true);
+    const cases = makeCases(count, seed++, config.options.diffTrans === true, config.options.diffRough === true);
+    configCases.set(config.name, cases);
+    if (check === 'chi2') continue;
     const input = pack(cases);
     const inBuf = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(inBuf, 0, input);
@@ -276,15 +341,83 @@ try {
     metrics[`${key}_basis_skips`] = st.basisSkips;
     if (st.nonFinite > 0) problems.push(`${config.name}: ${st.nonFinite} non-finite outputs`);
     if (st.evalBad > 0) problems.push(`${config.name}: ${st.evalBad}/${st.evalCompared} eval values off by more than ${tol}`);
-    if (st.sampleBad > 0) problems.push(`${config.name}: ${st.sampleBad}/${st.sampleCompared} sample values off by more than ${tol}`);
+    // #31 finding 2: a sampled value off by more than tol is accepted ONLY as rim precision: u on the rim of the sampler's disk
+    // (where GPU sin / cos error is amplified), a bounded error, and the case's own lobe passes the GPU distribution test (chi-square
+    // over lobe-centred bins against the TS twin's pdf, and E[f cos / pdf] = albedo). Counted and listed, never hidden.
+    let rimOk = 0;
+    const unexplained: SampleMismatch[] = [];
+    const tested = new Map<number, Chi2Result>();
+    for (const m of st.sampleMismatches) {
+      if (!m.rim || m.rel > rimRelMax) {
+        unexplained.push(m);
+        continue;
+      }
+      let r = tested.get(m.index);
+      if (!r) {
+        const c = cases[m.index] as Case;
+        r = await gpuChi2(device, { name: `${config.name}-case${m.index}`, p: c.p, wo: c.wo, options: config.options }, chi2Settings, pipelines);
+        tested.set(m.index, r);
+        chi2Metrics(r);
+      }
+      if (chi2Ok(r)) {
+        rimOk++;
+        problemsRim.push(`${m.text}; lobe chi2/dof ${(r.gpu.stat / r.gpu.dof).toFixed(3)} p ${r.gpu.p.toPrecision(3)}, albedo z ${r.albedoZ.toFixed(2)}`);
+      } else unexplained.push(m);
+    }
+    metrics[`${key}_sample_rim_precision`] = rimOk;
+    if (rimOk > Math.max(1, st.sampleCompared * rimLimit)) problems.push(`${config.name}: ${rimOk} rim-precision values (limit ${Math.max(1, st.sampleCompared * rimLimit)})`);
+    if (unexplained.length > 0) {
+      problems.push(`${config.name}: ${unexplained.length}/${st.sampleCompared} sample values off by more than ${tol}${rimOk > 0 ? ` (plus ${rimOk} classified rim precision)` : ''}`);
+      for (const m of unexplained.slice(0, 8)) problems.push(`  ${m.text}${tested.has(m.index) ? ` [lobe distribution FAILED: chi2/dof ${((tested.get(m.index) as Chi2Result).gpu.stat / (tested.get(m.index) as Chi2Result).gpu.dof).toFixed(3)} p ${(tested.get(m.index) as Chi2Result).gpu.p.toPrecision(3)} albedo z ${(tested.get(m.index) as Chi2Result).albedoZ.toFixed(2)}]` : ''}`);
+    }
     if (st.flagMismatch > count * 0.005) problems.push(`${config.name}: ${st.flagMismatch} flag mismatches (limit ${count * 0.005})`);
     for (const m of st.firstBad) problems.push(`  ${m}`);
   }
 
+  if (check === 'chi2') {
+    const probe = await trigProbe(device, 1 << 20);
+    metrics.trig_sin_max_abs = probe.sinMaxAbs;
+    metrics.trig_cos_max_abs = probe.cosMaxAbs;
+    metrics.trig_sincos_p99_abs = probe.sinP99;
+    metrics.trig_sqrt_max_rel = probe.sqrtMaxRel;
+    notes.trig = probe;
+    const std = configCases.get('standard-radiance') as Case[];
+    const lobes: Chi2Lobe[] = defaultChi2Lobes();
+    // The two cases of the Intel UHD mismatches (W17, #31 finding 2) at the default seed and case count.
+    for (const i of [2676, 2979]) {
+      const c = std[i];
+      if (c) lobes.push({ name: `standard-radiance-case${i}`, p: c.p, wo: c.wo, options: configs[0]?.options as PtBsdfOptions });
+    }
+    for (const lobe of lobes) {
+      const r = await gpuChi2(device, lobe, chi2Settings, pipelines);
+      chi2Metrics(r);
+      const negative = lobe.pdfParams !== undefined;
+      if (negative ? r.gpu.p > 1e-6 : !chi2Ok(r)) problems.push(`${r.name}: ${negative ? 'negative control NOT rejected' : 'distribution test failed'}: chi2/dof ${(r.gpu.stat / r.gpu.dof).toFixed(3)} (dof ${r.gpu.dof}) p ${r.gpu.p.toPrecision(3)}, albedo z ${r.albedoZ.toFixed(2)}`);
+    }
+  }
+  notes.chi2 = chi2Rows.map((r) => ({
+    lobe: r.name,
+    n: r.n,
+    dof: r.gpu.dof,
+    gpu: `chi2/dof ${(r.gpu.stat / r.gpu.dof).toFixed(3)} p ${r.gpu.p.toPrecision(3)} maxZ ${r.gpu.maxZ.toFixed(2)} fail ${r.gpu.failures}`,
+    cpu: r.cpu ? `chi2/dof ${(r.cpu.stat / r.cpu.dof).toFixed(3)} p ${r.cpu.p.toPrecision(3)} maxZ ${r.cpu.maxZ.toFixed(2)} fail ${r.cpu.failures}` : 'n/a',
+    expectedFailures: Number(r.expectedFailures.toFixed(1)),
+    albedo: r.albedo.map((x) => Number(x.toPrecision(6))),
+    gpuMean: r.gpu.mean.map((x) => Number(x.toPrecision(6))),
+    gpuSe: r.gpu.se.map((x) => Number(x.toPrecision(3))),
+    cpuMean: r.cpu ? r.cpu.mean.map((x) => Number(x.toPrecision(6))) : null,
+    albedoZ: Number(r.albedoZ.toFixed(2)),
+    pdfSelf: r.pdfSelf.map((x) => Number(x.toPrecision(3))),
+    pdfTwin: r.pdfTwin.map((x) => Number(x.toPrecision(3))),
+  }));
+  if (problemsRim.length > 0) notes.rimPrecision = problemsRim;
+  for (const row of notes.chi2 as unknown[]) console.log(`chi2 ${JSON.stringify(row)}`);
+  for (const m of problemsRim) console.log(`rim precision: ${m}`);
+
   await drainDevice(device);
   if (problems.length > 0) throw new Error(`GPU BSDF differs from the TS twin:\n${problems.join('\n')}`);
   reportResult(
-    { renderer: 'bsdf-check', config: { cases: count, tol, configs: configs.map((c) => c.name) }, metrics, valid: true, notes: { kind: 'correctness only, no timing' } },
+    { renderer: 'bsdf-check', config: { cases: count, tol, check, chi2N, configs: configs.map((c) => c.name) }, metrics, valid: true, notes },
     { adapter: adapterSummary, deviceErrors },
   );
 } catch (error) {

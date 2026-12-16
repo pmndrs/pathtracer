@@ -18,11 +18,17 @@
  *   `setResourceTable`). Metal takes tables in render passes, so this is the real-GPU check of divergent indices on a Mac:
  *   `--args check=fragment` without SwiftShader.
  * check=render: the `pt-megakernel` adapter renders each scene with `pt_tex_binding` arrays and table; images must be per-pixel identical.
+ *   `schedulers=megakernel,wavefront,wavefront-lod,wavefront-refill` (default all four, P1.4c2b): the same pair on the wavefront (plain; R1 `materialLod: 'secondary'`
+ *   = the `shadeSecondary` kernel; `refill: 'batch'` = the refill pass), same seed. Optional `megakernel-restir`, `wavefront-restir` (ReSTIR DI passes; tex-checker only). On tex-mask the wavefront's intersect and shadow kernels read the table too (alpha MASK).
+ *   Metric keys: `<scene>_pixels_differing` (megakernel, as before) and `<scene>_<scheduler>_pixels_differing`.
+ * check=interval: `RtIntervalTracer` with `output: 'shaded'` (rtShade reads the base colour texture) on the adapter's scene copy, arrays vs table, probes around the
+ *   camera (`ivProbes=16 ivDirs=64 ivMode=lambert`); results must be bit-identical (P1.4c2b). `RtBatchTracer` has no scene copy (no texture path).
  */
 import {
+  RtIntervalTracer, intervalRayCount, intervalResultBytes, sceneFormatOf, type RtShadeMode,
   detectCaps, packTextureSlot, requestDeviceForCaps, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtSetResourceTable,
   rtTextureTableEnable, rtTexturesWgsl, rtUsesResourceTable, sampleSceneTexture, textureLayoutOf, uploadSceneTextures, buildSceneTextures,
-  type Caps, type SceneCopyBuffers, type SceneTextures, type TextureInput, type TextureOptions,
+  type Caps, type SceneCopyBuffers, type SceneCopyPacking, type SceneTextures, type TextureInput, type TextureOptions,
 } from '@pmndrs/raytracer';
 import { getArgs, numberArg, reportError, reportResult, summarizeAdapter, uploadImage, watchDevice } from '../runner/page-client.ts';
 import type { AdapterSummary } from '../runner/contract.ts';
@@ -514,37 +520,134 @@ async function fragmentCheck(device: GPUDevice, caps: Caps, args: Record<string,
   notes['fragment'] = { width: FRAG_W, height, binding: 'beginRenderPass({ resourceTable })' };
 }
 
+type RenderScheduler = 'megakernel' | 'wavefront' | 'wavefront-lod' | 'wavefront-refill' | 'megakernel-restir' | 'wavefront-restir';
+const SCHEDULER_SETTINGS: Record<RenderScheduler, object> = {
+  megakernel: {},
+  wavefront: { scheduler: 'wavefront' },
+  // R1: from depth 1 on the reduced-material `shadeSecondary` kernel (its pipeline shares the shade kernel's layout)
+  'wavefront-lod': { scheduler: 'wavefront', materialLod: 'secondary', materialLodDepth: 1 },
+  // refill: the dispatches go through `encodeIterations` (its own pass) and `finish`
+  'wavefront-refill': { scheduler: 'wavefront', refill: 'batch' },
+  // ReSTIR DI (not in the default list; no alpha MASK, so tex-checker only): the reservoir passes read the textures through the same pass's table (their layout says so since P1.4c2b)
+  'megakernel-restir': { restir: { bias: 'unbiased' } },
+  'wavefront-restir': { scheduler: 'wavefront', restir: { bias: 'unbiased' } },
+};
+
+function sceneAt(name: string, size: number) {
+  const desc = getScene(name);
+  return size > 0 && !desc.meshes.some((m) => m.geometry.type === 'file') ? { ...desc, film: { ...desc.film, width: size, height: Math.round((size * desc.film.height) / desc.film.width) } } : desc;
+}
+
 async function renderCheck(args: Record<string, string>, metrics: Record<string, number>, notes: Record<string, unknown>, issues: string[], findings: string[]): Promise<void> {
   const scenes = (args['scenes'] ?? 'tex-checker,tex-mask').split(',').filter(Boolean);
   const spp = numberArg(args, 'spp', 4);
   const size = numberArg(args, 'size', 0);
+  const schedulers = (args['schedulers'] ?? 'megakernel,wavefront,wavefront-lod,wavefront-refill').split(',').filter(Boolean) as RenderScheduler[];
+  for (const s of schedulers) if (!(s in SCHEDULER_SETTINGS)) throw new Error(`bindless-check: unknown scheduler '${s}' (${Object.keys(SCHEDULER_SETTINGS).join(', ')})`);
   for (const name of scenes) {
-    const desc = getScene(name);
-    const scene = size > 0 && !desc.meshes.some((m) => m.geometry.type === 'file') ? { ...desc, film: { ...desc.film, width: size, height: Math.round((size * desc.film.height) / desc.film.width) } } : desc;
-    const images: Record<string, Float32Array> = {};
-    const bindings = (args['bindings'] ?? 'arrays,table').split(',') as Array<'arrays' | 'table'>;
-    for (const binding of bindings) {
-      // `mips=cpu`: every level built on the CPU (the lookup check's setting); default GPU mips (D34) write levels 1+ in their own pass first.
-      const adapter = new PtMegakernelAdapter({ textureBinding: binding, seed: 1, ...(args['mips'] === 'cpu' ? { mips: 'cpu' as const } : {}) });
+    const scene = sceneAt(name, size);
+    notes[`${name}_film`] = `${scene.film.width}x${scene.film.height}, ${spp} spp`;
+    for (const sched of schedulers) {
+      const tag = sched === 'megakernel' ? name : `${name}_${sched}`;
+      const images: Record<string, Float32Array> = {};
+      const bindings = (args['bindings'] ?? 'arrays,table').split(',') as Array<'arrays' | 'table'>;
+      for (const binding of bindings) {
+        // `mips=cpu`: every level built on the CPU (the lookup check's setting); default GPU mips (D34) write levels 1+ in their own pass first.
+        const adapter = new PtMegakernelAdapter({ textureBinding: binding, seed: 1, ...SCHEDULER_SETTINGS[sched], ...(args['mips'] === 'cpu' ? { mips: 'cpu' as const } : {}) });
+        await adapter.load(scene);
+        // P1.4c2b: a table insert or a pipeline layout without `usesResourceTable` fails as a validation error, not at the call: scope the render.
+        const device = adapter.gpuContext?.device;
+        device?.pushErrorScope('validation');
+        const result = await adapter.render({ spp });
+        const err = await device?.popErrorScope();
+        if (err) issues.push(`${tag} ${binding}: validation error: ${err.message}`);
+        images[binding] = result.image.data;
+        // `upload=1`: PFMs for a CPU comparison across runs (SwiftShader loses its instance on a second megakernel adapter in one page).
+        if (args['upload'] === '1') await uploadImage(`${tag}-${binding}`, { width: result.image.width, height: result.image.height, channels: result.image.channels, data: result.image.data });
+        metrics[`${tag}_${binding}_ms_per_spp`] = result.timings.wallMs / spp;
+        if (sched.startsWith('wavefront')) {
+          metrics[`${tag}_${binding}_kernel_bytes`] = result.stats?.['kernel_bytes'] ?? 0;
+          // the adapter really ran the wavefront (it reports its layer count only then)
+          if (result.stats?.['wf_layers'] === undefined) issues.push(`${tag} ${binding}: the adapter did not run the wavefront`);
+        }
+        adapter.dispose();
+      }
+      if (!images['arrays'] || !images['table']) continue;
+      const c = compare(images['arrays']!, images['table']!);
+      let sum = 0;
+      let nonFinite = 0;
+      for (let i = 0; i < images['arrays']!.length; i += 4) {
+        sum += images['arrays']![i]! + images['arrays']![i + 1]! + images['arrays']![i + 2]!;
+        for (let k = 0; k < 4; k++) if (!Number.isFinite(images['arrays']![i + k]!) !== !Number.isFinite(images['table']![i + k]!)) nonFinite++;
+      }
+      metrics[`${tag}_pixels_differing`] = c.differing + nonFinite;
+      metrics[`${tag}_max_abs`] = c.maxAbs;
+      metrics[`${tag}_mean`] = sum / (images['arrays']!.length / 4) / 3;
+      // A megakernel's texture index is divergent: a device that breaks divergent indices (lookup findings) breaks this too.
+      if (c.differing || nonFinite) (args['renderStrict'] === '0' ? findings : issues).push(`${tag}: table image differs from arrays in ${c.differing + nonFinite} pixels (max ${c.maxAbs})`);
+    }
+  }
+}
+
+/** P1.4c2b: the interval tracer's shaded output (rtShade samples the textures) with the scene copy built for arrays and for the table; bit-identical results required. */
+async function intervalCheck(args: Record<string, string>, metrics: Record<string, number>, notes: Record<string, unknown>, issues: string[], findings: string[]): Promise<void> {
+  const scenes = (args['scenes'] ?? 'tex-checker,tex-mask').split(',').filter(Boolean);
+  const probes = numberArg(args, 'ivProbes', 16);
+  const dirs = numberArg(args, 'ivDirs', 64);
+  const mode = (args['ivMode'] ?? 'lambert') as RtShadeMode;
+  const rays = intervalRayCount('probes', probes, dirs);
+  for (const name of scenes) {
+    const scene = sceneAt(name, numberArg(args, 'size', 0));
+    const results: Record<string, Float32Array> = {};
+    for (const binding of ['arrays', 'table'] as const) {
+      const adapter = new PtMegakernelAdapter({ textureBinding: binding, seed: 1 });
       await adapter.load(scene);
-      const result = await adapter.render({ spp });
-      images[binding] = result.image.data;
-      // `upload=1`: PFMs for a CPU comparison across runs (SwiftShader loses its instance on a second megakernel adapter in one page).
-      if (args['upload'] === '1') await uploadImage(`${name}-${binding}`, { width: result.image.width, height: result.image.height, channels: result.image.channels, data: result.image.data });
-      metrics[`${name}_${binding}_ms_per_spp`] = result.timings.wallMs / spp;
+      const device = adapter.gpuContext?.device;
+      if (!device) throw new Error('bindless-check: adapter has no device after load');
+      const { caps, copy, trace, sceneBuffers } = adapter.debug;
+      device.pushErrorScope('validation');
+      const tracer = await RtIntervalTracer.create(device, caps, { ...sceneFormatOf(trace), source: 'probes', output: 'shaded', shadeMode: mode, scene: { layout: copy.layout, textures: sceneBuffers.textures?.layout ?? null, packing: sceneBuffers.packing as SceneCopyPacking }, label: `bindless ${name} ${binding}` });
+      // Probes on a small grid around the camera, every one a full sphere of directions: the hits cover the scene's textured surfaces from the camera's side.
+      const cam = scene.camera.position;
+      const probeData = new Float32Array(probes * 4);
+      for (let i = 0; i < probes; i++) {
+        probeData.set([cam[0] + ((i % 4) - 1.5) * 0.05, cam[1] + (Math.floor(i / 4) % 4 - 1.5) * 0.05, cam[2], 1], i * 4);
+      }
+      const probeBuf = device.createBuffer({ size: probeData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(probeBuf, 0, probeData);
+      const bytes = rays * intervalResultBytes('shaded');
+      const out = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const encoder = device.createCommandEncoder();
+      tracer.beginFrame();
+      tracer.encode(encoder, trace, { source: probeBuf, results: out, count: probes, interval: { t0: 0, t1: 1e4 }, directions: dirs, seed: 7, sceneCopy: sceneBuffers });
+      encoder.copyBufferToBuffer(out, 0, read, 0, bytes);
+      device.queue.submit([encoder.finish()]);
+      const err = await device.popErrorScope();
+      if (err) issues.push(`interval ${name} ${binding}: validation error: ${err.message}`);
+      await read.mapAsync(GPUMapMode.READ);
+      results[binding] = new Float32Array(read.getMappedRange().slice(0));
+      read.unmap();
+      metrics[`iv_${name}_${binding}_kernel_bytes`] = tracer.kernelBytes;
+      tracer.destroy();
+      probeBuf.destroy(); out.destroy(); read.destroy();
       adapter.dispose();
     }
-    if (!images['arrays'] || !images['table']) continue;
-    const c = compare(images['arrays']!, images['table']!);
+    const a = results['arrays']!;
+    const b = results['table']!;
+    const c = compare(a, b);
+    let hits = 0;
     let sum = 0;
-    for (let i = 0; i < images['arrays']!.length; i += 4) sum += images['arrays']![i]! + images['arrays']![i + 1]! + images['arrays']![i + 2]!;
-    metrics[`${name}_pixels_differing`] = c.differing;
-    metrics[`${name}_max_abs`] = c.maxAbs;
-    metrics[`${name}_mean`] = sum / (images['arrays']!.length / 4) / 3;
-    notes[`${name}_film`] = `${scene.film.width}x${scene.film.height}, ${spp} spp`;
-    // A megakernel's texture index is divergent: a device that breaks divergent indices (lookup findings) breaks this too.
-    if (c.differing) (args['renderStrict'] === '0' ? findings : issues).push(`${name}: table image differs from arrays in ${c.differing} pixels (max ${c.maxAbs})`);
+    for (let i = 0; i < a.length; i += 4) if ((a[i + 3] as number) >= 0) { hits++; sum += (a[i] as number) + (a[i + 1] as number) + (a[i + 2] as number); }
+    metrics[`iv_${name}_rays`] = rays;
+    metrics[`iv_${name}_hits`] = hits;
+    metrics[`iv_${name}_mean_hit`] = hits ? sum / hits / 3 : 0;
+    metrics[`iv_${name}_rays_differing`] = c.differing;
+    metrics[`iv_${name}_max_abs`] = c.maxAbs;
+    if (c.differing) issues.push(`interval ${name}: table results differ from arrays in ${c.differing} of ${rays} rays (max ${c.maxAbs})`);
+    if (hits === 0 || sum === 0) findings.push(`interval ${name}: ${hits === 0 ? 'no probe ray hit anything' : 'every hit shaded black (no light reaches rtShade)'}: the check saw nothing`);
   }
+  notes['interval'] = { probes, dirs, mode };
 }
 
 async function main(): Promise<void> {
@@ -565,6 +668,7 @@ async function main(): Promise<void> {
   if (checks.includes('lookup')) await lookupCheck(device, caps, args, metrics, notes, issues, findings);
   if (checks.includes('fragment')) await fragmentCheck(device, caps, args, metrics, notes, issues, findings);
   if (checks.includes('render')) await renderCheck(args, metrics, notes, issues, findings);
+  if (checks.includes('interval')) await intervalCheck(args, metrics, notes, issues, findings);
   notes['findings'] = findings;
   metrics['findings'] = findings.length;
   await device.queue.onSubmittedWorkDone();
