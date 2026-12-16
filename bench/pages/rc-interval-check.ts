@@ -385,7 +385,7 @@ async function checkSet(device: GPUDevice, scene: TraceTestScene, set: RaySet, t
     const visData = new Uint32Array(await runRays(device, vis, gpuScene, packed));
     for (let r = 0; r < n * K; r++) {
       if ((visData[r] !== 0) !== ((hits[r] as Hit).t < 0)) {
-        // The any-hit forms use the exact bounds, the closest forms a widened walk cut back (see interval.ts): they may differ for a hit within ~1e-6 of an end.
+        // Both forms walk the exact bounds (the V290 widening is gone); a disagreement near an end is a finding.
         const k = r % K;
         const b = intervalBounds(ends[k] as number, ends[k + 1] as number, convention);
         const t = (hits[r] as Hit).t;
