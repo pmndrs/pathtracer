@@ -35,15 +35,22 @@ Only paired ratios inside one round count, and the compile times are less clock-
 | `s12-default-diffRough` / `-f82` / `-coatColor` / `-all` (what `ptSceneOptions` compiles, one-material tables) | 48-58 K | 1,595 / 1,548 / 2,208 / 2,252 |
 | wavefront shade, pbr-albedo / + s12-all | 40,050 / 45,030 | 1,115 / 3,215 |
 
-- **Coat colour is a compile-heavy feature on DXC.** On the full `pbr-albedo` table it doubles the cold compile, landing in the same
-  4.7-5.0 s class as coated metals, fuzz and weight blend (D41). The wavefront shade kernel triples with it (1.1 → 3.2 s).
-- The other two lobes are under the 10% line.
-- The `s12-default-*` tables have no without-lobes twin in the variant file, so their delta can't be read. A one-material coat-colour table
-  compiles in 2.2 s.
-- **Suggestion:** add `coatColor` to `ptwfCompileHeavy` (`packages/pathtracer/src/wavefront/auto-policy.ts`). The A/B that settles it: a
-  `s12-default-coatColor` twin without the lobe. A cold compile then costs 4.8 s on the megakernel and 3.2 s for the shade kernel; the
-  wavefront does not remove the cost (D41).
+- **Correction after the same-table A/B below:** the `pbr-albedo-coatColor` and `pbr-albedo-s12-all` variants also set `coatedMetal`, and
+  coated metals alone double the compile (D41). The +103% above is coated metals, not coat colour.
 
+**Same-table A/B** (`kernel-compile variants=...`, new variants `s12-off-*` = the same one-material tables with the lobes off, and
+`pbr-albedo-coatColor-only`; repeat 5, interleaved, started at 85 °C so absolute times are higher than above):
+
+| table | lobes off | lobes on (D43 default) | delta |
+|---|---|---|---|
+| diffRough | 1,886 ms (46,874 B) | 1,924 ms (48,051 B) | +2% |
+| coatColor | 2,629 ms (55,617 B) | 2,649 ms (55,949 B) | +1% |
+| f82 | 1,933 ms (46,874 B) | 1,973 ms (47,559 B) | +2% |
+| all three | 2,862 ms (55,617 B) | 2,717 ms (57,926 B) | -5% (noise) |
+| `pbr-albedo` / + coatColor only / + coatedMetal | 2,751 | 2,858 / 5,807 | +4% / +111% |
+
+**Verdict:** every S12 lobe is under the 10% line on D3D12, so the D43 default stands with no routing change. Coat colour is not compile-heavy;
+`ptwfCompileHeavy` already lists coated metals, which is the real cost.
 ## R4 instrumentation overhead (QUIET-PASS class C)
 
 megakernel, 256 spp, 3 rounds, ratio to `pt_counters=0` in the same round:
