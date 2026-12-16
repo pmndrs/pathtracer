@@ -15,7 +15,7 @@
 import type { PtLayeredOptions } from '../bsdf/layered.ts';
 import type { SceneCopyPacking } from '@pmndrs/raytracer';
 import type { PtIntegratorOptions } from './integrator-wgsl.ts';
-import type { PtVolumeOptions } from '../volume/volume.ts';
+import { ptMediaGridCount, ptResolveMajorantAuto, type PtVolumeOptions } from '../volume/volume.ts';
 
 export type PtMode = 'reference' | 'preview' | 'realtime';
 export const PT_MODES: readonly PtMode[] = ['reference', 'preview', 'realtime'];
@@ -47,9 +47,9 @@ export const PT_MODE_NOTES: Readonly<Record<string, string>> = {
   'preview.textureLod': 'cone, scale 1 (a full-pixel footprint at 1 spp, pbrt-v4 uses max(1/8, 1/sqrt(spp))): pending A/B (R9)',
   'preview.aovs': 'albedo + normal + viewZ for OIDN on the converged-ish frame (P2.34); the OIDN-small pipeline is P4.7',
   'preview.reducedCorrection': 'match (D37, V710; #118, R1.v): the reduced adapter multiplies its Lambert base by the full albedo layering\'s fitted correction, so reduced secondary vertices stop reading up to +40% bright on a layered material (furnaces within 0.1%); text changes only where a layered table meets `materialLod: \'secondary\'`; the library default outside the presets stays \'none\'',
-  'preview.limits': 'maxDepth 4, no Russian roulette: pending A/B (R3)',
+  'preview.limits': 'maxDepth 4, Russian roulette from vertex 3 (`rrStartDepth` 3; D46, P2.13, V919: Cornell 3.6x faster at `rrStartDepth` 4 for 1.6x relMSE at 1024 spp, the equal-error time is the open QUIET-PASS row; provisional, best evidence). `reference` stays on no roulette (pbrt / Mitsuba agreement), `realtime` on a depth cap (R3: the cap wins at equal spp after the denoiser)',
   'preview.layered': 'D24 + D32: albedo layering, internal base, albedoCorrection texture (P2.32b: furnace <= 1.003, within 4% of the walk on the Tier 1 class B scenes); these are the library defaults since D32, the preset states them',
-  'preview.volumes': 'V5.3 (media scenes only; every entry is an explicit caller value away from being off): trRoulette (grid media; unbiased, V1.1), forcedNee + equiangular (megakernel, homogeneous media, no `outputs`, `nee` on; unbiased, V305 / V309), forcedGrid (D40, V744: grid media, only when the scene has point or spot lights (`integrator.punctual`), both schedulers; equal-time A/B in the QUIET-PASS queue; the density proposal stays opt-in), densityFilter hardware (grid media only when `volumeGrid.format` is r16float / r8unorm; 8-bit filter weights, not bit-equal to manual), separateDepth (the cap below). Timings are provisional (QUIET-PASS); bias table in volumes.md 5b',
+  'preview.volumes': 'V5.3 (media scenes only; every entry is an explicit caller value away from being off): trRoulette (grid media; unbiased, V1.1; a default in every mode since D44, so the preset only restates it), forcedNee + equiangular (megakernel, homogeneous media, no `outputs`, `nee` on; unbiased, V305 / V309), forcedGrid (D40, V744: grid media, only when the scene has point or spot lights (`integrator.punctual`), both schedulers; equal-time A/B in the QUIET-PASS queue; the density proposal stays opt-in), densityFilter hardware (grid media only when `volumeGrid.format` is r16float / r8unorm; 8-bit filter weights, not bit-equal to manual), separateDepth (the cap below). Timings are provisional (QUIET-PASS); bias table in volumes.md 5b',
   'preview.maxVolumeDepth': 'D38 / #15: 256 for every medium; `PT_PREVIEW_WHITE_MEDIUM_CAP` (media with albedo >= 0.999, `ptModeMaxVolumeDepth`) is also 256 until the quiet pass times it (converged-referenced: cap 256 -6.9%, 1024 -1.9% on the g0.8 albedo-1 tau-200 sphere, 1024 costs 3.7x the time per sample, best effort; a caller raises it with `setLimits`). 256 scatters per path with surfaces at their own `maxDepth` (V303, V5.3 A/B at 256 spp, provisional load 9-12): BIASED dark on thick high-albedo clouds: sphere g 0.85 albedo 0.99 t 50 -0.20% (same as 512), sphere g 0.8 albedo 1 t 200 -2.96% (64: -4.31% / -11.99%, 128: -0.61% / -6.84%); grid cloud and Cornell smoke (scene depth <= 40) unaffected. A caller\'s `setLimits` decides; the preset only names it (`ptModePreset(\'preview\').limits.maxVolumeDepth`; the bench adapter applies it unless `pt_maxvoldepth` is given)',
   'preview.scenePacking': 'packed: P3.11, one storage buffer less in every kernel, per-pixel identical images; the library default since D32 (provisional: Sponza a wash, Cornell megakernel +2%; the optional quiet pass confirms)',
   'realtime.alphaPolicy': 'as preview (D31: exact + transmit; max speed `alphaPolicy: \'opaqueShadow\'`)',
@@ -78,7 +78,7 @@ const PRESETS: Record<PtMode, PtModePreset> = {
     integrator: { alphaPolicy: 'exact', alphaShadow: 'transmit', alphaTransmit: 0.45, materialLod: 'secondary', textureLod: 'cone', aovs: true },
     layered: LAYERED,
     reducedCorrection: 'match',
-    limits: { maxDepth: 4, rrStartDepth: 0, textureConeScale: 1, maxVolumeDepth: 256 },
+    limits: { maxDepth: 4, rrStartDepth: 3, textureConeScale: 1, maxVolumeDepth: 256 },
     volumes: { trRoulette: true, forcedNee: true, equiangular: true, forcedGrid: true, separateDepth: true },
     scenePacking: 'packed',
   },
@@ -132,7 +132,35 @@ export interface PtModeOptions {
  * same object when there is no mode.
  */
 export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T & { integrator?: PtIntegratorOptions } {
-  return ptApplyMediaDefaults(ptApplyModePreset(options, scheduler), scheduler);
+  // D45: a default `majorant: 'auto'` is resolved here too (idempotent with the call in `create`), so a caller that builds a kernel text from the applied options never meets 'auto'.
+  return ptResolveMajorantAuto(ptApplyMediaDefaults(ptApplyModePreset(options, scheduler), scheduler) as never) as never;
+}
+
+/**
+ * Media defaults that do not depend on a mode: D38 (homogeneous media, `ptApplyHomogeneousDefaults`) and D44 / D45 (grid media, `ptApplyGridDefaults`). Returns the same object when nothing changes.
+ */
+export function ptApplyMediaDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T {
+  return ptApplyGridDefaults(ptApplyHomogeneousDefaults(options, scheduler));
+}
+
+/**
+ * D44 (issue #14) and D45 (issue #13), provisional on the best evidence (the quiet pass confirms or reopens them): GRID media get ratio-tracking roulette (`trRoulette`) and the cost-rule grid majorant
+ * (`majorant: 'auto'` + `majorantAuto: { by: 'cost' }`, resolved once by `ptResolveMajorantAuto` in `create`) in every mode. A caller's explicit value wins, `trRoulette: false` and `majorant: 'global'`
+ * included; an explicit `majorantAuto` keeps its criterion. Homogeneous and height media are unchanged. The majorant default is skipped (stays 'global', never a throw) for the combinations that have no
+ * brick walk: a NanoVDB grid source, VSPG guiding, an emitting grid medium and several grids through the atlas; with no grid data at `create` the resolver itself answers 'global'.
+ */
+export function ptApplyGridDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T): T {
+  const vol = options.integrator?.volumes;
+  if (!vol || !vol.media.some((m) => m.grid)) return options;
+  const patch: Record<string, unknown> = {};
+  if (vol.trRoulette === undefined) patch.trRoulette = true;
+  const brickable = vol.gridSource !== 'nanovdb' && vol.guiding !== 'vspg' && !vol.media.some((m) => m.grid && m.emission?.some((e) => e > 0)) && !(vol.gridLayout === 'atlas' && ptMediaGridCount(vol.media) > 1);
+  if (vol.majorant === undefined && brickable) {
+    patch.majorant = 'auto';
+    if (vol.majorantAuto === undefined) patch.majorantAuto = { by: 'cost' };
+  }
+  if (Object.keys(patch).length === 0) return options;
+  return { ...options, integrator: { ...options.integrator, volumes: { ...vol, ...patch } } } as T;
 }
 
 /**
@@ -141,7 +169,7 @@ export function ptApplyMode<T extends PtModeOptions>(options: T, scheduler: 'meg
  * not combined with `frame` (real-time frames), `spectral` or `mediumStack` (unmeasured). A caller's explicit value (even `false`) always wins; an explicit `forcedNee: false` also keeps
  * `equiangular` off (it implies forced). `marchSamples` stays 1. Returns the same object when nothing changes.
  */
-export function ptApplyMediaDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T, scheduler: 'megakernel' | 'wavefront' = 'megakernel'): T {
+function ptApplyHomogeneousDefaults<T extends { integrator?: PtIntegratorOptions }>(options: T, scheduler: 'megakernel' | 'wavefront'): T {
   const integrator = options.integrator;
   const vol = integrator?.volumes;
   if (!integrator || !vol) return options;

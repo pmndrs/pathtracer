@@ -102,8 +102,10 @@ export interface PtVolumeOptions {
    */
   shadowTracking?: 'analytic' | 'ratio' | 'residual' | 'telescoping';
   /**
-   * Majorant of a grid medium: `'global'` (default; densityMax x max sigma_t everywhere, V243) or `'brick'` (the largest density per 8^3 voxels, walked by a DDA; needs
+   * Majorant of a grid medium: `'global'` (densityMax x max sigma_t everywhere, V243) or `'brick'` (the largest density per 8^3 voxels, walked by a DDA; needs
    * `volumeGrid.majorant` = `brickMajorants(...)`, group 2 binding `PT_VOLUME_MAJORANT_BINDING`). Same estimator, fewer null collisions in a sparse grid; the A/B of V243.
+   * D45 (#13, provisional): left unset, `create` (through `ptApplyMode` / `ptApplyMediaDefaults`) sets `'auto'` with `majorantAuto: { by: 'cost' }` for a grid medium, so the default is the cost rule, not a fixed 'global'; an explicit `'global'` keeps the global majorant,
+   * and a kernel text built directly without `create` (`ptMegakernelBuild`) still reads an unset value as 'global'.
    */
   majorant?: 'global' | 'brick' | 'auto';
   /**
@@ -125,7 +127,7 @@ export interface PtVolumeOptions {
   freeFlight?: 'delta' | 'decomposition';
   /**
    * V1.1: Russian roulette in ratio tracking (pbrt-v4's rule): when the largest channel of the running transmittance estimate is below 0.05, the ray ends with
-   * probability 0.75 (estimate 0) and otherwise continues with the estimate times 4. Unbiased; the random number comes from the same stream. Default false (kernels unchanged).
+   * probability 0.75 (estimate 0) and otherwise continues with the estimate times 4. Unbiased; the random number comes from the same stream. D44 (#14, provisional): `ptApplyMode` / `ptApplyMediaDefaults` (called by `create`) turn it ON for scenes with a grid medium in every mode; an explicit `false` turns it off. A kernel text built directly (`ptMegakernelBuild`, `ptVolumeWgsl`) without them still defaults to false (unchanged text).
    */
   trRoulette?: boolean;
   /**
@@ -360,12 +362,12 @@ export function ptBrickSavingPerStep(grid: PtMediumGrid, sigmaT: VolRgb, brickVa
  * #13: resolves `integrator.volumes.majorant: 'auto'` to `'brick'` or `'global'` (see `majorantAuto`). Returns the argument itself when the option is not `'auto'`.
  * Everything below sees only `'global'` / `'brick'`, so an 'auto' kernel is byte-identical to the one it picks. `by: 'cost'` hands the majorants it built on to the kernel.
  */
-export function ptResolveMajorantAuto<O extends { integrator?: { volumes?: { majorant?: string; majorantAuto?: { by?: 'bricks' | 'cost'; bricks?: number; stepCost?: number }; shadowTracking?: string; freeFlight?: string; guiding?: string; gridSource?: string; media: readonly { grid?: PtMediumGrid; sigmaT?: VolRgb; emission?: readonly number[] }[] } | null | undefined }; volumeGrid?: { resolution: readonly [number, number, number]; density?: ArrayLike<number>; majorant?: { values: ArrayLike<number> } } | undefined }>(options: O): O {
+export function ptResolveMajorantAuto<O extends { integrator?: { volumes?: { majorant?: string; majorantAuto?: { by?: 'bricks' | 'cost'; bricks?: number; stepCost?: number }; shadowTracking?: string; freeFlight?: string; guiding?: string; gridSource?: string; gridLayout?: string; media: readonly { grid?: PtMediumGrid; sigmaT?: VolRgb; emission?: readonly number[] }[] } | null | undefined }; volumeGrid?: { resolution: readonly [number, number, number]; density?: ArrayLike<number>; majorant?: { values: ArrayLike<number> } } | undefined }>(options: O): O {
   const v = options.integrator?.volumes;
   if (!v || v.majorant !== 'auto') return options;
   const gridMedium = v.media.find((m) => m.grid);
   const needsBrick = v.shadowTracking === 'residual' || v.shadowTracking === 'telescoping' || v.freeFlight === 'decomposition';
-  const cannotBrick = v.gridSource === 'nanovdb' || v.guiding === 'vspg' || v.media.some((m) => m.grid && m.emission?.some((e) => e > 0));
+  const cannotBrick = v.gridSource === 'nanovdb' || v.guiding === 'vspg' || v.media.some((m) => m.grid && m.emission?.some((e) => e > 0)) || (v.gridLayout === 'atlas' && ptMediaGridCount(v.media) > 1);
   const g = options.volumeGrid;
   let pick: 'brick' | 'global' = 'global';
   let built: ReturnType<typeof brickMajorants> | undefined;
@@ -1081,7 +1083,7 @@ export function atlasDensityAtIndex(atlas: BrickAtlas, gx: number, gy: number, g
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 /** Number of distinct density grids the grid media of a medium list read (largest `grid.gridIndex` + 1; 0 without a grid medium). More than 1 = the multi-grid atlas kernel. */
-export function ptMediaGridCount(media: readonly PtMedium[]): number {
+export function ptMediaGridCount(media: readonly { grid?: { gridIndex?: number } }[]): number {
   let n = 0;
   for (const m of media) if (m.grid) n = Math.max(n, (m.grid.gridIndex ?? 0) + 1);
   return n;

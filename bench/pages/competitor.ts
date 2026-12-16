@@ -73,7 +73,7 @@ try {
     ...(args['pt_volume_flight'] ? { volumeFreeFlight: args['pt_volume_flight'] as 'delta' | 'decomposition' } : {}),
     ...(args['pt_volume_majorant'] ? { volumeMajorant: args['pt_volume_majorant'] as 'global' | 'brick' | 'auto' } : {}),
     ...(args['pt_majorant_by'] || args['pt_majorant_bricks'] || args['pt_majorant_step'] ? { volumeMajorantAuto: { ...(args['pt_majorant_by'] ? { by: args['pt_majorant_by'] as 'bricks' | 'cost' } : {}), ...(args['pt_majorant_bricks'] ? { bricks: Number(args['pt_majorant_bricks']) } : {}), ...(args['pt_majorant_step'] ? { stepCost: Number(args['pt_majorant_step']) } : {}) } } : {}),
-    ...(args['pt_tr_roulette'] === '1' ? { volumeTrRoulette: true } : {}),
+    ...(args['pt_tr_roulette'] === '1' ? { volumeTrRoulette: true } : args['pt_tr_roulette'] === '0' ? { volumeTrRoulette: false } : {}),
     ...(args['pt_forced_nee'] === '1' || args['pt_forced_nee'] === '0' ? { volumeForcedNee: args['pt_forced_nee'] === '1' } : {}),
     ...(Number(args['pt_march']) > 1 ? { volumeMarch: Number(args['pt_march']) } : {}),
     ...(args['pt_vol_stack'] === '1' ? { volumeStack: true } : {}),

@@ -212,3 +212,66 @@ describe('preview scatter cap by albedo (D38)', () => {
     expect(ptModeMaxVolumeDepth('preview', { ...sep([1, 1, 1]), separateDepth: false })).toBe(256);
   });
 });
+
+// D44 (#14) / D45 (#13): grid media default to ratio-tracking roulette and the cost-rule majorant in every mode; D46 (P2.13): preview roulette.
+describe('grid media defaults (D44, D45)', () => {
+  const raw = (volumes: PtVolumeOptions, extra: object = {}) => ptApplyMediaDefaults({ integrator: { volumes, ...extra } }).integrator as { volumes: PtVolumeOptions };
+  const density = new Float32Array(8 * 8 * 8).fill(1);
+  const apply = (o: object): { volumes: PtVolumeOptions } => (ptApplyMode(o as { mode?: 'preview' }) as { integrator: { volumes: PtVolumeOptions } }).integrator;
+  const withGrid = (volumes: PtVolumeOptions, vg: object | undefined = { resolution: [8, 8, 8], density }) => apply({ integrator: { volumes }, ...(vg ? { volumeGrid: vg } : {}) });
+
+  it('every mode: trRoulette on and majorant auto (cost rule) for a grid medium; the resolver then answers', () => {
+    for (const mode of [undefined, 'reference', 'preview', 'realtime'] as const) {
+      const r = apply({ ...(mode ? { mode } : {}), integrator: { volumes: gridded } });
+      expect(r.volumes.trRoulette, String(mode)).toBe(true);
+      expect(r.volumes.majorant, String(mode)).toBe('global'); // no grid data to decide on: silent global, never a throw
+      expect(r.volumes.majorantAuto).toBeUndefined();
+    }
+    expect(raw(gridded).volumes).toMatchObject({ trRoulette: true, majorant: 'auto', majorantAuto: { by: 'cost' } });
+  });
+  it('a thick sparse grid takes brick, a thin one global (the cost rule decides in ptApplyMode, as create does)', () => {
+    const n = 32, d = new Float32Array(n ** 3);
+    for (let k = 0; k < n; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) d[i + n * (j + n * k)] = Math.hypot(i / n - 0.5, j / n - 0.5, k / n - 0.5) < 0.15 ? 1 : 0;
+    const g = { resolution: [n, n, n] as const, worldToIndex: [n, 0, 0, n / 2 - 0.5, 0, n, 0, n / 2 - 0.5, 0, 0, n, n / 2 - 0.5], densityMax: 1 };
+    const thick = withGrid({ ...gridded, media: [{ ...med, sigmaT: [200, 200, 200] as [number, number, number], grid: g }] }, { resolution: [n, n, n], density: d });
+    expect(thick.volumes.majorant).toBe('brick');
+    const thin = withGrid({ ...gridded, media: [{ ...med, sigmaT: [0.5, 0.5, 0.5] as [number, number, number], grid: g }] }, { resolution: [n, n, n], density: d });
+    expect(thin.volumes.majorant).toBe('global');
+  });
+  it('explicit values win: trRoulette false, majorant global / brick, a caller majorantAuto', () => {
+    expect(raw({ ...gridded, trRoulette: false }).volumes.trRoulette).toBe(false);
+    expect(raw({ ...gridded, majorant: 'global' }).volumes.majorant).toBe('global');
+    expect(raw({ ...gridded, majorant: 'global' }).volumes.majorantAuto).toBeUndefined();
+    expect(raw({ ...gridded, majorant: 'brick' }).volumes.majorant).toBe('brick');
+    expect(raw({ ...gridded, majorantAuto: { by: 'bricks', bricks: 8 } }).volumes.majorantAuto).toEqual({ by: 'bricks', bricks: 8 });
+    expect(withGrid({ ...gridded, majorant: 'global' }).volumes.majorant).toBe('global');
+  });
+  it('no brick walk, no default: nanovdb, vspg, an emitting grid medium and several grids stay global without a throw', () => {
+    expect(raw({ ...gridded, gridSource: 'nanovdb' }).volumes.majorant).toBeUndefined();
+    expect(raw({ ...gridded, guiding: 'vspg' }).volumes.majorant).toBeUndefined();
+    expect(raw({ ...gridded, media: [{ ...med, grid, emission: [1, 0, 0] }] }).volumes.majorant).toBeUndefined();
+    const two: PtVolumeOptions = { ...gridded, gridLayout: 'atlas', media: [{ ...med, grid }, { ...med, grid: { ...grid, gridIndex: 1 } }] };
+    expect(raw(two).volumes.majorant).toBeUndefined();
+    expect(raw(two).volumes.trRoulette).toBe(true);
+    // an explicit 'auto' meets the same combinations and also answers 'global'
+    expect(withGrid({ ...two, majorant: 'auto' }, { resolution: [8, 8, 8], density }).volumes.majorant).toBe('global');
+  });
+  it('homogeneous and height media are untouched; a mixed scene gets the grid defaults', () => {
+    expect(raw(homog).volumes.trRoulette).toBeUndefined();
+    expect(raw(homog).volumes.majorant).toBeUndefined();
+    expect(raw(height).volumes.trRoulette).toBeUndefined();
+    expect(raw({ media: [med, { ...med, grid }], materials: mats }).volumes).toMatchObject({ trRoulette: true, majorant: 'auto' });
+  });
+  it('the kernels build from the applied options on both schedulers', () => {
+    expect(() => ptMegakernelBuild(caps, { format: {}, layout, integrator: withGrid(gridded, undefined) as never })).not.toThrow();
+    expect(() => ptWavefrontBuild(caps, { format: {}, layout, integrator: ptApplyMode({ integrator: { volumes: gridded } }, 'wavefront').integrator as never } as never)).not.toThrow();
+  });
+});
+
+describe('preview Russian roulette (D46, P2.13)', () => {
+  it('preview starts at rrStartDepth 3, maxDepth stays 4; reference and realtime have no roulette', () => {
+    expect(ptModePreset('preview').limits).toMatchObject({ maxDepth: 4, rrStartDepth: 3 });
+    expect(ptModePreset('realtime').limits?.rrStartDepth).toBe(0);
+    expect(ptModePreset('reference').limits).toBeNull();
+  });
+});

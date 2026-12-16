@@ -3,7 +3,7 @@
  * Each case = scene + estimator; K seeds x spp each. Per case: image mean (mean of the K seed means) with its standard error over the seeds, and the per-pixel variance of a single
  * seed's image (mean over pixels, optionally outside a mask of pixels brighter than `maskX` x the median: the lamp and its silhouette). Pairs (A, B): mean difference in SEs, and
  * chi = mean over pixels of (mean_A - mean_B)^2 / (se_A^2 + se_B^2) (about 1 when the images agree; heavy tails read below 1).
- * Args: cases=<scene>:<est>,...  (est: plain | vspg | default | forced | equi | forced-g | equi-g | equi-gd | equi-gd16; `default` = no media setting at all, D38; `cap128|256|512|1024|4096|16000` = default estimators + that `maxVolumeDepth`, `cap0` = none)  seeds=8  spp=128  pairs=0-1,2-3  maskX=20  indep=1 (0: every case uses the same seeds)
+ * Args: cases=<scene>:<est>,...  (est: plain | vspg | default | forced | equi | forced-g | equi-g | equi-gd | equi-gd16; `default` = no media setting at all (D38, D44, D45: homogeneous forced + equiangular, grid roulette + the cost-rule majorant); `plain` = no estimator setting and, for a grid, the pre-D44 explicit global majorant without roulette; `cap128|256|512|1024|4096|16000` = default estimators + that `maxVolumeDepth`, `cap0` = none)  seeds=8  spp=128  pairs=0-1,2-3  maskX=20  indep=1 (0: every case uses the same seeds)
  * V7.6 density filters (est: nvdb-brick | nvdb-nodemax | nvdb-global | atlas-brick | atlas-global | atlas16-brick (#70) | brick-nr | global-tr | auto | auto-cost | auto-tr (#13 / #14) | stoch | brick | brick-stoch | r16 | r16-stoch | r16-hw | brick16 | brick16-stoch | brick16-hw): the cases are rendered INTERLEAVED, one seed of
  * every case per round with the order reversed every round (A B, B A, ...), so a pair's time ratio (`_time_ratio` = B / A, median of the per-round ratios, with min / max) is
  * paired. The time is the GPU work of one seed's render (submit to `onSubmittedWorkDone`; the read-back is outside it). Best effort unless the machine is quiet.
@@ -56,7 +56,8 @@ function sceneFor(name: string): SceneDesc {
 }
 
 const SETTINGS: Record<string, object> = {
-  plain: {},
+  // `plain` is the pre-D44 / D45 grid kernel (explicit global majorant, no ratio-tracking roulette) so every older A/B keeps its meaning; `default` is what `create` does with no media setting.
+  plain: { volumeMajorant: 'global', volumeTrRoulette: false },
   // V750 (V4.3c): volume scattering probability guiding on the plain estimator (a pair `plain` vs `vspg`, each listed twice for a control, at >= 32k spp in total).
   vspg: { volumeGuiding: 'vspg' },
   default: {},
@@ -86,8 +87,12 @@ const SETTINGS: Record<string, object> = {
   'brick16-stoch': { volumeMajorant: 'brick', volumeTrRoulette: true, volumeGridFormat: 'r16float', volumeDensityFilter: 'stochastic' },
   'brick16-hw': { volumeMajorant: 'brick', volumeTrRoulette: true, volumeGridFormat: 'r16float', volumeDensityFilter: 'hardware' },
   // #14 ratio-tracking roulette A/B (pbrt's rule): the same majorant with and without `trRoulette`. `brick` above is brick + roulette.
-  'brick-nr': { volumeMajorant: 'brick' },
-  'global-tr': { volumeTrRoulette: true },
+  'brick-nr': { volumeMajorant: 'brick', volumeTrRoulette: false },
+  'global-tr': { volumeMajorant: 'global', volumeTrRoulette: true },
+  // D44 / D45: `global-nr` is the pre-default grid kernel (explicit global majorant, no roulette); `default` (no setting) is the new one (roulette on, majorant by the cost rule); `auto-brick` / `auto-global` are explicit twins of what the rule picks, so a same-seed pair `default` vs the twin must read z = chi = 0 (same kernel).
+  'global-nr': { volumeMajorant: 'global', volumeTrRoulette: false },
+  'auto-brick': { volumeMajorant: 'brick', volumeTrRoulette: true },
+  'auto-global': { volumeMajorant: 'global', volumeTrRoulette: true },
   // #70: the grid from a `@pmndrs/vdb` pool: the same brick bounds as the dense `brick-nr` (`nvdb-brick`), the tree's node maxima (`nvdb-nodemax`, no brick range), the global bound.
   'nvdb-brick': { volumeGridSource: 'nanovdb', volumeMajorant: 'brick' },
   'nvdb-nodemax': { volumeGridSource: 'nanovdb', volumeMajorant: 'brick', volumeNanovdbMajorant: 'nodeMax' },
