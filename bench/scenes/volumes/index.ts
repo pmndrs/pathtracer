@@ -620,9 +620,28 @@ export const volLampFogGrid: SceneDesc = {
   purpose: 'vol-lamp-fog with a heterogeneous grid fog (16^3, smooth bands, mean density ~1 at sigma_t 0.1/m, albedo 0.9, g 0.3), maxDepth 1 (V4.4 forcedGrid / equiangular-in-grid A/B; no reference render).',
   media: { fog: { type: 'grid', resolution: [16, 16, 16], density: lampFogGrid(), bounds: [[-1.6, -1.6, -1.6], [1.6, 1.6, 1.6]], sigmaA: [0.01, 0.01, 0.01], sigmaS: [0.09, 0.09, 0.09], g: 0.3 } },
 };
+/**
+ * D40 (V744) test scenes: `vol-lamp-fog-grid` with the 5 cm area lamp replaced by a POINT light at the lamp's centre (isotropic, I = 1 W/sr, about the area lamp's total power 3.9 W:
+ * 4 pi x 0.31 W/sr) or a SPOT light pointing down like the lamp (I = 1.25 W/sr = the lamp's peak L A, cone 0.6 rad with inner and outer 0.01 rad apart so pbrt's / Mitsuba's ramps agree, V525).
+ * The scene copy then has `punctual`, which is what D40's `preview` rule keys on (`forcedGrid` + forced NEE + equiangular on grid media). Delta lights are invisible to camera rays, so there is no
+ * lamp silhouette in the image. No reference render (the V4.4 quiet-pass A/B compares our own estimators).
+ */
+const pointFogBase = { ...volLampFogGrid, meshes: volLampFogGrid.meshes.filter((m) => m.name !== 'lamp'), materials: { boundary: { type: 'interface' as const } } };
+export const volPointFogGrid: SceneDesc = {
+  ...pointFogBase,
+  name: 'vol-point-fog-grid',
+  purpose: 'vol-lamp-fog-grid with a POINT light (I = 1 W/sr) in place of the area lamp: heterogeneous grid fog + a delta light, maxDepth 1 (D40 / V744 forcedGrid-in-preview A/B; no reference render).',
+  lights: [{ type: 'point', position: [0.25, 0.1, 0.2], intensity: [1, 1, 1] }],
+};
+export const volSpotFogGrid: SceneDesc = {
+  ...pointFogBase,
+  name: 'vol-spot-fog-grid',
+  purpose: 'vol-lamp-fog-grid with a SPOT light pointing down (I = 1.25 W/sr, cone 0.6 rad, 0.01 rad ramp) in place of the area lamp: grid fog + a delta light, maxDepth 1 (D40 / V744 A/B; no reference render).',
+  lights: [{ type: 'spot', position: [0.25, 0.1, 0.2], direction: [0, -1, 0], intensity: [1.25, 1.25, 1.25], innerConeAngle: 0.59, outerConeAngle: 0.6 }],
+};
 
 export const volumeCheckScenes: readonly SceneDesc[] = [volEmitSlab, volEmitGridSlab, volAbsorbSlab, volCameraMedium, volFurnaceSphere, volFurnaceSphereBack, volSlabSingle, volSlabSingleOblique, volGridSlab, volCameraGrid, volCameraGridAuto];
 export const volumeReferenceScenes: readonly SceneDesc[] = [volCornellSmoke, volCornellFog, volCornellFogEmpty, volMilkSphere, volGridCloud, volTwoGrids, volVdbSmoke, volVdbWdasCloud, volVdbBunnyCloud];
 export const volumeMultiGridScenes: readonly SceneDesc[] = [volTwoGridsCloud, volTwoGridsPlume];
 export const volumeStackScenes: readonly SceneDesc[] = [volNestedAbsorb, volNestedOverlap, volNestedCamera, volNestedFurnace];
-export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volCornellSmokeGridLift, volLampFogGrid, ...lampSlabScenes, ...cloudScenes];
+export const volumeScenes: readonly SceneDesc[] = [...volumeCheckScenes, ...volumeStackScenes, ...volumeReferenceScenes, ...volumeMultiGridScenes, volEmitSphere, volGridSlabInner, volCornellSmokeLift, volCornellSmokeGrid, volCornellSmokeGridLift, volLampFogGrid, volPointFogGrid, volSpotFogGrid, ...lampSlabScenes, ...cloudScenes];

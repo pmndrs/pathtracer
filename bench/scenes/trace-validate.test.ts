@@ -1,6 +1,7 @@
 // P1.13: `rtValidateTraceScene` accepts real scenes in every node format (Cornell and the quad-light box from the Tier 0 descriptions, Sponza from
 // the download when present) and the corrupted copies of one real scene fail with a message that names the record.
 import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildTraceScene, createMeshBvhBuilder } from '@pmndrs/bvh';
 import type { NodeFormat, TraceSceneData, TriangleLeaves } from '@pmndrs/bvh';
 import { loadGltf, rtAssertTraceScene, rtValidateTraceScene } from '@pmndrs/raytracer';
@@ -44,8 +45,8 @@ describe('Tier 0 scenes validate in every node format', () => {
 const SPONZA = `${ASSETS_DIR}/downloads/sponza/Sponza.gltf`;
 describe.skipIf(!existsSync(SPONZA))('Sponza (file scene)', () => {
   const load = async (nodeFormat: NodeFormat, triangleLeaves: TriangleLeaves) => {
-    const localFetch = async (url: string): Promise<Response> => new Response(readFileSync(decodeURIComponent(new URL(url).pathname)));
-    const input = await loadGltf(new URL(`file://${SPONZA}`), { textures: false, fetch: localFetch });
+    const localFetch = async (url: string): Promise<Response> => new Response(readFileSync(fileURLToPath(url)));
+    const input = await loadGltf(pathToFileURL(SPONZA), { textures: false, fetch: localFetch });
     const meshes = input.meshes.map((m) => ({ positions: m.positions, indices: m.indices ? Uint32Array.from(m.indices) : null }));
     return build(meshes, input.instances.map((i) => ({ ...i, static: true })) as unknown as Instances, nodeFormat, triangleLeaves);
   };
