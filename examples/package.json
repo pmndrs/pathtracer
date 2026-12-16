@@ -12,7 +12,7 @@
     "@pmndrs/pathtracer": "workspace:*",
     "@pmndrs/raytracer": "workspace:*",
     "@pmndrs/upscaler": "^0.6.1",
-    "denoiser": "^2.0.0",
+    "denoiser": "^2.2.1",
     "three": "0.187.0",
     "tweakpane": "4.0.5"
   },
