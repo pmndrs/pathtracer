@@ -24,7 +24,7 @@ Without `mode`, every setting has its library default, which is what `'reference
 | `aovs` | off | on (albedo, normal, viewZ for a denoiser) | off |
 | Layered materials | library default | `layering: 'albedo'`, `albedoBase: 'internal'`, `albedoCorrection: 'texture'` | as `preview` |
 | `materials.reducedCorrection` (layered materials) | `'none'` | `'match'` | `'match'` |
-| Limits | yours (default `maxDepth` 5) | `maxDepth` 4, no Russian roulette | `maxDepth` 2, no Russian roulette |
+| Limits | yours (default `maxDepth` 5, no Russian roulette) | `maxDepth` 4, Russian roulette from vertex 3 (`rrStartDepth` 3) | `maxDepth` 2, no Russian roulette |
 | Scene packing | default | `'packed'` | `'packed'` |
 
 What the settings do:
@@ -47,7 +47,7 @@ A scene with [participating media](/pathtracer/volumes) gets a few more settings
 | Setting | `preview` adds | When |
 | --- | --- | --- |
 | `volumes.forcedNee`, `volumes.equiangular` | on | homogeneous media on the megakernel, `nee` on, no `volumes.outputs`. (Since D38 these are the default for homogeneous media in every mode, so `reference` has them too.) |
-| `volumes.trRoulette` | on | grid media |
+| `volumes.trRoulette` | on | grid media. (Since D44 this is the default for grid media in every mode, together with `majorant: 'auto'` by cost, D45.) |
 | `volumes.densityFilter` | `'hardware'` | grid media stored as `r16float` or `r8unorm` |
 | `volumes.separateDepth` with `limits.maxVolumeDepth` | on, 256 | any medium: scatter events get their own cap per path, and surfaces keep `maxDepth` |
 

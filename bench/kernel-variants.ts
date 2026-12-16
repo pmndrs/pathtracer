@@ -126,6 +126,12 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   // V4.1 / V4.2 forced in-scatter NEE (homogeneous segments only) and V4.4 `forcedGrid` (the same estimators on grid segments: the -fgrid rows).
   // D38 (V720): the library default for a homogeneous medium (through `ptApplyMode`, as `PtMegakernel.create` does); the raw variants above stay the byte-identity check.
   variants['vol-homogeneous-default'] = () => mk(caps, ptApplyMode({ format: {}, layout, integrator: { volumes: volHomog } } as never));
+  // D44 / D45 (#14, #13): the library default for a grid medium (trRoulette on, majorant by the cost rule), through `ptApplyMode` as `create` does. Without grid data the cost rule answers global; `-brick` carries a thick sparse 32^3 grid, which it sends to the brick walk.
+  const defN = 32, defDensity = new Float32Array(defN ** 3);
+  for (let k = 0; k < defN; k++) for (let j = 0; j < defN; j++) for (let i = 0; i < defN; i++) defDensity[i + defN * (j + defN * k)] = Math.hypot(i / defN - 0.5, j / defN - 0.5, k / defN - 0.5) < 0.15 ? 1 : 0;
+  const volGridDef = { ...volGrid, media: [{ ...volGrid.media[0]!, sigmaT: [200, 200, 200], grid: { resolution: [defN, defN, defN], worldToIndex: [defN, 0, 0, defN / 2 - 0.5, 0, defN, 0, defN / 2 - 0.5, 0, 0, defN, defN / 2 - 0.5], densityMax: 1 } }] };
+  variants['vol-grid-default'] = () => mk(caps, ptApplyMode({ format: {}, layout, integrator: { volumes: volGrid } } as never));
+  variants['vol-grid-default-brick'] = () => mk(caps, ptApplyMode({ format: {}, layout, integrator: { volumes: volGridDef }, volumeGrid: { resolution: [defN, defN, defN], density: defDensity } } as never));
   variants['vol-homogeneous-forced'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volHomog, forcedNee: true } } } as never);
   variants['vol-homogeneous-equi'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volHomog, equiangular: true } } } as never);
   variants['vol-grid-forced'] = () => mk(caps, { format: {}, layout, integrator: { volumes: { ...volGrid, forcedNee: true } } } as never);
