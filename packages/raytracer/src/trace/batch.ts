@@ -26,6 +26,7 @@ import {
 import { BATCH_PARAMS_BYTES, dispatchGrid, packBatchParams, resultBytes } from './records.ts';
 import { rtCreateComputePipelineAsync } from './wgsl-source-map.ts';
 import { RT_TRIP_LOG_BYTES, rtDecodeTripLog, rtTripLogInitial, type RtTripLog } from './walk-trip.ts';
+import type { RtPackedWalk } from './walk-packing.ts';
 
 // GPUBufferUsage bits, spelled out so this module loads in Node (tests) where the WebGPU globals do not exist.
 const STORAGE = 0x80; // GPUBufferUsage.STORAGE
@@ -79,6 +80,11 @@ export interface RtBatchTracerOptions extends BatchKernelOptions {
   label?: string;
   /** @internal Bench experiments only (trace-timing `tweak=`): rewrites the finished kernel text before it is compiled. */
   wgslTransform?: (code: string) => string;
+  /**
+   * @internal Bench experiments only (trace-timing `walkPacking=`, issue #36): `'packed'` compiles the walk against ONE `rtWalk` buffer
+   * (`rtPackWalk`) and needs `usePackedWalk(scene, walk)` before the scene is traced. Default `'split'` (bvh's own bindings; kernel text unchanged).
+   */
+  walkPacking?: 'split' | 'packed';
 }
 
 let nextId = 1;
@@ -117,6 +123,8 @@ export class RtBatchTracer {
   private readonly sceneGroups = new WeakMap<TraceSceneBuffers, GPUBindGroup>();
   private readonly shapes = new Map<string, BatchShape>();
   private readonly owned: GPUBuffer[] = [];
+  /** How the walk is bound (`RtBatchTracerOptions.walkPacking`). */
+  readonly walkPacking: 'split' | 'packed';
   /** The trip log (`walkTripBudget`): 16 bytes the kernel adds to, null without the option. Read it with `readTripLog()`. */
   readonly tripLog: GPUBuffer | null;
 
@@ -129,8 +137,10 @@ export class RtBatchTracer {
     sceneLayout: GPUBindGroupLayout,
     ioLayout: GPUBindGroupLayout,
     argsPipeline: GPUComputePipeline | null,
+    walkPacking: 'split' | 'packed',
   ) {
     this.device = device;
+    this.walkPacking = walkPacking;
     this.options = options;
     this.format = format;
     this.label = label;
@@ -150,9 +160,13 @@ export class RtBatchTracer {
     const resolved = resolveBatchOptions({ ...options, maxWorkgroupsPerDimension: options.maxWorkgroupsPerDimension ?? device.limits.maxComputeWorkgroupsPerDimension });
     const format = sceneFormatOf(options);
     const label = options.label ?? `rt batch ${resolved.mode}`;
-    const sceneLayout = device.createBindGroupLayout({ label: `${label} scene`, entries: withBindings(rtWalkEntries(format)) });
+    const walkPacking = options.walkPacking ?? 'split';
+    if (walkPacking !== 'split' && walkPacking !== 'packed') throw new RangeError(`${label}: walkPacking must be 'split' or 'packed' (a batch kernel has no scene copy to share)`);
+    const packing = walkPacking === 'packed' ? { walkPacking } : {};
+    const sceneLayout = device.createBindGroupLayout({ label: `${label} scene`, entries: withBindings(rtWalkEntries({ ...format, ...packing })) });
     const ioLayout = device.createBindGroupLayout({ label: `${label} io`, entries: rtBatchEntries(resolved) });
-    const generated = rtBatchKernelWgsl(caps, { ...options, ...resolved });
+    const { walkPacking: _walkPacking, ...kernelOptions } = options;
+    const generated = rtBatchKernelWgsl(caps, { ...kernelOptions, ...resolved, ...packing } as BatchKernelOptions);
     const code = options.wgslTransform ? options.wgslTransform(generated) : generated;
     const pipeline = await rtCreateComputePipelineAsync(device, { label, layout: device.createPipelineLayout({ bindGroupLayouts: [sceneLayout, ioLayout] }), code, entryPoint: 'rtBatch' });
     let argsPipeline: GPUComputePipeline | null = null;
@@ -160,7 +174,7 @@ export class RtBatchTracer {
       const argsCode = rtBatchArgsKernelWgsl(caps, resolved);
       argsPipeline = await rtCreateComputePipelineAsync(device, { label: `${label} args`, layout: 'auto', code: argsCode, entryPoint: 'rtBatchArgs' });
     }
-    return new RtBatchTracer(device, resolved, format, label, pipeline, sceneLayout, ioLayout, argsPipeline);
+    return new RtBatchTracer(device, resolved, format, label, pipeline, sceneLayout, ioLayout, argsPipeline, walkPacking);
   }
 
   /** Opens a compute pass on `encoder` and records the batch (and, indirect, its args dispatch) into it. */
@@ -223,9 +237,17 @@ export class RtBatchTracer {
     this.shapes.clear();
   }
 
-  private sceneGroup(scene: TraceSceneBuffers): GPUBindGroup {
-    let group = this.sceneGroups.get(scene);
-    if (group) return group;
+  /**
+   * @internal `walkPacking: 'packed'` only: binds `walk` (made by `rtPackWalk(device, scene)`, kept current by the caller's `walk.update(encoder)`)
+   * as the walk of `scene` for later `encode` / `dispatch` calls.
+   */
+  usePackedWalk(scene: TraceSceneBuffers, walk: RtPackedWalk): void {
+    if (this.walkPacking !== 'packed') throw new Error(`${this.label}: usePackedWalk needs a tracer created with walkPacking 'packed'`);
+    this.checkFormat(scene);
+    this.sceneGroups.set(scene, this.device.createBindGroup({ label: `${this.label} scene packed`, layout: this.sceneLayout, entries: walk.entries(0) }));
+  }
+
+  private checkFormat(scene: TraceSceneBuffers): void {
     const formats = traceSourceFormats(scene, 'RtBatchTracer');
     const want = this.format;
     if (formats.nodeFormat !== want.nodeFormat || formats.triangleLeaves !== want.triangleLeaves || (want.triangleLeaves === 'indexed' && formats.positionLayout !== want.positionLayout)) {
@@ -233,6 +255,13 @@ export class RtBatchTracer {
         `${this.label}: compiled for ${want.nodeFormat}/${want.triangleLeaves}/${want.positionLayout}, scene is ${formats.nodeFormat}/${formats.triangleLeaves}/${formats.positionLayout}`,
       );
     }
+  }
+
+  private sceneGroup(scene: TraceSceneBuffers): GPUBindGroup {
+    let group = this.sceneGroups.get(scene);
+    if (group) return group;
+    if (this.walkPacking === 'packed') throw new Error(`${this.label}: walkPacking 'packed': call usePackedWalk(scene, rtPackWalk(device, scene)) first`);
+    this.checkFormat(scene);
     group = this.device.createBindGroup({ label: `${this.label} scene`, layout: this.sceneLayout, entries: rtSceneBindGroupEntries(scene) });
     this.sceneGroups.set(scene, group);
     return group;

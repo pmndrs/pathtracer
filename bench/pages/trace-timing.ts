@@ -23,7 +23,10 @@
  * resolved timestamps per method after its region; no mapAsync inside any timed region.
  *
  * Args: scene=sponza-white nodeFormat=quantized|f32|bvh4|cwbvh8 wideDecode=exact|folded wideWalk=nested|single merge=1|0 rays=1048576 workgroupSize=64 rayLayout=aos hitRecord=full repeats=30 warmupMs=2000
- *       timing=both batchSeconds=0.5 samples=6 pageAb=<key>=<A>,<B>
+ *       timing=both batchSeconds=0.5 samples=6 pageAb=<key>=<A>,<B> walkPacking=split|packed
+ * `walkPacking=packed` (issue #36, QUIET-PASS P1.14): the timed tracers read the walk from ONE `rtWalk` buffer (`rtPackWalk`) instead of bvh's
+ * three; default `split` leaves the kernels byte-identical. Hits must not change: compare `notes.resultsChecksum` with a split run. `shared`
+ * (`rtPackShared`) is refused: the batch kernels read no scene copy, and a walk-only `shared` module is the `packed` walk under another name.
  * A/B a setting across page runs with the runner: `--ab workgroupSize=64,128`; or in-page with `--args pageAb=...`.
  */
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type NodeFormat, type TraceSceneBuffers } from '@pmndrs/bvh';
@@ -31,6 +34,7 @@ import {
   BATCH_WORKGROUP_SIZES,
   RtBatchTracer,
   aosToSoa,
+  rtPackWalk,
   detectCaps,
   readHits,
   requestDeviceForCaps,
@@ -101,6 +105,10 @@ try {
   // Untimed warm-up by time, not by count: the Apple GPU needs about a second of steady work before it reaches full
   // clock, and with 3 warm-up batches the same pass flipped between ~9 and ~4.5 ms inside one run (2026-11-14).
   const warmupMs = numberArg(args, 'warmupMs', 2000);
+  const walkPacking = (args.walkPacking ?? 'split') as 'split' | 'packed';
+  if (walkPacking !== 'split' && walkPacking !== 'packed') {
+    throw new Error(`walkPacking must be split or packed, got "${args.walkPacking}" (shared puts the scene copy in the walk's buffer; the batch kernels read no scene copy, so a walk-only shared kernel would be packed under another name)`);
+  }
 
   if (!navigator.gpu) throw new Error('navigator.gpu is undefined: no WebGPU in this browser.');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -147,14 +155,17 @@ try {
   if (samples % 2) throw new Error('samples must be even (ABBA pairs)');
   const tracers = await Promise.all(
     variants.map(async (v) => {
-      const common = { ...format, workgroupSize: v.workgroupSize, rayLayout: v.rayLayout, hitRecord: v.hitRecord, ...(args.anyHitOrder ? { anyHitOrder: args.anyHitOrder as 'far' | 'near' } : {}), ...(TWEAKS.length ? { wgslTransform: applyWalkTweaks } : {}) };
+      const common = { ...format, ...(walkPacking === 'packed' ? { walkPacking } : {}), workgroupSize: v.workgroupSize, rayLayout: v.rayLayout, hitRecord: v.hitRecord, ...(args.anyHitOrder ? { anyHitOrder: args.anyHitOrder as 'far' | 'near' } : {}), ...(TWEAKS.length ? { wgslTransform: applyWalkTweaks } : {}) };
       return {
         closest: await RtBatchTracer.create(device, caps, { ...common, mode: 'closest', label: `timing closest ${v.name}` }),
         visible: await RtBatchTracer.create(device, caps, { ...common, mode: 'visible', label: `timing visible ${v.name}` }),
       };
     }),
   );
-  // Setup only: a full-record AoS tracer to find the primary hits.
+  // `walkPacking=packed`: one packed copy of the walk (submitted at creation; the scene is static, so no `update` is needed), bound by every timed tracer.
+  const packedWalk = walkPacking === 'packed' ? rtPackWalk(device, gpuScene, { label: sceneName }) : null;
+  if (packedWalk) for (const t of tracers) for (const tracer of [t.closest, t.visible]) tracer.usePackedWalk(gpuScene, packedWalk);
+  // Setup only: a full-record AoS tracer to find the primary hits (always the split walk).
   const setupTracer = await RtBatchTracer.create(device, caps, { ...format, mode: 'closest', label: 'timing setup' });
 
   // ---- Rays (setup, untimed) ----
@@ -421,12 +432,13 @@ try {
       job.snapshot.destroy();
     }
   }
+  packedWalk?.destroy();
 
   reportResult(
     {
       scene: sceneName,
       renderer: 'rt-batch',
-      config: { count, workgroupSize, rayLayout, hitRecord, repeats, warmupMs, format, aoDistance, timing: timingMode, pageAb, batchSeconds, samples },
+      config: { count, workgroupSize, rayLayout, hitRecord, repeats, warmupMs, format, aoDistance, timing: timingMode, pageAb, batchSeconds, samples, walkPacking },
       metrics,
       // The runner's load check (load-check.ts) marks a run valid=0 `loaded` when the machine was busy.
       valid: allIdentical,
@@ -437,6 +449,8 @@ try {
         resultsIdentical,
         resultsChecksum,
         tweaks: TWEAKS,
+        walkPacking,
+        ...(packedWalk ? { packedWalkBytes: packedWalk.byteLength } : {}),
         warmupRounds,
         bvhBuildWorkers: buildersUsedWorkers,
         hitRate: points.length / count,

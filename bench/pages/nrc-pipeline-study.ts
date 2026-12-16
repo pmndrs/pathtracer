@@ -40,6 +40,10 @@
  *     Warm-up modes (N11.8 / N11.10): `gates=G:steps:mode:x[:rewarm]`, mode = gate | share | depth | local (see `parseGateArms`), `gateStages=denoised`,
  *     `unseenFrames=1,2,4,8,...` (frames measured after the cut into the corridor), `plainSpp=1` for the N11.7 ratios, `refCFile=<url>` to reuse a saved 16k corridor
  *     reference; per-frame `<tag>_f<N>_query_share` = queries / pixels (the cost proxy: 1 - share of the paths ran past the cache vertex).
+ *  7. warmcost (N11.8 QUIET-PASS "warm-up ramps cost"): per mode in `warmModes` (gate,share,depth,local) and point in `warmPoints` (0.25,0.5,0.75: fractions
+ *     of a `warmG` (300) frame window, `warmSteps` 16 steps per frame in it), a fresh network trained to the point (trainOnly, no image chain), then
+ *     `session.timeStages(warmTimeFrames)` (10): `warmcost_<mode>_p<pct>_<stage>_ms` (+ `_progress_start` / `_progress_end`, `_query_share`). `warmRounds=n`
+ *     repeats with the mode order reversed every round (median). `warmRampStart=0`, `warmLocal=40`. Needs no reference when it runs alone.
  * Timing rows are wall clock per submit (best effort); the quality numbers do not depend on timing once N is fixed.
  */
 import type { PtLookAtCamera, PtMegakernel } from '@pmndrs/pathtracer';
@@ -103,6 +107,14 @@ function parseGateArms(spec: string): GateArm[] {
     const steps = st ? Number(st) : undefined;
     const tag = `gate-g${G}${steps ? `s${steps}` : ''}${mode === 'gate' ? '' : `-${mode}${x ?? ''}`}${rw === 'rewarm' ? '-rewarm' : ''}`;
     return { G, steps, mode: mode as WarmMode, x: x ? Number(x) : undefined, rewarm: rw === 'rewarm', tag };
+  });
+}
+
+/** `warmModes=` of the warmcost scenario (default all four). */
+function warmModesArg(args: Record<string, string>): WarmMode[] {
+  return (args.warmModes ?? 'gate,share,depth,local').split(',').filter(Boolean).map((m) => {
+    if (!['gate', 'share', 'depth', 'local'].includes(m)) throw new Error(`warmModes: unknown mode ${m}`);
+    return m as WarmMode;
   });
 }
 
@@ -174,8 +186,12 @@ try {
   let ref: Img | null = null;
   let refSource = '';
   const mitsuba = `/bench/references/${scene.name}/mitsuba3-llvm_ad_rgb-4096spp.pfm`;
-  const refMode = args.refFile ? 'file' : (args.ref ?? (isInterior(sceneId) ? 'ours' : 'mitsuba'));
-  if (refMode === 'file') {
+  // warmcost is timing only: alone it needs no reference (no fetch, no 404).
+  const needRef = scenarios.some((s) => s !== 'warmcost');
+  const refMode = !needRef ? 'none' : args.refFile ? 'file' : (args.ref ?? (isInterior(sceneId) ? 'ours' : 'mitsuba'));
+  if (refMode === 'none') {
+    refSource = 'none (warmcost only)';
+  } else if (refMode === 'file') {
     ref = await fetchPfmOrNull(args.refFile as string);
     if (!ref) throw new Error(`refFile ${args.refFile}: not found`);
     refSource = `refFile ${args.refFile}`;
@@ -192,9 +208,13 @@ try {
     if (doUpload) await uploadImage(`reference-ours-${spp}spp`, ref as never);
   }
   notes.reference = refSource;
-  const refRender = resample(ref, width, height);
-  const refDisplay = resample(ref, displayWidth, displayHeight);
-  const refFor = (stage: PipelineStage) => (stage === 'final' ? refDisplay : refRender);
+  const refRender = ref ? resample(ref, width, height) : null;
+  const refDisplay = ref ? resample(ref, displayWidth, displayHeight) : null;
+  const refFor = (stage: PipelineStage) => {
+    const r = stage === 'final' ? refDisplay : refRender;
+    if (!r) throw new Error('no reference loaded');
+    return r;
+  };
 
   // Session.
   const session = await NrcPipelineSession.create({
@@ -205,7 +225,7 @@ try {
     displayHeight,
     infer: args.infer ?? 'tiled',
     precision: args.precision === 'f32' ? 'f32' : 'f16',
-    cache: { stepsPerFrame: steps, ...(scenarios.includes('gate') && parseGateArms(args.gates ?? '0,150').some((a) => a.mode !== 'gate') ? { warmupKernel: true } : {}), network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
+    cache: { stepsPerFrame: steps, ...((scenarios.includes('gate') && parseGateArms(args.gates ?? '0,150').some((a) => a.mode !== 'gate')) || (scenarios.includes('warmcost') && warmModesArg(args).some((m) => m !== 'gate')) ? { warmupKernel: true } : {}), network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
     ...denoiserOptions(args),
     ...(args.jitter ? { jitter: jitterArg(args.jitter) } : {}),
     // Upscaler A/B knobs (defaults: the upscaler's own: sharpness 0.8, auto exposure, 24 frames).
@@ -502,6 +522,52 @@ try {
     session.setGate(0);
     session.setWarmup({ mode: 'gate' });
     notes.lossCurves = lossCurves;
+  }
+
+  // 7. Warm-up ramp cost (N11.8, QUIET-PASS): per mode and window progress point, the per-stage wall times of `session.timeStages` at the reference
+  // view. A fresh network is trained (no image chain) to just before the point, so the timing window (`warmTimeFrames` + 3, it trains too) is centred
+  // on it; the progress before / after the window and the last frame's query share (queries / pixels, the cost proxy) are reported with it.
+  if (scenarios.includes('warmcost')) {
+    const modes = warmModesArg(args);
+    const points = (args.warmPoints ?? '0.25,0.5,0.75').split(',').filter(Boolean).map(Number);
+    const G = numberArg(args, 'warmG', 300);
+    const wSteps = numberArg(args, 'warmSteps', 16);
+    const timeFrames = numberArg(args, 'warmTimeFrames', 10);
+    const rounds = numberArg(args, 'warmRounds', 1);
+    const rampStart = numberArg(args, 'warmRampStart', 0);
+    const localFrames = numberArg(args, 'warmLocal', 40);
+    const drift = timeFrames + 3;
+    const values: Record<string, number[]> = {};
+    const push = (k: string, v: number) => (values[k] ??= []).push(v);
+    for (let round = 0; round < rounds; round++) {
+      // Interleaved: the mode order reverses every round (ABBA), points stay in order within a mode.
+      const order = round % 2 === 0 ? modes : [...modes].reverse();
+      for (const mode of order)
+        for (const p of points) {
+          const tag = `warmcost_${mode}_p${Math.round(p * 100)}`;
+          session.setGate(G, wSteps);
+          session.setWarmup({ mode, ...(mode === 'local' ? { localFrames } : { rampStart }) });
+          session.cache.resetNetwork();
+          session.cutNext();
+          const target = Math.max(0, Math.round(p * G) - Math.floor(drift / 2));
+          for (let f = 0; f < target; f += 25) {
+            session.trainOnly(refCam, Math.min(25, target - f));
+            await device.queue.onSubmittedWorkDone();
+          }
+          push(`${tag}_progress_start`, session.cache.rampProgress);
+          push(`${tag}_trained_frames_start`, session.cache.trained.frames);
+          const t = await session.timeStages(timeFrames);
+          push(`${tag}_progress_end`, session.cache.rampProgress);
+          push(`${tag}_query_share`, (await session.cache.readQueryCount()) / (width * height));
+          for (const [k, v] of Object.entries(t)) push(`${tag}_${k}${k === 'equalSpp' ? '' : '_ms'}`, v);
+        }
+    }
+    const med = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)] as number;
+    for (const [k, v] of Object.entries(values)) metrics[k] = med(v);
+    if (rounds > 1) notes.warmcostRounds = Object.fromEntries(Object.entries(values).filter(([k]) => k.endsWith('_ms')).map(([k, v]) => [k, `${Math.min(...v).toFixed(3)}..${Math.max(...v).toFixed(3)}`]));
+    notes.warmcost = `modes ${modes.join(',')}, points ${points.join(',')} of a ${G}-frame window (${wSteps} steps/frame in it, rampStart ${rampStart}, localFrames ${localFrames}), timeStages(${timeFrames}) per cell, median over ${rounds} round(s): wall clock per submit, BEST EFFORT`;
+    session.setGate(0);
+    session.setWarmup({ mode: 'gate' });
   }
 
   // Equal-time table (markdown) for the write-up.

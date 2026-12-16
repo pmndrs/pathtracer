@@ -33,6 +33,10 @@
  *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
  *       emisT=off,on,on:0.1:1,on:0.1:0:0.02 (P4.5c / V925: the emission plane's temporal pass per config: `off` = the plain plane, the upscaler alone accumulates it; `on[:alpha[:clip[:validateDepth]]]` (validateDepth > 0 = history validity test, max relative depth error per tap, normals cos >= 0.9) = reprojected history, V7.4; default: the session default, one config)
  *       spp=1,2,4 (R3: samples per pixel and frame, a list = one pass per value, `_spp<N>` in the keys)  policy=cap,rr1,thr0.05,rr2+thr0.02 (R3 termination: `cap` = depth cap only, the real-time default; `rrN` = Russian roulette from depth N; `thrV` = `integrator.throughputCutoff` V, biased; a list = one kernel per policy, `_<policy>` in the keys; use maxDepth=4)
+ *       restT=off,on (V890 timing, `timing` scenario only: the chain's denoiser per value, `off` = the timing variant's built-in denoiser (SVGF), `on` = the rest-plane
+ *       accumulator (`RestTemporalArm`, `RealtimeSessionOptions.restTemporal`) in its place; the values are INTERLEAVED per round (`timingRounds`=5, order alternates, `restWarm`=32
+ *       frames after each switch so the accumulator is past its young-history extra blur), keys `<tag>_restOff_time_*` / `<tag>_restOn_time_*`, paired per-round ratios
+ *       `<tag>_rest_ratio_<v>_vs_<first>_<stage>`; needs a `frameMedia` kernel, i.e. a media scene: scenes=vol-cornell-fog. Unset: the timing scenario is unchanged)
  *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
 import type { PtFrame, PtIntegratorOptions, PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
@@ -54,6 +58,7 @@ import { accumulateAgreement, freshAgreement, FRAME_PLANES, worstRel } from '../
 import { GATE_ENTRIES, combineRefs, gateEntry, summariseScores, type GateEntry } from '../realtime/gate.ts';
 import { lampEditor } from '../realtime/gate-lights.ts';
 import { growBox, insideBoxes, lightChangeMagnitude, worldPositionOf, type ConfidenceSettings } from '../realtime/confidence.ts';
+import { RestTemporalArm } from '../realtime/rest-temporal.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
@@ -501,6 +506,9 @@ try {
     return { name: kind === 'off' ? 'emisOff' : `emisOn${a ? `_a${a}` : ''}${k ? `_c${k}` : ''}${v ? `_v${v}` : ''}${rg === 'r' ? '_range' : rg === 's' ? '_still' : ''}`, enabled: kind === 'on', alpha: a ? Number(a) : 0.1, clip: k ? Number(k) : 0, validateDepth: v ? Number(v) : 0, validateRange: rg === 'r', validateStill: rg === 's' };
   });
   const emisList: ({ name: string; enabled: boolean; alpha: number; clip: number; validateDepth: number; validateRange: boolean; validateStill: boolean } | null)[] = emisConfigs.length ? emisConfigs : [null];
+  // V890: rest-plane accumulator off / on in the timing scenario (interleaved per round).
+  const restList = (args.restT ?? '').split(',').filter(Boolean);
+  for (const r of restList) if (r !== 'off' && r !== 'on') throw new Error(`restT ${r}: use off | on`);
   const sppList = (args.spp ?? '').split(',').filter(Boolean).map(Number);
   const sppIter: (number | null)[] = sppList.length ? sppList : [null];
   const policyNames = (args.policy ?? '').split(',').filter(Boolean);
@@ -905,6 +913,56 @@ try {
         session.spp = sppList[0] ?? 1;
         session.cutNext();
         await session.frame(baseCam);
+        if (restList.length) {
+          // V890: rest accumulator off / on, one `timeStages` round per value per round, order alternating (ABBA for two values).
+          const rounds = numberArg(args, 'timingRounds', 5);
+          const warm = numberArg(args, 'restWarm', 32);
+          const names = restList.map((r) => (r === 'on' ? 'restOn' : 'restOff'));
+          const per: Record<string, Record<string, number[]>> = {};
+          const iters: Record<string, number> = {};
+          let current: string | null = null;
+          for (let round = 0; round < rounds; round++) {
+            const order = round % 2 === 0 ? restList.map((_, i) => i) : restList.map((_, i) => restList.length - 1 - i);
+            for (const i of order) {
+              const name = names[i] as string;
+              if (name !== current) {
+                session.arm.setArm(name === 'restOn' ? await RestTemporalArm.create(device, {}) : null);
+                current = name;
+                session.cutNext();
+                for (let f = 0; f < warm; f++) await session.frame(baseCam);
+                await device.queue.onSubmittedWorkDone();
+              }
+              const t = await session.timeStages({ minMs: numberArg(args, 'timingMin', 250), rounds: 1 });
+              t.denoiseComposite = { median: Math.max(0, t.post!.median - t.postNoDenoise!.median), min: 0, max: 0, iterations: 0, rounds: 1 };
+              const p = (per[name] ??= {});
+              for (const [k, v] of Object.entries(t)) (p[k] ??= []).push(v.median);
+              iters[`${name}_post`] = t.post!.iterations;
+            }
+          }
+          session.arm.setArm(null);
+          const med = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)] as number; };
+          for (const name of new Set(names)) {
+            for (const [k, v] of Object.entries(per[name] as Record<string, number[]>)) {
+              const key = k === 'denoiseComposite' ? 'denoise_composite' : k;
+              metrics[`${tag}_${name}_time_${key}_ms`] = med(v);
+              metrics[`${tag}_${name}_time_${key}_min_ms`] = Math.min(...v);
+              metrics[`${tag}_${name}_time_${key}_max_ms`] = Math.max(...v);
+            }
+            metrics[`${tag}_${name}_time_fps`] = 1000 / med((per[name] as Record<string, number[]>).frame as number[]);
+            metrics[`${tag}_${name}_post_iterations`] = iters[`${name}_post`] as number;
+          }
+          const first = names[0] as string;
+          for (const name of new Set(names)) {
+            if (name === first) continue;
+            for (const k of ['post', 'denoiseComposite', 'frame']) {
+              const a = (per[name] as Record<string, number[]>)[k] as number[];
+              const b = (per[first] as Record<string, number[]>)[k] as number[];
+              const ratios = a.map((x, r) => x / (b[r] as number)).filter(Number.isFinite);
+              if (ratios.length) metrics[`${tag}_rest_ratio_${name}_vs_${first}_${k === 'denoiseComposite' ? 'denoise_composite' : k}`] = med(ratios);
+            }
+          }
+          notes[`${tag}_rest_timing`] = `BEST EFFORT (V890): restT=${restList.join(',')} interleaved over ${rounds} rounds (order alternates), ${warm} warm-up frames after each switch; per round one timeStages round (>= ${numberArg(args, 'timingMin', 250)} ms per stage); values are medians over rounds of the per-round ms per iteration, ratios are the median per-round ratio; restOff = the '${args.timingVariant ?? 'svgf'}' denoiser, restOn = RestTemporalArm defaults; wall clock, no GPU timestamps`;
+        } else {
         const t = await session.timeStages({ minMs: numberArg(args, 'timingMin', 250) });
         for (const [k, v] of Object.entries(t)) {
           metrics[`${tag}_time_${k}_ms`] = v.median;
@@ -915,6 +973,7 @@ try {
         metrics[`${tag}_time_upscale_ms`] = t.postNoDenoise!.median;
         metrics[`${tag}_time_fps`] = 1000 / t.frame!.median;
         notes[`${tag}_timing`] = 'PROVISIONAL: wall clock of batched submissions (>= 250 ms per round, 5 rounds, median; no GPU timestamps); machine load recorded by the runner';
+        }
       }
 
       session.destroy();
