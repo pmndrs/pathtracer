@@ -237,6 +237,7 @@ Rows other TASKS lines point at by name (P1.5, N6, N6.5, P0.27, P3.1, P3.2, R2b,
   Lesson: competitor-page renders under ~0.1 s (thin media at 256 spp) cannot be timed per run; use >= 1 s per render (8192 spp there).
 - 2026-12-02 06:41-06:54: Mac quiet runs of Q.1124b / P5.6, P2.35 tree and guide (reports `qp2-*`, notes in "Reported / obsolete").
 - 2026-12-02 Windows best-effort queue (RTX 3060): `bench/results/quiet-pass/20261202-win/REPORT.md` (W10, V1.8, VDB-P1.13, W13a/b/c, W14, W15, bindless).
+- 2026-12-16 Windows best-effort pass (RTX 3060, mostly thermal-invalid): `bench/results/quiet-pass/20261216-win/REPORT.md`. D42 megakernel bvh4 / quantized 0.90-0.97 (rays page unreadable), S12 compile: `coatColor` doubles the `pbr-albedo` megakernel (2.4 -> 4.8 s), R4 counters free / walk counter 1.3-1.9x, P3.5v no measurable overhead, AW3 chain 66 ms per frame at 960x540.
 - 2026-12-15 Windows best-effort passes, thermal-throttled timings are not results: `bench/results/quiet-pass/20261215-win/REPORT.md` (quality chunks R5, P4.2f, N7a, N-H6, #19, #30, #31, #33 valid).
 
 ## Lessons from the first attempts (2026-11-14)
