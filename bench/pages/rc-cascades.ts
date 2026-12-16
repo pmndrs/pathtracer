@@ -42,7 +42,7 @@ import {
 } from '@pmndrs/raytracer';
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
-import { fetchSceneGlb, readGlbMeshes } from '../adapters/shared/glb.ts';
+import { fetchSceneGlb, readGlbWorldMeshes } from '../adapters/shared/glb.ts';
 import type { TriangleMesh } from '../scenes/geometry.ts';
 import { sceneDescToCopyInput } from '../scenes/to-scene-copy.ts';
 import { sponzaWhite } from '../scenes/tier2/sponza-white.ts';
@@ -282,7 +282,7 @@ try {
   const t00 = performance.now();
   const stage = (what: string) => console.log(`[rc-cascades] ${what} at ${((performance.now() - t00) / 1000).toFixed(1)} s`);
   const { glb } = await fetchSceneGlb(sponzaWhite);
-  const merged = mergeMeshes(readGlbMeshes(glb));
+  const merged = mergeMeshes(readGlbWorldMeshes(glb)); // world space, also for an instanced export (S8: instances baked, mirrored ones with flipped winding)
   const input = sceneDescToCopyInput(sponzaWhite, { resolveFile: () => merged as never });
   for (const instance of input.instances) instance.objectToWorld = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const builder = createMeshBvhBuilder();

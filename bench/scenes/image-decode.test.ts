@@ -1,6 +1,11 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
+import jpeg from 'jpeg-js';
 import { describe, expect, it } from 'vitest';
-import { decodePng as decodePngAsync } from '@pmndrs/raytracer';
+import { decodePng as decodePngAsync, isGlb, parseGlb } from '@pmndrs/raytracer';
+import { JPEG_FIXTURES_B64 } from '../../packages/raytracer/src/gltf/jpeg.testutil.ts';
 import { decodeImage, decodeJpeg, decodePng, imageSize } from './image-decode.ts';
 import { JPEG_QUADRANTS_B64, JPEG_QUADRANT_COLOURS } from './image-decode.testdata.ts';
 
@@ -162,5 +167,60 @@ describe('JPEG decoder', () => {
       expect(p[3]).toBe(255);
     });
     expect(decodeImage(Buffer.from(JPEG_QUADRANTS_B64, 'base64')).width).toBe(16);
+  });
+});
+
+/** jpeg-js, the oracle: the package decoder (`packages/raytracer/src/gltf/jpeg.ts`) is a port of it and must give the same bytes. */
+const jpegJs = (bytes: Uint8Array): { width: number; height: number; data: Uint8Array } => {
+  const img = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 1024 });
+  return { width: img.width, height: img.height, data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength) };
+};
+const sameAsJpegJs = (bytes: Uint8Array, label: string): void => {
+  const a = jpegJs(bytes), b = decodeJpeg(bytes);
+  expect([b.width, b.height], label).toEqual([a.width, a.height]);
+  expect(Buffer.from(b.data).equals(Buffer.from(a.data)), label).toBe(true);
+};
+
+describe('package JPEG decoder is bit-identical to jpeg-js', () => {
+  it('images encoded by jpeg-js: sizes not multiples of 8 or 16, qualities 5-100', () => {
+    for (const [w, h] of [[1, 1], [7, 5], [17, 9], [33, 31], [64, 48], [101, 67]] as const) {
+      const data = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        // Gradients, a hard edge and hashed noise: smooth and busy blocks, values that clip after the colour transform.
+        const n = Math.imul(x * 73856093 ^ y * 19349663, 2654435761) >>> 24;
+        data[i] = (x * 255) / Math.max(1, w - 1); data[i + 1] = x > w / 2 ? 250 : (y * 255) / Math.max(1, h - 1); data[i + 2] = n; data[i + 3] = 255;
+      }
+      for (const q of [5, 30, 75, 90, 100]) sameAsJpegJs(new Uint8Array(jpeg.encode({ data, width: w, height: h }, q).data), `${w}x${h} q${q}`);
+    }
+  });
+  it('libjpeg files: baseline / progressive, 4:4:4 / 4:2:2 / 4:4:0 / 4:2:0, greyscale, Adobe CMYK (the package fixtures)', () => {
+    for (const [name, b64] of Object.entries(JPEG_FIXTURES_B64)) sameAsJpegJs(new Uint8Array(Buffer.from(b64, 'base64')), name);
+    sameAsJpegJs(new Uint8Array(Buffer.from(JPEG_QUADRANTS_B64, 'base64')), 'quadrants (PIL)');
+  });
+  // The downloaded models (`node bench/assets/fetch.ts`): ClearCoatTest carries a JPEG; Sponza's textures (`--only sponza-textures`) are JPEGs too.
+  const downloads = fileURLToPath(new URL('../assets/downloads/', import.meta.url));
+  const found: { label: string; bytes: Uint8Array }[] = [];
+  const walk = (dir: string): void => {
+    for (const e of readdirSync(dir)) {
+      const p = join(dir, e);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.jpe?g$/i.test(e)) found.push({ label: p, bytes: new Uint8Array(readFileSync(p)) });
+      else if (/\.glb$/i.test(e)) {
+        const bytes = new Uint8Array(readFileSync(p));
+        if (!isGlb(bytes)) continue;
+        const { json, bin } = parseGlb(bytes);
+        (json.images ?? []).forEach((img, i) => {
+          const view = img.bufferView !== undefined ? json.bufferViews?.[img.bufferView] : undefined;
+          if (!view || !bin) return;
+          const sub = bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength);
+          if (sub[0] === 0xff && sub[1] === 0xd8) found.push({ label: `${p}#image${i}`, bytes: sub });
+        });
+      }
+    }
+  };
+  if (existsSync(downloads)) walk(downloads);
+  it.skipIf(found.length === 0)(`the downloaded models' JPEGs (${found.length} found)`, () => {
+    for (const { label, bytes } of found) sameAsJpegJs(bytes, label);
   });
 });

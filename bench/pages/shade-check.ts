@@ -64,7 +64,7 @@ import { QUAD_LIGHT } from '../scenes/tier0/quad-light.ts';
 import type { MeshDesc, SceneDesc } from '../scenes/schema.ts';
 import type { TriangleMesh } from '../scenes/geometry.ts';
 import { getScene } from '../scenes/index.ts';
-import { fetchSceneGlb, readGlbMeshes } from '../adapters/shared/glb.ts';
+import { fetchSceneGlb, glbSceneMeshes, placeGlbInstances, readGlbNodes } from '../adapters/shared/glb.ts';
 import { benchAssets } from '../site-paths.ts';
 
 let adapterSummary: AdapterSummary | null = null;
@@ -874,9 +874,10 @@ async function checkEnvMap(device: GPUDevice, caps: Caps, count: number, tol: nu
 async function checkTier1Ab(device: GPUDevice, caps: Caps, sceneName: string, size: number, spp: number, ptSpp: number, seedCount: number): Promise<void> {
   const scene = getScene(sceneName);
   const { glb } = await fetchSceneGlb(scene);
-  const prims = readGlbMeshes(glb);
-  if (prims.length !== scene.meshes.length) throw new Error(`tier1 A/B: '${sceneName}' has ${scene.meshes.length} meshes but its web export ${prims.length} nodes`);
-  const byMesh = new Map<MeshDesc, TriangleMesh>(scene.meshes.map((mesh, i) => [mesh, prims[i] as TriangleMesh]));
+  // one node per scene mesh, or one mesh + a matrix node per instance for an instanced mesh (S8, V915: local triangles, the mirror twin for a mirrored placement)
+  const placed = glbSceneMeshes(scene, readGlbNodes(glb), 'tier1 A/B');
+  if (!placed) throw new Error(`tier1 A/B: '${sceneName}' has ${scene.meshes.length} meshes but its web export more nodes`);
+  const byMesh = new Map<MeshDesc, TriangleMesh>(scene.meshes.map((mesh, i) => [mesh, placed[i]!.mesh as TriangleMesh]));
   let hdriMap: ReturnType<typeof readPFM> | undefined;
   if (scene.environment?.type === 'hdri') {
     const response = await fetch(`${benchAssets}/${scene.environment.path}`);
@@ -884,7 +885,8 @@ async function checkTier1Ab(device: GPUDevice, caps: Caps, sceneName: string, si
     hdriMap = readPFM(await response.arrayBuffer());
   }
   const input = sceneDescToCopyInput(scene, { resolveFile: ((_g: unknown, mesh: MeshDesc) => byMesh.get(mesh) as TriangleMesh) as never, ...(hdriMap ? { hdriMap } : {}) });
-  for (let i = 0; i < scene.meshes.length; i++) input.instances[i]!.objectToWorld = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  // the glb is world space except instanced meshes (their glb matrices); an analytic mesh keeps the matrices sceneDescToCopyInput gave its local tessellation
+  placeGlbInstances(input.instances, placed, scene.meshes.flatMap((mesh, i) => (mesh.geometry.type === 'file' ? [i] : [])));
   const camera = scene.camera as unknown as PtLookAtCamera;
   const width = size;
   const height = size;

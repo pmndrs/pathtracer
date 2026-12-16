@@ -96,16 +96,18 @@ Textures other than the four slots are factors only: occlusion, clearcoat, sheen
 | `tangents` | when the file uses anisotropy | Carry `TANGENT`. |
 | `uvTransform` | `'bake'` | `'bake'` applies `KHR_texture_transform` to the mesh uvs (one transform per material); `'slot'` keeps the file's uvs and gives every texture its own matrix. |
 | `uvSets` | `'first'` | `'first'`: the whole material reads the uv set of its first texture. `'slot'`: each texture reads its own set (two per material), carried as a second uv attribute only on meshes that need it. |
-| `decodeImage` | `createImageBitmap` + `OffscreenCanvas` | Your own decoder: required in Node, and exact where a 2D canvas is not (see below). |
+| `decodeImage` | `createImageBitmap` + `OffscreenCanvas` | Your own decoder for the images the exact decoders below do not take (WebP and KTX2 have their own `decoders` options). |
+| `exactPng` | `true` | Decode PNG with the package's exact decoder (`decodePng`), the same bytes in Node, browsers and workers. |
+| `exactJpeg` | `true` | Decode JPEG (baseline and progressive) with the package's exact decoder (`decodeJpeg`, a port of jpeg-js), the same texels everywhere. |
 | `baseUrl` | the source URL | Base of relative URIs when `source` is bytes. |
 | `fetch` | global `fetch` | Add credentials, caching or progress reporting. |
 
 > [!NOTE]
-> The default decoder draws each image into a 2D canvas, and browsers may premultiply alpha there. The colour of nearly transparent texels can lose precision. Pass an exact PNG decoder if that matters (for example in a reference comparison).
+> PNG and JPEG never touch a canvas unless you turn `exactPng` / `exactJpeg` off. The canvas fallback may premultiply alpha, so the colour of nearly transparent texels can lose precision, and browsers decode JPEG with different IDCT and chroma upsampling.
 
 ## In Node
 
-There is no default image decoder in Node: pass `decodeImage`, or `textures: false`. Everything else works with Node's own `fetch`. File URLs need `fetch` replaced, or pass the bytes.
+PNG and JPEG textures decode in Node with no option. Other formats have no default decoder there: pass `decodeImage` (or `decoders` for WebP / KTX2), or `textures: false`. Everything else works with Node's own `fetch`. File URLs need `fetch` replaced, or pass the bytes.
 
 ```ts
 import { readFile } from 'node:fs/promises';

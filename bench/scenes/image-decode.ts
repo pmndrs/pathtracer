@@ -3,19 +3,16 @@
  * no colour management, no gamma chunk, no ICC (glTF says images are sRGB-encoded or linear data by use, and pbrt-v4 /
  * Mitsuba read an untagged 8-bit PNG the same way).
  *
- * PNG: the package's exact decoder (packages/raytracer/src/gltf/png.ts; the same code runs in the browser). JPEG: `jpeg-js` (BSD-3-Clause,
- * THIRD_PARTY.md), baseline and progressive; a JPEG has no alpha.
+ * PNG: the package's exact decoder (packages/raytracer/src/gltf/png.ts; the same code runs in the browser). JPEG: the package's exact decoder too
+ * (packages/raytracer/src/gltf/jpeg.ts, a port of `jpeg-js` 0.4.4, BSD-3-Clause, THIRD_PARTY.md), baseline and progressive; a JPEG has no alpha.
+ * It is bit-identical to `jpeg-js` (image-decode.test.ts, which keeps `jpeg-js` as its oracle), so texels did not move when the bench switched.
  */
 import { inflateSync } from 'node:zlib';
-import jpeg from 'jpeg-js';
-import { isKtx2, isPng, isWebp, pngDecodeInflated } from '@pmndrs/raytracer';
+import { decodeJpeg as decodeJpegExact, isJpeg, isKtx2, isPng, isWebp, pngDecodeInflated } from '@pmndrs/raytracer';
 
 export interface DecodedImage { width: number; height: number; /** RGBA8, `width * height * 4`. */ data: Uint8Array }
 
-export { isPng };
-export function isJpeg(b: Uint8Array): boolean {
-  return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-}
+export { isJpeg, isPng };
 
 /** Synchronous decoders for the formats this file does not decode itself (KTX2 / WebP): `gltf-decoders.ts` registers them. */
 const extraDecoders: { ktx2?: (bytes: Uint8Array) => DecodedImage; webp?: (bytes: Uint8Array) => DecodedImage } = {};
@@ -38,9 +35,9 @@ export function decodeImage(bytes: Uint8Array, mimeType?: string): DecodedImage 
   throw new Error(`unsupported image format${mimeType ? ` (${mimeType})` : ''}: PNG, JPEG, KTX2 and WebP are decoded`);
 }
 
+/** The exact JPEG decoder of `@pmndrs/raytracer` (`jpeg.ts`): the same texels as `loadGltf` in a browser, and as `jpeg-js`. */
 export function decodeJpeg(bytes: Uint8Array): DecodedImage {
-  const img = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 1024 });
-  return { width: img.width, height: img.height, data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength) };
+  return decodeJpegExact(bytes);
 }
 
 /** The exact PNG decoder of `@pmndrs/raytracer` (`png.ts`), with node's zlib. */

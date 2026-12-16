@@ -8,7 +8,7 @@ import type { SceneDesc } from '../../scenes/schema.ts';
 
 import { benchAssets } from '../../site-paths.ts';
 import { EXPORTER_VERSION } from '../../exporters/export-version.ts';
-import { determinant3, mirrorTwin } from '../../scenes/geometry.ts';
+import { determinant3, mirrorTwin, transformMesh } from '../../scenes/geometry.ts';
 
 export const WEB_EXPORT_DIR = benchAssets + '/generated/web';
 
@@ -159,4 +159,70 @@ export function glbInstancedMesh(nodes: readonly GlbNode[], sceneMesh: number): 
   }
   mine.sort((a, b) => (a.instance ?? 0) - (b.instance ?? 0));
   return { mesh: mirrored ? mirrorTwin(first.prim) : first.prim, matrices: mine.map((n) => n.matrix!) };
+}
+
+/**
+ * Every mesh node of the bench export as WORLD-space triangles, in node order, for any glb (baked or instanced, S8): an ordinary node is returned as `readGlbMeshes` returns it
+ * (the same object, so a scene without instances reads byte-identical), an instance node (matrix) is baked by its matrix. The file keeps the original winding, so a
+ * negative-determinant matrix flips the winding and the tangent handedness while baking (`transformMesh`); that equals baking the mirror twin `glbInstancedMesh` hands the
+ * kernel with `keepWinding` (what `worldMeshes` does for pbrt / Mitsuba). For pages that merge everything into one mesh or need flat triangles (a CPU oracle).
+ */
+export function readGlbWorldMeshes(glb: ArrayBuffer): GlbPrimitive[] {
+  const baked = new Map<GlbPrimitive, Map<string, GlbPrimitive>>();
+  return readGlbNodes(glb).map((n) => {
+    if (!n.matrix) return n.prim;
+    // one baked copy per (primitive, matrix): a glb that names one matrix twice still returns equal objects
+    const key = n.matrix.join(',');
+    let byMatrix = baked.get(n.prim);
+    if (!byMatrix) baked.set(n.prim, (byMatrix = new Map()));
+    let world = byMatrix.get(key);
+    if (!world) byMatrix.set(key, (world = transformMesh(n.prim, n.matrix) as GlbPrimitive));
+    return world;
+  });
+}
+
+/** One scene mesh of the web export: its triangles (world space, or LOCAL with the mirror twin for an instanced mesh) and, for an instanced mesh, the glb's instance matrices. */
+export interface GlbSceneMesh { mesh: GlbPrimitive; matrices?: number[][] }
+
+/**
+ * The web export's nodes per scene mesh (`scene.meshes[i]` -> entry i), or null when the export is not one node per mesh (Sponza: many nodes for its one `file` mesh; merge
+ * `readGlbWorldMeshes` then). An instanced mesh (S8, V915) is ONE glTF mesh with one node per instance and every other mesh one world-space node, all in scene order:
+ * `glbInstancedMesh` reads the instances back (mirror twin for a negative determinant). `who` prefixes the errors (stale or foreign export).
+ */
+export function glbSceneMeshes(scene: SceneDesc, nodes: readonly GlbNode[], who: string): GlbSceneMesh[] | null {
+  if (scene.meshes.some((mesh) => mesh.instances)) {
+    let cursor = 0;
+    const out = scene.meshes.map((mesh, i): GlbSceneMesh => {
+      if (mesh.instances) {
+        const found = glbInstancedMesh(nodes, i);
+        if (found.matrices.length !== mesh.instances.length) throw new Error(`${who}: scene '${scene.name}' mesh '${mesh.name}' has ${mesh.instances.length} instances but the web export has ${found.matrices.length}`);
+        cursor += found.matrices.length;
+        return found;
+      }
+      const node = nodes[cursor++];
+      if (!node || node.matrix) throw new Error(`${who}: scene '${scene.name}' mesh '${mesh.name}': the web export's node ${cursor - 1} is not a world-space mesh (stale export?)`);
+      return { mesh: node.prim };
+    });
+    if (cursor !== nodes.length) throw new Error(`${who}: scene '${scene.name}': the web export has ${nodes.length} mesh nodes, the scene needs ${cursor}`);
+    return out;
+  }
+  if (nodes.length !== scene.meshes.length) return null;
+  return nodes.map((node) => {
+    if (node.matrix) throw new Error(`${who}: scene '${scene.name}' has no instanced mesh but its web export has a matrix node (stale export?)`);
+    return { mesh: node.prim };
+  });
+}
+
+/**
+ * Put the glb's placements on the scene-copy instances (`sceneDescToCopyInput` output) of the meshes in `meshIndices`, the meshes whose triangles came from the glb (its `file`
+ * meshes through `resolveFile`; an analytic mesh is tessellated locally by `sceneDescToCopyInput` and keeps its own matrices): an instanced mesh gets its glb matrices in
+ * instance order, every other one the identity (the exporter already baked its transform into the glb).
+ */
+export function placeGlbInstances(instances: readonly { meshIndex: number; objectToWorld: ArrayLike<number> }[], placed: readonly GlbSceneMesh[] | null, meshIndices: readonly number[]): void {
+  for (const index of meshIndices) {
+    const matrices = placed?.[index]?.matrices;
+    const mine = instances.filter((inst) => inst.meshIndex === index);
+    if (matrices && matrices.length !== mine.length) throw new Error(`mesh ${index}: ${mine.length} scene-copy instances, ${matrices.length} glb matrices`);
+    mine.forEach((inst, k) => { inst.objectToWorld = matrices ? [...matrices[k]!] : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; });
+  }
 }
