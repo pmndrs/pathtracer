@@ -31,7 +31,7 @@
  *       pathFrames=64  pathRefs=3  pathRefSpp=512  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
  *       jitter=sampler,upscaler,centre (N11.2: who owns the camera jitter, one chain per value, tags get `_j<owner>`; `upscaler` = the upscaler core's per-frame offset through
  *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
- *       emisT=off,on,on:0.1:1 (P4.5c: the emission plane's temporal pass per config: `off` = the plain plane, the upscaler alone accumulates it; `on[:alpha[:clip]]` = reprojected history, V7.4; default: the session default, one config)
+ *       emisT=off,on,on:0.1:1,on:0.1:0:0.02 (P4.5c / V925: the emission plane's temporal pass per config: `off` = the plain plane, the upscaler alone accumulates it; `on[:alpha[:clip[:validateDepth]]]` (validateDepth > 0 = history validity test, max relative depth error per tap, normals cos >= 0.9) = reprojected history, V7.4; default: the session default, one config)
  *       spp=1,2,4 (R3: samples per pixel and frame, a list = one pass per value, `_spp<N>` in the keys)  policy=cap,rr1,thr0.05,rr2+thr0.02 (R3 termination: `cap` = depth cap only, the real-time default; `rrN` = Russian roulette from depth N; `thrV` = `integrator.throughputCutoff` V, biased; a list = one kernel per policy, `_<policy>` in the keys; use maxDepth=4)
  *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
@@ -496,11 +496,11 @@ try {
   const emitThreshold = numberArg(args, 'emitThreshold', 0);
   // P4.5c: emission-plane temporal configs; R3: samples per frame and termination policies.
   const emisConfigs = (args.emisT ?? '').split(',').filter(Boolean).map((c) => {
-    const [kind, a, k] = c.split(':');
-    if (kind !== 'off' && kind !== 'on') throw new Error(`emisT ${c}: use off | on[:alpha[:clip]]`);
-    return { name: kind === 'off' ? 'emisOff' : `emisOn${a ? `_a${a}` : ''}${k ? `_c${k}` : ''}`, enabled: kind === 'on', alpha: a ? Number(a) : 0.1, clip: k ? Number(k) : 0 };
+    const [kind, a, k, v, rg] = c.split(':');
+    if (kind !== 'off' && kind !== 'on') throw new Error(`emisT ${c}: use off | on[:alpha[:clip[:validateDepth]]]`);
+    return { name: kind === 'off' ? 'emisOff' : `emisOn${a ? `_a${a}` : ''}${k ? `_c${k}` : ''}${v ? `_v${v}` : ''}${rg === 'r' ? '_range' : rg === 's' ? '_still' : ''}`, enabled: kind === 'on', alpha: a ? Number(a) : 0.1, clip: k ? Number(k) : 0, validateDepth: v ? Number(v) : 0, validateRange: rg === 'r', validateStill: rg === 's' };
   });
-  const emisList: ({ name: string; enabled: boolean; alpha: number; clip: number } | null)[] = emisConfigs.length ? emisConfigs : [null];
+  const emisList: ({ name: string; enabled: boolean; alpha: number; clip: number; validateDepth: number; validateRange: boolean; validateStill: boolean } | null)[] = emisConfigs.length ? emisConfigs : [null];
   const sppList = (args.spp ?? '').split(',').filter(Boolean).map(Number);
   const sppIter: (number | null)[] = sppList.length ? sppList : [null];
   const policyNames = (args.policy ?? '').split(',').filter(Boolean);
@@ -597,7 +597,7 @@ try {
       notes[`${tag}_adapter`] = JSON.stringify(session.adapter.info.config);
       if (policy) notes[`${tag}_policy`] = `${policy}: maxDepth ${maxDepth}, RR from depth ${pol.rrStartDepth || 'off'}, throughput cutoff ${pol.throughputCutoff || 'off'}`;
       const setEmis = (e: (typeof emisList)[number]): void => {
-        if (e) session.arm.emissionTemporal = { enabled: e.enabled, alpha: e.alpha, clip: e.clip };
+        if (e) session.arm.emissionTemporal = { enabled: e.enabled, alpha: e.alpha, clip: e.clip, validateDepth: e.validateDepth, validateRange: e.validateRange, validateStill: e.validateStill };
       };
       const setVariant = (name: string) => {
         const v = VARIANTS[name];

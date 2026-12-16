@@ -50,6 +50,46 @@ Findings:
 3. **Recommendation: keep the plane unfiltered by default (`emisOff`); do not enable `emissionTemporal` for surface lamps.** It also costs an extra pass per frame, so it fails the "no more work by construction" rule regardless. If the static flicker of a sub-pixel lamp matters, the follow-up is a history VALIDITY test (previous viewZ / object id at the reprojected pixel, as SVGF does) before the blend; the clip alone is not enough. Opt-in stays as built.
 
 
+### P4.5d: history validity test for `emissionTemporal` (V925; same scene, SVGF, `emitThreshold=8`, 3 hashed seeds)
+
+Built in `bench/realtime/chain.ts` (opt-in per session via `arm.emissionTemporal.validateDepth`, off by default: the pass, its shader text for `validate` 0 and every default session are unchanged). The emission pass keeps copies of last frame's `viewZ` and `normal` and, before the blend, tests each of the 4 bilinear history taps (SVGF's per-tap test, weights renormalised over the valid taps, none valid = restart from the current sample): previous depth at the tap against this pixel's own previous depth (`motion.w`) within `validateDepth` (2%), and normals cos >= 0.9. The history is rounded to f16 in the shader as before (V910). Arms (page arg `emisT=on:alpha:clip:validateDepth[:r|s]`):
+- `_v0.02`: the exact test above. `_v0.02_range`: a tap is valid when its depth lies in the range of the previous depths of the pixel's 3x3 (no normal test). `_v0.02_still`: the exact test, skipped where the motion vector is ~0 (still camera).
+- Run: `node bench/runner/run.ts --page realtime-pipeline --load-wait 0 --no-lock --timeout 1500000 --args scenes=sponza-lamps-visible scenarios=static,path emitThreshold=8 refFile=<static reference of the first run> emisT=<arms> variants=svgf pathVariants=svgf ad=seed:<s>` (seeds 2261973619 / 229111015 / 3983417082; `range`: seed 1 only, it ghosted at once). Load average 3-30 (other agents' jobs), best effort, quality only. Metric dumps: `bench/results/realtime-quality/v915_*.json`; region error: `node bench/realtime/emission-region-error.ts <run dirs> --ref <reference.pfm>`.
+
+| metric (mean of seeds) | emisOff | emisOn (V7.4) | on clip 1 | exact test | exact + clip 1 | range test (1 seed) | **still-bypass test** | still-bypass + clip 1 |
+|---|---|---|---|---|---|---|---|---|
+| static f64 final relMSE | 0.0597 | 0.319 | 0.268 | 0.0531 | 0.0558 | 0.287 | 0.319 | 0.268 |
+| static f64 final relBias | -0.251 | -0.184 | -0.186 | -0.255 | -0.263 | -0.178 | -0.184 | -0.186 |
+| static f64 final FLIP | 0.125 | 0.127 | 0.126 | 0.125 | 0.124 | 0.127 | 0.127 | 0.126 |
+| static final relBias emit | -0.362 | -0.258 | -0.261 | -0.368 | -0.382 | -0.249 | -0.258 | -0.261 |
+| static final absflicker emit | 0.549 | 0.0814 | 0.0859 | 0.467 | 0.517 | 0.0865 | 0.0814 | 0.0859 |
+| static denoised absflicker emit | 12.5 | 1.28 | 1.47 | 12.7 | 13 | 1.55 | 1.28 | 1.47 |
+| path boil k4 final | 0.0106 | 0.0134 | 0.0143 | 0.0105 | 0.0107 | 0.013 | 0.0106 | 0.0109 |
+| path pose21 final relmse | 0.085 | 1.48e+03 | 12.5 | 0.139 | 0.131 | 516 | 0.418 | 0.147 |
+| path pose42 final relmse | 0.112 | 3.02e+03 | 7.6 | 0.108 | 0.139 | 789 | 0.321 | 0.153 |
+| path pose63 final relmse | 0.194 | 1.83e+03 | 19.8 | 0.367 | 0.295 | 1.2e+03 | 0.42 | 0.576 |
+| path pose21 / 42 / 63 final FLIP | 0.150 / 0.147 / 0.124 | 0.165 / 0.194 / 0.183 | 0.153 / 0.149 / 0.126 | 0.151 / 0.148 / 0.125 | 0.152 / 0.148 / 0.124 | 0.164 / 0.191 / 0.176 | 0.151 / 0.148 / 0.124 | 0.151 / 0.147 / 0.125 |
+| path final firefly % (3 poses) | 0.10 / 0.16 / 0.13 | 1.4 / 5.0 / 5.7 | 0.21 / 0.25 / 0.25 | 0.11 / 0.16 / 0.14 | 0.12 / 0.17 / 0.15 | 1.3 / 4.1 / 4.8 | 0.12 / 0.17 / 0.15 | 0.11 / 0.17 / 0.15 |
+
+Tonemapped region error (lamps dilated by 2; MSE x 1e-3 / energy ratio to reference; mean of 3 seeds; same method as above):
+
+| case | Off | On | On clip 1 | exact | exact + clip 1 | **still** | still + clip 1 |
+|---|---|---|---|---|---|---|---|
+| static, frame 64 | 47.1 / 0.64 | 40.0 / 0.74 | 40.4 / 0.74 | 46.6 / 0.63 | 45.2 / 0.62 | **40.0 / 0.74** | 40.4 / 0.74 |
+| path pose 21 | 71.1 / 0.44 | 159.2 / 0.69 | 98.4 / 0.63 | 72.6 / 0.43 | 68.9 / 0.45 | **72.9 / 0.43** | 67.8 / 0.46 |
+| path pose 42 | 78.9 / 0.42 | 160.6 / 0.63 | 100.2 / 0.58 | 78.6 / 0.43 | 75.5 / 0.43 | **78.6 / 0.42** | 74.7 / 0.44 |
+| path pose 63 | 61.9 / 0.51 | 150.8 / 0.73 | 91.6 / 0.68 | 63.1 / 0.51 | 60.3 / 0.53 | **62.1 / 0.52** | 59.8 / 0.54 |
+
+(Reproduces the P4.5c table above: Off 47.1 / 73.0, On 40.0 / 160.8.)
+
+Findings:
+1. **The exact per-tap test removes the ghost trails but also the AA benefit.** On a path it equals `off` (tonemapped region error 72.6 vs 71.1 at pose 21; whole-image relMSE 0.1-0.4 vs 0.09-0.2, fireflies 0.11-0.17% vs 0.10-0.16%, FLIP equal, ring energy 0.011 vs 0.009 against 0.18 for plain `on`). On the static camera it is ALSO `off`: the sub-pixel lamp's silhouette pixels change surface (lamp or wall) every frame under the sampler's jitter, so the test rejects exactly the pixels the plane's AA needs (energy 0.63, denoised absolute flicker 12.7, i.e. nothing gained).
+2. **A looser, neighbourhood test brings the ghosts back** (`range`, 1 seed: relMSE 516-1200, 1.3-4.8% fireflies). The history carries the lamp's colour, but the stored depth is the pixel's own surface, so a ghost that lodges in a 1 px band is "valid" next frame and the trail walks outward one pixel per frame. A depth-only validity test cannot hold this; the history texture would need its own depth (the depth it was shaded on).
+3. **Bypassing the test where the camera is still is the working arm** (`still`): with zero motion nothing can be disoccluded, so the static frames are exactly plain `on` (denoised absolute flicker 12.5 -> 1.28, lamp energy 0.64 -> 0.74, tonemapped lamp error -15%), and the moving frames equal `off` on tonemapped region error (+-1% without clip, -4..-9% with clip 1) and on FLIP, with boil k4 equal to off (0.0106 / 0.0109 against 0.0106; plain `on` 0.0134). Whole-image relMSE on a path is 2-5x off's (0.32-0.58 against 0.09-0.2) from the same reference-black spill pixels as in finding 1 of P4.5c, with no extra fireflies (0.12-0.17%).
+4. **Does the validated arm beat `off` on moving and static?** On lamp-region tonemapped error: static yes (-15%), moving a tie (without clip) or a small win (clip 1, -4..-9%, one-seed-spread 2%). On whole-image relMSE it loses on both (static 5x, moving 2-5x: reference-black pixels beside the lamp that receive a little glow; the metric's 0.01 floor), final FLIP is equal, and on static the reference-normalised emitter flicker is 20% higher (0.0415 -> 0.050) although the absolute one is 7x lower. So it removes the objection of finding 2 (the ghosts) but does not turn `emissionTemporal` into a clear win.
+5. **Recommendation: keep `emissionTemporal` off by default** (no default changed). The one case where it pays is a still camera with a sub-pixel emitter, and there `still` is the safe setting: it needs the extra pass and two guide copies per frame (a `viewZ` and a `normal` copy; QUIET-PASS cost row), and the upscaler's own accumulation already settles a still frame. If a lamp-heavy real-time scene wants it, enable `validateDepth: 0.02, validateStill: true, clip: 1`. Not tried: a history that stores its own depth (finding 2), motion-gated alpha for slow motion.
+
+
 ## R3: termination at equal spp after the denoiser
 
 Kernel `mode: 'realtime'`, maxDepth 4 (the reference is our tracer at depth 4, no RR), SVGF -> upscaler, `spp` samples per frame averaged. Policies: `cap` = depth cap only (the real-time default); `rr1` / `rr2` = Russian roulette from depth 1 / 2; `thr0.05` / `thr0.2` = `integrator.throughputCutoff` (biased). Columns: `den` = denoised stage against the render-size reference, `final` = after the upscaler; relMSE / relBias / LDR-FLIP (mean and max) at the last static frame; fire% = pixels above 10x the reference's own 99.9th-percentile luminance as the page defines it; flicker = the page's final-stage flicker; path = 2 poses of a camera orbit (relMSE mean, relBias mean) and boil k=1. Last column: the policy's ratio to `cap` of the denoised / final relMSE. Means over the seeds named.
