@@ -207,12 +207,16 @@ fn pipeCompositeRemod(@builtin(global_invocation_id) gid: vec3u) {
  * History is dropped off screen, on a cut, and (clip > 0) clipped to mean +- clip x sigma of the current 3x3 (a variance clip, the usual TAA ghost control).
  */
 const EMIS_TEMPORAL_WGSL = /* wgsl */ `
-struct P { w: u32, h: u32, alpha: f32, clip: f32, reset: u32, _a: u32, _b: u32, _c: u32 }
+struct P { w: u32, h: u32, alpha: f32, clip: f32, reset: u32, validate: u32, depthTol: f32, normalMin: f32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var cur: texture_2d<f32>;
 @group(0) @binding(2) var motion: texture_2d<f32>;
 @group(0) @binding(3) var prev: texture_2d<f32>;
 @group(0) @binding(4) var outH: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var curZ: texture_2d<f32>;
+@group(0) @binding(6) var prevZ: texture_2d<f32>;
+@group(0) @binding(7) var curN: texture_2d<f32>;
+@group(0) @binding(8) var prevN: texture_2d<f32>;
 @compute @workgroup_size(8, 8)
 fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= p.w || gid.y >= p.h) { return; }
@@ -230,7 +234,8 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
   }
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
-  let mo = textureLoad(motion, q, 0).xy;
+  let mv = textureLoad(motion, q, 0);
+  let mo = mv.xy;
   let ndc = vec2f((f32(q.x) + 0.5) / f32(p.w) * 2.0 - 1.0, 1.0 - (f32(q.y) + 0.5) / f32(p.h) * 2.0);
   let pn = ndc - mo;
   let pp = vec2f((pn.x * 0.5 + 0.5) * f32(p.w) - 0.5, (0.5 - pn.y * 0.5) * f32(p.h) - 0.5);
@@ -244,8 +249,54 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
     let b = textureLoad(prev, i0 + vec2i(1, 0), 0);
     let cc = textureLoad(prev, i0 + vec2i(0, 1), 0);
     let d = textureLoad(prev, i0 + vec2i(1, 1), 0);
-    h = mix(mix(a, b, t.x), mix(cc, d, t.x), t.y);
-    ok = h.w >= 1.0;
+    // validate == 3: exact test, bypassed where the motion is zero (a still camera in a static scene cannot disocclude: the sub-pixel jitter alone flips a silhouette pixel's surface, which is what the plane's AA averages)
+    if (p.validate == 0u || (p.validate == 3u && length(mo * vec2f(size) * 0.5) < 0.02)) {
+      h = mix(mix(a, b, t.x), mix(cc, d, t.x), t.y);
+      ok = h.w >= 1.0;
+    } else {
+      // V925: per-tap validity (SVGF's test): the previous frame's depth and normal at the tap must match what THIS pixel's surface had there (motion.w = its previous depth,
+      // the surface's own normal is static). A tap on the lamp the surface was hidden behind (a disocclusion) fails the depth test; the weights are renormalised over the valid taps, none valid = restart.
+      let zc = textureLoad(curZ, q, 0).x;
+      let nc = textureLoad(curN, q, 0).xyz;
+      let pd = mv.w;
+      // validate == 2 (range): a tap is valid when its previous depth lies in the range of the PREVIOUS depths of this pixel's 3x3 neighbourhood (the surfaces this pixel could have shown
+      // under sub-pixel jitter: a silhouette pixel flips between a lamp and the wall every frame), not only at this pixel's own surface; the normal test is dropped.
+      var lo = 1e30;
+      var hi = 0.0;
+      var nbMiss = false;
+      if (p.validate == 2u) {
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            let nq = clamp(q + vec2i(dx, dy), vec2i(0), size - 1);
+            let nz = textureLoad(motion, nq, 0).w;
+            if (nz > 0.0) { lo = min(lo, nz); hi = max(hi, nz); } else { nbMiss = true; }
+          }
+        }
+      }
+      let bw = array<f32, 4>((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+      let hs = array<vec4f, 4>(a, b, cc, d);
+      var wsum = 0.0;
+      var acc = vec4f(0.0);
+      for (var k = 0; k < 4; k++) {
+        let tq = i0 + vec2i(k & 1, k >> 1);
+        let zp = textureLoad(prevZ, tq, 0).x;
+        var good = hs[k].w >= 1.0;
+        if (p.validate == 2u) {
+          if (zp < 0.0) { good = good && hi > 0.0 && -zp >= lo * (1.0 - p.depthTol) && -zp <= hi * (1.0 + p.depthTol); }
+          else { good = good && (nbMiss || zc >= 0.0); }
+        } else if (zc < 0.0) {
+          good = good && zp < 0.0 && abs(-zp - pd) <= p.depthTol * max(pd, 1e-3) && dot(textureLoad(prevN, tq, 0).xyz, nc) >= p.normalMin;
+        } else {
+          good = good && zp >= 0.0;
+        }
+        if (good) {
+          wsum += bw[k];
+          acc += bw[k] * hs[k];
+        }
+      }
+      ok = wsum > 1e-3;
+      if (ok) { h = acc / wsum; }
+    }
   }
   let cap = ceil(1.0 / max(p.alpha, 1e-4));
   var n = 1.0;
@@ -496,7 +547,8 @@ function allocRenderSize(device: GPUDevice, label: string, w: number, h: number,
   const oidnProg = device.createBuffer({ label: `${label} oidn progressive`, size: n * 3 * 16, usage: GPUBufferUsage.STORAGE });
   const reactiveMask = reactive ? mk('reactive', 'rgba8unorm', TEX | GPUTextureUsage.STORAGE_BINDING) : undefined;
   const emisHist = emission ? ([mk('emission history a', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T), mk('emission history b', 'rgba16float', TEX | GPUTextureUsage.STORAGE_BINDING | COPY_SRC_T)] as [GPUTexture, GPUTexture]) : undefined;
-  return { sums, stride8, stride4, base4, packBuf, tex, depth, color, oidnTex, oidnProg, reactiveMask, emisHist };
+  const emisPrev = emission ? { viewZ: mk('emission prev viewZ', 'r32float'), normal: mk('emission prev normal', 'rgba16float') } : undefined;
+  return { sums, stride8, stride4, base4, packBuf, tex, depth, color, oidnTex, oidnProg, reactiveMask, emisHist, emisPrev };
 }
 
 function depthBindGroup(device: GPUDevice, pipe: GPURenderPipeline, params: GPUBuffer, viewZ: GPUTexture): GPUBindGroup {
@@ -547,11 +599,13 @@ export class PipelineArm {
   private readonly tonemapParams!: GPUBuffer;
   /** V7.4 emission history (ping-pong rgba16float, count in alpha) and its pass; only with `settings.emissionTemporal`. */
   private emisHist?: [GPUTexture, GPUTexture];
+  /** V925: last frame's viewZ and normal (copied at the end of every emission pass), for the history validity test. */
+  private emisPrev?: { viewZ: GPUTexture; normal: GPUTexture };
   private readonly emisPipe?: GPUComputePipeline;
   private readonly emisParams?: GPUBuffer;
   private emisIndex = 0;
   /** Runtime switches of the emission plane's temporal pass (when it exists): `alpha`, `clip`; `enabled` false adds the plane's current frame unfiltered. */
-  emissionTemporal = { enabled: true, alpha: 0.1, clip: 0 };
+  emissionTemporal: { enabled: boolean; alpha: number; clip: number; /** V925: history validity test (0 = off): max relative depth error of a tap */ validateDepth?: number; /** min cos of the normals (default 0.9) */ validateNormal?: number; /** V925: test against the depth range of the 3x3 neighbourhood instead of the pixel's own depth (keeps jittered silhouettes) */ validateRange?: boolean; /** V925: exact test, but no test where the motion vector is (nearly) zero */ validateStill?: boolean } = { enabled: true, alpha: 0.1, clip: 0 };
   /** The stage the display transform reads (`tonemap`); default 'final' (the upscaler's output). */
   private tonemapStageName: PipelineStage = 'final';
   setTonemapStage(stage: PipelineStage): void {
@@ -604,7 +658,7 @@ export class PipelineArm {
     // R7: the confidence mask rides the reactive pass; without the length term configured it runs with strength 0 (only the renderer-driven part).
     const reactiveCfg = s.reactive || (s.confidence ? { cap: 8, strength: 0 } : false);
     const et = s.emissionTemporal || undefined;
-    const { sums, stride8, stride4, base4, packBuf, tex, depth, color, oidnTex, oidnProg, reactiveMask, emisHist } = allocRenderSize(device, label, w, h, !!reactiveCfg, !!et);
+    const { sums, stride8, stride4, base4, packBuf, tex, depth, color, oidnTex, oidnProg, reactiveMask, emisHist, emisPrev } = allocRenderSize(device, label, w, h, !!reactiveCfg, !!et);
     const oidnParams = device.createBuffer({ label: `${label} oidn params`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const module = (code: string, name: string) => device.createShaderModule({ label: `${label} ${name}`, code });
     const [tonemapPipe, reactivePipe, accumPipe, packPipe, compositePipe, flickerPipe, oidnPrepPipe, depthPipe] = await Promise.all([
@@ -642,7 +696,7 @@ export class PipelineArm {
     await upscaler.prepare();
     Object.assign(upscaler.settings, s.upscaler ?? {});
     // The accumulate and pack groups need the kernel's planes buffer: built on the first `accumulate`.
-    const arm = new PipelineArm({ device, s, denoiser, filter: s.denoise === 'recurrent' ? 'recurrent' : 'svgf', upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthParams, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPipe, emisParams });
+    const arm = new PipelineArm({ device, s, denoiser, filter: s.denoise === 'recurrent' ? 'recurrent' : 'svgf', upscaler, sums, packBuf, packParams, accumParams, accumPipe, packPipe, compositePipe, depthPipe, depthParams, depthGroup, flickerPipe, stride8, stride4, base4, tex, depth, color, oidnPrepPipe, oidnParams, oidnProg, oidnTex, display, reactiveMask, reactivePipe, reactiveParams, tonemapPipe, tonemapParams, emisHist, emisPrev, emisPipe, emisParams });
     if (et) arm.emissionTemporal = { enabled: true, alpha: et.alpha ?? 0.1, clip: et.clip ?? 0 };
     if (s.confidence) arm.confidence = await HistoryConfidence.create(device, w, h, s.confidence);
     arm.setDenoiser(s.denoise ?? 'svgf', s.oidn ?? {});
@@ -679,7 +733,7 @@ export class PipelineArm {
     const label = this.tex.raw.label.replace(/ raw$/, '');
     if (!sameRender) {
       for (const b of [this.sums, this.packBuf, this.oidnProg]) b.destroy();
-      for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color, ...(this.reactiveMask ? [this.reactiveMask] : []), ...(this.emisHist ?? [])]) t.destroy();
+      for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color, ...(this.reactiveMask ? [this.reactiveMask] : []), ...(this.emisHist ?? []), ...(this.emisPrev ? Object.values(this.emisPrev) : [])]) t.destroy();
       for (const f of this.flicker) {
         f.state.destroy();
         f.params.destroy();
@@ -825,14 +879,19 @@ export class PipelineArm {
       const pp = new ArrayBuffer(32);
       new Uint32Array(pp, 0, 2).set([w, h]);
       new Float32Array(pp, 8, 2).set([this.emissionTemporal.alpha, this.emissionTemporal.clip]);
-      new Uint32Array(pp, 16, 1).set([reset || !this.emissionTemporal.enabled ? 1 : 0]);
+      new Uint32Array(pp, 16, 2).set([reset || !this.emissionTemporal.enabled ? 1 : 0, this.emissionTemporal.validateDepth ? (this.emissionTemporal.validateRange ? 2 : this.emissionTemporal.validateStill ? 3 : 1) : 0]);
+      new Float32Array(pp, 24, 2).set([this.emissionTemporal.validateDepth ?? 0, this.emissionTemporal.validateNormal ?? 0.9]);
       this.device.queue.writeBuffer(this.emisParams, 0, pp);
-      const eg = this.device.createBindGroup({ layout: this.emisPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.emisParams } }, { binding: 1, resource: t.emission.createView() }, { binding: 2, resource: t.motion.createView() }, { binding: 3, resource: (this.emisHist[w2] as GPUTexture).createView() }, { binding: 4, resource: (this.emisHist[1 - w2] as GPUTexture).createView() }] });
+      const eg = this.device.createBindGroup({ layout: this.emisPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.emisParams } }, { binding: 1, resource: t.emission.createView() }, { binding: 2, resource: t.motion.createView() }, { binding: 3, resource: (this.emisHist[w2] as GPUTexture).createView() }, { binding: 4, resource: (this.emisHist[1 - w2] as GPUTexture).createView() }, { binding: 5, resource: t.viewZ.createView() }, { binding: 6, resource: (this.emisPrev as { viewZ: GPUTexture }).viewZ.createView() }, { binding: 7, resource: t.normal.createView() }, { binding: 8, resource: (this.emisPrev as { normal: GPUTexture }).normal.createView() }] });
       const ep = encoder.beginComputePass({ label: 'pipe emission temporal' });
       ep.setPipeline(this.emisPipe);
       ep.setBindGroup(0, eg);
       ep.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
       ep.end();
+      // V925: this frame's guides become the next frame's "previous" (exact copies: r32float / rgba16float)
+      const prevPlanes = this.emisPrev as { viewZ: GPUTexture; normal: GPUTexture };
+      encoder.copyTextureToTexture({ texture: t.viewZ }, { texture: prevPlanes.viewZ }, { width: w, height: h });
+      encoder.copyTextureToTexture({ texture: t.normal }, { texture: prevPlanes.normal }, { width: w, height: h });
       this.emisIndex = 1 - w2;
       emission = this.emisHist[this.emisIndex] as GPUTexture;
     }
@@ -1243,7 +1302,7 @@ export class PipelineArm {
     this.upscaler.dispose();
     this.confidence?.destroy();
     for (const b of [...(this.emisParams ? [this.emisParams] : []), this.sums, this.packBuf, this.packParams, this.accumParams, this.oidnParams, this.oidnProg, this.tonemapParams, ...(this.reactiveParams ? [this.reactiveParams] : [])]) b.destroy();
-    for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color, this.display, ...(this.reactiveMask ? [this.reactiveMask] : []), ...(this.emisHist ?? [])]) t.destroy();
+    for (const t of [...Object.values(this.tex), ...Object.values(this.oidnTex), this.depth, this.color, this.display, ...(this.reactiveMask ? [this.reactiveMask] : []), ...(this.emisHist ?? []), ...(this.emisPrev ? Object.values(this.emisPrev) : [])]) t.destroy();
     for (const f of this.flicker) {
       f.state.destroy();
       f.params.destroy();
