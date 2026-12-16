@@ -112,8 +112,8 @@ importers:
         specifier: ^0.6.1
         version: 0.6.1(three@0.187.0)
       denoiser:
-        specifier: ^2.2.0
-        version: 2.2.0(onnxruntime-web@1.31.1)(three@0.187.0)
+        specifier: ^2.0.0
+        version: 2.0.0(onnxruntime-web@1.31.1)(three@0.187.0)
       three:
         specifier: 0.187.0
         version: 0.187.0
@@ -823,12 +823,12 @@ packages:
   deep-is@0.1.4:
     resolution: {integrity: sha512-oIPzksmTg4/MriiaYGO+okXDT7ztn/w3Eptv/+gSIdMdKsJo0u4CfYNFJPy+4SKMuCqGw2wxnA+URMg3t8a/bQ==}
 
-  denoiser@2.2.0:
-    resolution: {integrity: sha512-OcSGrHcx1IOkglT4Ev1NSTxRkL9ycLBCKAQBd0J050L7mb3Xcf9uCskZrWt42O0tPKo+nad7EKPFk5C+2qFH2A==}
+  denoiser@2.0.0:
+    resolution: {integrity: sha512-78PG9Nq6bsIZ9Fi7a+dc9gL6W3FbxAVEOEs9oOdr+O5eE2b6y9fJtKEh+B9rdbtzIjKQVXOCXsJ/ySEOevUKnQ==}
     peerDependencies:
       '@huggingface/kernels': 0.0.1-preview.3
       onnxruntime-web: ^1.27.0
-      three: '>=0.187.0'
+      three: '>=0.185.0'
     peerDependenciesMeta:
       '@huggingface/kernels':
         optional: true
@@ -1865,7 +1865,7 @@ snapshots:
 
   deep-is@0.1.4: {}
 
-  denoiser@2.2.0(onnxruntime-web@1.31.1)(three@0.187.0):
+  denoiser@2.0.0(onnxruntime-web@1.31.1)(three@0.187.0):
     optionalDependencies:
       onnxruntime-web: 1.31.1
       three: 0.187.0
