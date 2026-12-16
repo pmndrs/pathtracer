@@ -1,7 +1,7 @@
 // The megakernel variants (Tier 0 / env / OpenPBR / textured) shared by `size-snapshot.ts` (Node, fixed caps) and the `kernel-compile` page
 // (browser, the device's caps). Browser-safe: no node:fs.
 import type { Caps, SceneCopyPacking } from '@pmndrs/raytracer';
-import { createMaterial } from '@pmndrs/raytracer';
+import { buildCaps, createMaterial } from '@pmndrs/raytracer';
 import { loadMtlxMaterial, mtlxProgramsWgsl, ptApplyMode, ptDefaultS12Lobes, ptMaterialFeatures, ptMegakernelWgsl, ptRestirBuild, ptWavefrontBuild } from '@pmndrs/pathtracer';
 import { DOC_PROC, DOC_UV } from './scenes/ab/materialx-scenes.ts';
 
@@ -330,6 +330,21 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
       variants[`wf-${name}-${kernel}`] = () => ptWavefrontBuild(caps, (scenePacking ? { ...options, scenePacking } : options) as never)[kernel].code;
     }
     if (name.startsWith('refill-')) variants[`wf-${name}-primary`] = () => (ptWavefrontBuild(caps, (scenePacking ? { ...options, scenePacking } : options) as never).primary as { code: string }).code;
+  }
+  // P1.4c2b: the resource-table texture binding (`binding: 'table'`) on the wavefront: the kernels that bind the scene copy (shade; intersect and shadow with alpha MASK)
+  // read their textures through `getResource`, the others are the `tex*` text. New files only (the caps need the table feature, which the snapshot's caps lack).
+  const tableCaps = buildCaps({ features: new Set([...caps.features, 'chromium-experimental-sampling-resource-table']), limits: {} }, new Set(caps.wgslLanguageFeatures));
+  const tableTextures = { ...textures, binding: 'table' as const };
+  const tableBase: Record<string, object> = {
+    'tex-table': { format: {}, layout: texLayout, textures: tableTextures },
+    'tex-mask-table': { format: {}, layout: texLayout, textures: tableTextures, integrator: { alphaMask: true } },
+    'tex-mask-lod-table': { format: {}, layout: texLayout, textures: tableTextures, integrator: { alphaMask: true, materialLod: 'secondary' } },
+  };
+  for (const [name, options] of Object.entries(tableBase)) {
+    for (const kernel of ['camera', 'intersect', 'shade', 'shadow', 'args'] as const) {
+      variants[`wf-${name}-${kernel}`] = () => ptWavefrontBuild(tableCaps, (scenePacking ? { ...options, scenePacking } : options) as never)[kernel].code;
+    }
+    if (name.includes('-lod')) variants[`wf-${name}-shadeSecondary`] = () => (ptWavefrontBuild(tableCaps, (scenePacking ? { ...options, scenePacking } : options) as never).shadeSecondary as { code: string }).code;
   }
   return variants;
 }

@@ -10,7 +10,7 @@
  * ray), the blue-noise texture (`sampler: 'bluenoise'`: the G-buffer pass draws the same jitter pair as the shade pass) and the layered-albedo correction texture.
  * `setInputs` hands the views over; the megakernel does it before every encode.
  */
-import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, type Caps, type RtTripLog, type RtWgslBuild } from '@pmndrs/raytracer';
+import { DEFAULT_SCENE_PACKING, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, rtSceneCopyLayoutEntries, rtTransformWgsl, rtUsesResourceTable, rtWalkEntries, withBindings, type Caps, type RtTripLog, type RtWgslBuild } from '@pmndrs/raytracer';
 import { PT_TRIP_LOG_BYTES, ptCheckStorageBuffers, ptDecodeTripLog, ptTripFlushWgsl, ptTripLogDeclWgsl } from '../integrator/trip-log.ts';
 import { ptCameraBasis, type PtCameraBasis, type PtLookAtCamera } from '../integrator/camera.ts';
 import { PT_BLUENOISE_BINDING } from '../integrator/dimensions.ts';
@@ -211,7 +211,8 @@ export class PtRestirPasses {
     ];
     if (resolved.walkTripBudget !== null) ptCheckStorageBuffers(`${label} passes`, [withBindings(rtWalkEntries(options.format)), rtSceneCopyLayoutEntries(0, options.textures, options.scenePacking), ioEntries], "use scenePacking 'packed'");
     const ioLayout = device.createBindGroupLayout({ label: `${label} io`, entries: ioEntries });
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [walkLayout, sceneLayout, ioLayout] });
+    // P1.4c2b: the passes read the scene copy's textures (G-buffer uv, cutouts) through the table the scheduler sets on the pass, like the shade kernel.
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [walkLayout, sceneLayout, ioLayout], ...(rtUsesResourceTable(options.textures) ? { usesResourceTable: true } : {}) } as GPUPipelineLayoutDescriptor);
     const giBuild = resolved.restirGi ? ptRestirBuild(caps, options, 'gi') : null;
     const make = (entryPoint: string, build: RtWgslBuild) => rtCreateComputePipelineAsync(device, { label: `${label} ${entryPoint}`, layout, code: build.code, map: build.map, entryPoint });
     const entries: { entry: string; build: RtWgslBuild }[] = [...PT_RESTIR_ENTRIES.map((entry) => ({ entry, build: { code, map } })), ...(giBuild ? PT_RESTIR_GI_ENTRIES.map((entry) => ({ entry, build: giBuild })) : [])];

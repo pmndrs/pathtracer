@@ -78,11 +78,12 @@ const image = await pt.readImage();
 | `integrator.frame` with `integrator.aovs` | Both live in the tail of the accumulation buffer. |
 | `integrator.restir` with alpha mask, with `hooks`, or with `restir.sharedHit` | Not ported yet. |
 | `integrator.counters` with alpha mask | The cutout loop runs in the intersect kernel, which has no counter buffer. |
-| `textures.binding: 'table'` | Bindless textures run on the megakernel only. |
 
 `ptwfUnsupported(integratorOptions)` returns the integrator part of this check as a string, or `null`.
 
 Volumes, spectral rendering, ReSTIR GI, alpha cutouts, `materialLod`, hooks and the real-time frame planes all run on the wavefront within those limits.
+
+Bindless textures (`textures.binding: 'table'`) run on the wavefront too: the kernels that read the scene copy (shade, and intersect and shadow with alpha cutouts) take the scene copy's resource table, which `encode` sets on every pass.
 
 ## Choosing a scheduler
 
