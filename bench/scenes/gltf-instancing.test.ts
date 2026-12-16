@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { glbInstancedMesh, readGlbMeshes, readGlbNodes } from '../adapters/shared/glb.ts';
+import { glbInstancedMesh, glbSceneMeshes, placeGlbInstances, readGlbMeshes, readGlbNodes, readGlbWorldMeshes } from '../adapters/shared/glb.ts';
 import { toGltf, toMitsuba, toPbrt } from '../exporters/index.ts';
 import { worldMeshes } from '../exporters/common.ts';
 import { multiply, mirrorTwin, rotationY, scaling, tessellateBox, transformMesh, translation } from './geometry.ts';
@@ -141,5 +141,68 @@ describe.skipIf(!existsSync(modelFile))('AnisotropyRotationTest as kept instance
     const b = worldMeshes(baked, ASSETS_DIR).flatMap(key).sort();
     expect(a.length).toBe(b.length);
     expect(a).toEqual(b);
+  });
+});
+
+/** Oriented triangles as sorted keys: each triangle's three vertices rotated so the smallest comes first (a rotation keeps the winding, a flipped triangle gets another key). */
+function orientedTriangles(meshes: readonly { positions: Float32Array; indices: Uint32Array }[]): string[] {
+  const out: string[] = [];
+  for (const m of meshes) {
+    for (let t = 0; t < m.indices.length; t += 3) {
+      const v = [0, 1, 2].map((c) => Array.from(m.positions.subarray(m.indices[t + c]! * 3, m.indices[t + c]! * 3 + 3), (x) => x.toFixed(5)).join(' '));
+      const first = v.indexOf([...v].sort()[0]!);
+      out.push([v[first], v[(first + 1) % 3], v[(first + 2) % 3]].join('|'));
+    }
+  }
+  return out.sort();
+}
+const glbOf = (s: SceneDesc): ArrayBuffer => {
+  const data = toGltf(s, { assetsDir: ASSETS_DIR, spp: 0 }).files[0]!.data as Buffer;
+  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+};
+
+describe('world-space and per-scene-mesh reads of any web glb (issue #52 pages: trace-scenes, shade-check, rc-cascades)', () => {
+  it('readGlbWorldMeshes of an instanced glb is the baked world (worldMeshes) as an oriented triangle set, mirrors included', () => {
+    const s = scene();
+    const world = readGlbWorldMeshes(glbOf(s));
+    expect(world).toHaveLength(1 + 3 + 2);
+    expect(orientedTriangles(world)).toEqual(orientedTriangles(worldMeshes(s).map((w) => w.mesh)));
+    // and the winding is the baked one per placement, not only as a set (node order = scene order, instance order)
+    const baked = worldMeshes(s);
+    world.forEach((w, k) => expect(Array.from(w.indices)).toEqual(Array.from(baked[k]!.mesh.indices)));
+  });
+  it('readGlbWorldMeshes of a glb without instances equals readGlbMeshes', () => {
+    const s = scene();
+    s.meshes = [s.meshes[0]!];
+    const glb = glbOf(s);
+    expect(readGlbWorldMeshes(glb)).toEqual(readGlbMeshes(glb));
+  });
+  it('the mirrored kept and baked scenes give the same oriented world triangles', () => {
+    const kept = readGlbWorldMeshes(glbOf(getScene('gltf-instancing-mirror-kept')));
+    const baked = readGlbWorldMeshes(glbOf(getScene('gltf-instancing-mirror-baked')));
+    expect(kept.length).toBe(baked.length);
+    const a = orientedTriangles(kept);
+    expect(a.length).toBeGreaterThan(0);
+    expect(a).toEqual(orientedTriangles(baked));
+  });
+  it('glbSceneMeshes maps scene meshes to nodes (twin for mirrors) and placeGlbInstances puts the glb matrices on the scene-copy instances', () => {
+    const s = scene();
+    const placed = glbSceneMeshes(s, readGlbNodes(glbOf(s)), 'test')!;
+    expect(placed).toHaveLength(3);
+    expect(placed[0]!.matrices).toBeUndefined();
+    expect(placed[1]!.matrices).toEqual(plain);
+    expect(placed[2]!.matrices).toEqual(mirrors);
+    expect(Array.from(placed[2]!.mesh.indices)).toEqual(Array.from(mirrorTwin(local).indices));
+    const input = sceneDescToCopyInput(s);
+    for (const inst of input.instances) inst.objectToWorld = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    placeGlbInstances(input.instances, placed, [0, 1, 2]);
+    expect(input.instances[0]!.objectToWorld).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    expect(input.instances.slice(1, 4).map((i) => Array.from(i.objectToWorld))).toEqual(plain);
+    expect(input.instances.slice(4).map((i) => Array.from(i.objectToWorld))).toEqual(mirrors);
+    // more nodes than meshes (one merged file mesh): null; a node count that does not match an instanced scene: throws
+    const single = scene();
+    single.meshes = [single.meshes[0]!];
+    expect(glbSceneMeshes({ ...single, meshes: [] }, readGlbNodes(glbOf(single)), 'test')).toBeNull();
+    expect(() => glbSceneMeshes(s, readGlbNodes(glbOf(s)).slice(1), 'test')).toThrow();
   });
 });

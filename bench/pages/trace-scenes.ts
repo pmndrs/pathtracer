@@ -8,7 +8,8 @@
  *  - `sponza-white`: the Tier 2 Sponza from the web glb export (`node bench/adapters/export-scenes.ts`), plus a
  *    mirrored, scaled second instance above the atrium;
  *  - `edges`: a tessellated quad (bvh's `tessellatedQuad`) under three transforms and a closed tessellated box. Rays
- *    are aimed exactly at shared edges and vertices: the watertight trap (CLAUDE.md, Metal fma contraction).
+ *    are aimed exactly at shared edges and vertices: the watertight trap (CLAUDE.md, Metal fma contraction);
+ *  - any other registered scene name (`glbScene`): its web glb, instanced scenes (S8) with one mesh and an instance per glb matrix.
  *
  * Ray sets: primary (camera), incoherent (random origins and directions, half with random [tMin, tMax] intervals),
  * shadow (segments from primary hits to emitters / the sun / other surface points), edges (aimed at triangle edges and
@@ -16,9 +17,10 @@
  */
 import { createRandom, randomUnitVector, sharedEdgeRays, tessellatedQuad, type MeshGeometry, type Random, type TraceSceneInstance } from '@pmndrs/bvh';
 import { packRays, type Ray } from '@pmndrs/raytracer';
-import { fetchSceneGlb, readGlbMeshes } from '../adapters/shared/glb.ts';
+import { fetchSceneGlb, glbSceneMeshes, readGlbNodes, readGlbWorldMeshes } from '../adapters/shared/glb.ts';
 import { compose, rotationX, rotationY, scaling, tessellate, tessellateBox, translation } from '../scenes/geometry.ts';
 import type { CameraDesc, SceneDesc } from '../scenes/schema.ts';
+import { getScene } from '../scenes/index.ts';
 import { cornell } from '../scenes/tier0/cornell.ts';
 import { quadLight } from '../scenes/tier0/quad-light.ts';
 import { sponzaWhite } from '../scenes/tier2/sponza-white.ts';
@@ -135,7 +137,7 @@ export function quadLightScene(): TraceTestScene {
 
 export async function sponzaScene(): Promise<TraceTestScene> {
   const { glb } = await fetchSceneGlb(sponzaWhite);
-  const meshes = readGlbMeshes(glb).map((mesh) => {
+  const meshes = readGlbWorldMeshes(glb).map((mesh) => {
     // Per-triangle materials 0..6 so the walk's material path (triangle code, not instance code) is exercised.
     const materials = new Uint32Array(mesh.indices.length / 3);
     for (let t = 0; t < materials.length; t++) materials[t] = t % 7;
@@ -164,6 +166,38 @@ export function edgesScene(): TraceTestScene {
   return finish({ name: 'edges', meshes, instances, camera: null, aspect: 1, emitters: [], sun: null, closed: [3] });
 }
 
+/**
+ * Any other registered scene (`getScene`), from its web glb export: one trace mesh per scene mesh and one instance per placement, so an instanced scene (S8, V915:
+ * `gltf-instancing-kept`, `gltf-instancing-mirror-kept`) keeps its mesh once with an instance per glb matrix (a mirrored placement uses the mirror twin, as the path tracer does) and
+ * its baked twin (`-baked`) has the same triangles in world space. An export with more nodes than scene meshes (one big `file` mesh) is read as world-space nodes. Emitters are the
+ * meshes with `emission`; the sun is the first directional light.
+ */
+export async function glbScene(scene: SceneDesc): Promise<TraceTestScene> {
+  const { glb } = await fetchSceneGlb(scene);
+  const nodes = readGlbNodes(glb);
+  const placed = glbSceneMeshes(scene, nodes, 'trace-scenes');
+  const materials = Object.keys(scene.materials);
+  const meshes: TraceMesh[] = [];
+  const instances: TraceSceneInstance[] = [];
+  const emitters: number[] = [];
+  const add = (mesh: { positions: Float32Array; indices: Uint32Array; normals: Float32Array }, matrices: readonly (readonly number[])[], material: number, emitter: boolean) => {
+    const meshIndex = meshes.length;
+    meshes.push(withUvs(mesh.positions, mesh.indices, mesh.normals));
+    for (const m of matrices) {
+      if (emitter) emitters.push(instances.length);
+      instances.push({ meshIndex, instanceIndex: instances.length, objectToWorld: [...m], material, mask: emitter ? EMITTER_MASK : 0x01, static: true });
+    }
+  };
+  if (placed) {
+    scene.meshes.forEach((desc, i) => {
+      const p = placed[i]!;
+      add(p.mesh, p.matrices ?? [compose()], Math.max(0, materials.indexOf(desc.material)), !!desc.emission);
+    });
+  } else readGlbWorldMeshes(glb).forEach((mesh) => add(mesh, [compose()], 0, false));
+  const sun = scene.lights?.find((l) => l.type === 'directional') as { direction: Vec3 } | undefined;
+  return finish({ name: scene.name, meshes, instances, camera: scene.camera, aspect: scene.film.width / scene.film.height, emitters, sun: sun ? ([...sun.direction] as Vec3) : null, closed: [] });
+}
+
 export const TRACE_SCENES = ['cornell', 'quad-light', 'sponza-white', 'edges'] as const;
 export type TraceSceneName = (typeof TRACE_SCENES)[number];
 
@@ -172,7 +206,8 @@ export async function loadTraceScene(name: string): Promise<TraceTestScene> {
   if (name === 'quad-light') return quadLightScene();
   if (name === 'sponza-white') return sponzaScene();
   if (name === 'edges') return edgesScene();
-  throw new Error(`unknown trace scene '${name}' (have ${TRACE_SCENES.join(', ')})`);
+  // any other registered scene from its web glb (S8: instanced scenes included); getScene throws for an unknown name
+  return glbScene(getScene(name));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

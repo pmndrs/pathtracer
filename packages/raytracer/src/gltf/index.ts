@@ -7,3 +7,4 @@ export * from './load.ts';
 export * from './decompress.ts';
 export * from './ktx2.ts';
 export * from './png.ts';
+export * from './jpeg.ts';

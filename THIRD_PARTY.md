@@ -89,6 +89,12 @@ shader; examples only, not part of the packages.
 | `packages/pathtracer/src/volume/volume-wgsl.ts` (`ptVolTele`), `volume.ts` (`telescopingTransmittance`) | Blender Cycles `intern/cycles/kernel/integrator/shade_volume.h` (`volume_transmittance`) and `kernel/sample/mapping.h` (`sample_geometric_distribution`), after Misso, Bitterli, Georgiev, Jarosz 2022 (local clone `research/sources/native/cycles` (2026-11-11)) | Apache-2.0 (Blender Foundation; SPDX header) | Re-implementation of the structure (order distribution r = 0.9, cut-off at order 4, interleaved-half debiasing term) per brick DDA cell with the analytic minorant; k capped at 64; the shared order uniform is a hash of (sample index, cell). Opt-in `shadowTracking: 'telescoping'` (V2.3) |
 | `packages/pathtracer/src/volume/vspg-wgsl.ts` (`volumes.guiding: 'vspg'`) | Blender Cycles `kernel/integrator/shade_volume.h` (Volume Scattering Probability Guiding) after Xu et al. 2025 | Apache-2.0 (Blender Foundation) | The contribution-ratio guide L_scatter / (L_scatter + L_transmit) of earlier samples, the 75 / 25 defensive mix with the natural probability and the natural / guided branch weights; reformulated as a guided existence decision of the first majorant collision with a per-pixel accumulator guide; no Cycles code copied |
 
+### 1.8 jpeg-js (Eugene Ware), BSD-3-Clause; its decoder derives from pdf.js (notmasteryet), Apache-2.0
+
+| Our file | Source | Licence | Notes |
+|---|---|---|---|
+| `packages/raytracer/src/gltf/jpeg.ts` (issue #52) | `jpeg-js` 0.4.4 (npm), `lib/decoder.js` | BSD-3-Clause, Copyright (c) 2014 Eugene Ware; the decoder file carries pdf.js's Apache-2.0 notice, Copyright 2011 notmasteryet | Ported to TypeScript (types, no memory caps, no XHR loader, named errors for unsupported frames); the Huffman decoding, IDCT, upsampling and colour transforms are unchanged, so the output is bit-identical to jpeg-js (`bench/scenes/image-decode.test.ts`). Both notices are in the file header. `loadGltf` uses it by default for JPEG (`exactJpeg`). |
+
 ### 1.4 Clean-room status
 
 - NVIDIA RTX SDK repos (RTXPT, RTXDI, RTXGI, SHaRC, NRD): nothing ported. NRD code never opened.
@@ -112,7 +118,7 @@ in our packages. Versions, hashes and adapter ids are kept in [bench/adapters/CO
 | `meshoptimizer` (Arseny Kapoulkine) | 1.3.0 | MIT | `bench/scenes/gltf-decoders.ts`: `EXT_meshopt_compression` / `KHR_meshopt_compression` (decoder; the test also uses its encoder) |
 | Basis Universal transcoder `basis_transcoder.{js,wasm}` (Binomial LLC), the copy shipped in `three/examples/jsm/libs/basis/` | with `three` 0.187.0 | Apache-2.0 | `bench/scenes/gltf-decoders.ts`: `KHR_texture_basisu` (KTX2 -> RGBA8 through `createBasisKtx2Decoder`) |
 | `@cwasm/webp` (libwebp compiled to WebAssembly; libwebp is BSD-3-Clause) | 0.1.5 | MIT | `bench/scenes/gltf-decoders.ts`: `EXT_texture_webp` (synchronous decode, no native build) |
-| `jpeg-js` (Eugene Ware; baseline/progressive decoder derived from pdf.js, Apache-2.0) | 0.4.4 | BSD-3-Clause | `bench/scenes/image-decode.ts` (JPEG textures of glTF models, Node only; PNG is our own decoder) |
+| `jpeg-js` (Eugene Ware; baseline/progressive decoder derived from pdf.js, Apache-2.0) | 0.4.4 | BSD-3-Clause | `bench/scenes/image-decode.test.ts`: the oracle the package's port (1.8) is checked against. The bench decodes with the port since issue #52 |
 
 Tooling (dev only, not shipped): vite, vitest, typescript, eslint, `@webgpu/types` (all MIT/Apache-2.0/BSD under their own
 packages; see `pnpm-lock.yaml` for versions). Native reference renderers pbrt-v4 (BSD-2-Clause) and Mitsuba 3 (BSD-3-Clause)

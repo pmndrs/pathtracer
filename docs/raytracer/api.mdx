@@ -120,7 +120,8 @@ See [Loading glTF](/getting-started/loading-gltf).
 | --- | --- | --- |
 | `loadGltf` | function | Reads a `.glb` or `.gltf` (URL or bytes) into a `SceneCopyInput` with cameras, sun and notes. |
 | `LoadGltfOptions`, `GltfSceneInput` | type | Its options and result. |
-| `decodeImageWithCanvas` | function | The default image decoder (browsers and workers). |
+| `decodeImageWithCanvas` | function | The default image decoder for formats other than PNG and JPEG (browsers and workers). |
+| `decodePng`, `isPng`, `decodeJpeg`, `isJpeg` | function | The exact PNG and JPEG decoders `loadGltf` uses (RGBA8, row 0 = top, the same bytes in Node and browsers). |
 | `gltfSceneFromJson`, `gltfSceneToInput` | function | The two steps of `loadGltf`, for files you have already parsed. |
 | `parseGlb`, `isGlb` | function | GLB container parsing. |
 | `gltfMaterialToOpenPbr`, `openPbrToRtMaterial` | function | glTF material to OpenPBR parameters to a scene-copy material. |

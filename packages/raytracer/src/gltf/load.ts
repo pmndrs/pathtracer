@@ -8,10 +8,11 @@
  * `input.environment` yourself.
  *
  * Images: PNG is decoded by the exact decoder of `png.ts` (every colour type, 16-bit, Adam7, `tRNS`; the bytes the file stores, the same in
- * Node, browsers and workers; `exactPng: false` opts out). Other formats (JPEG, ...) go to `createImageBitmap` + `OffscreenCanvas` by default
- * (browsers and workers): 8 bits per channel, no colour-space conversion, no premultiplication on the bitmap, though a 2D canvas may still
- * premultiply internally, so the colour of nearly transparent texels can lose precision. Pass `decodeImage` for your own decoder (JPEG in Node,
- * where there is no canvas).
+ * Node, browsers and workers; `exactPng: false` opts out) and JPEG by the one of `jpeg.ts` (baseline and progressive, a port of jpeg-js: the same
+ * texels in Node, browsers and workers, which browsers' own JPEG decoders do not promise; `exactJpeg: false` opts out). Other formats go to
+ * `createImageBitmap` + `OffscreenCanvas` by default (browsers and workers): 8 bits per channel, no colour-space conversion, no premultiplication
+ * on the bitmap, though a 2D canvas may still premultiply internally, so the colour of nearly transparent texels can lose precision. Pass
+ * `decodeImage` for your own decoder (it sees every image the exact decoders do not take).
  */
 import type { PunctualLightInput, SunInput } from '../scene/lights.ts';
 import type { RtMaterialInput } from '../scene/material.ts';
@@ -21,6 +22,8 @@ import { gltfDecodersReady, gltfDecompress, gltfImageDecoder } from './decompres
 import type { GltfDecoders } from './decompress.ts';
 import { isGlb, parseGlb } from './glb.ts';
 import { openPbrToRtMaterial } from './material.ts';
+import { decodeJpeg, isJpeg } from './jpeg.ts';
+import type { JpegDecodeOptions } from './jpeg.ts';
 import { decodePng, isPng } from './png.ts';
 import type { GltfJson } from './read.ts';
 import { gltfSceneFromJson } from './scene.ts';
@@ -39,10 +42,14 @@ export interface LoadGltfOptions {
   textures?: boolean;
   /** Carry `TANGENT` for anisotropic materials. Default: when the file uses `KHR_materials_anisotropy`. */
   tangents?: boolean;
-  /** Image decoder for what is not a PNG (or every image with `exactPng: false`). Default: `createImageBitmap` + `OffscreenCanvas` (see the module comment); required for JPEG where those do not exist (Node). */
+  /** Image decoder for what the exact decoders do not take (not a PNG / JPEG, or every PNG / JPEG with `exactPng` / `exactJpeg` false). Default: `createImageBitmap` + `OffscreenCanvas` (see the module comment); not available in Node. */
   decodeImage?: GltfImageDecoder;
   /** Decode PNG with the exact decoder (`decodePng`) instead of `decodeImage` / the canvas (default true; a custom `decodeImage` still sees every non-PNG image). */
   exactPng?: boolean;
+  /** Decode JPEG (bytes `FF D8 FF` or mime type `image/jpeg`) with the exact decoder (`decodeJpeg`, a port of jpeg-js) instead of `decodeImage` / the canvas (default true). */
+  exactJpeg?: boolean;
+  /** Options of the exact JPEG decoder, e.g. its size caps `maxPixels` (default 2^28) and `maxMemoryBytes` (default 1 GiB); an image over them is skipped with a note. */
+  jpeg?: JpegDecodeOptions;
   /**
    * Opt-in decoders for compressed files (none is a dependency of this package): `draco` (draco3d's decoder module, `KHR_draco_mesh_compression`),
    * `meshopt` (meshoptimizer's `MeshoptDecoder`, `EXT_meshopt_compression` / `KHR_meshopt_compression`), `ktx2` (`createBasisKtx2Decoder(basis)`,
@@ -178,7 +185,12 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
   const images = new Map<number, GltfDecodedImage>();
   if (options.textures ?? true) {
     const other = options.decodeImage ?? decodeImageWithCanvas;
-    const decode = gltfImageDecoder(options.decoders, (options.exactPng ?? true) ? async (b, m) => (isPng(b) ? decodePng(b) : other(b, m)) : other);
+    const exactPng = options.exactPng ?? true, exactJpeg = options.exactJpeg ?? true;
+    const decode = gltfImageDecoder(options.decoders, async (b, m) => {
+      if (exactPng && isPng(b)) return decodePng(b);
+      if (exactJpeg && !isPng(b) && (isJpeg(b) || m === 'image/jpeg')) return decodeJpeg(b, options.jpeg);
+      return other(b, m);
+    });
     await Promise.all(usedImages(json).map(async (i) => {
       try {
         const { bytes: data, mimeType } = await imageBytes(json, buffers, i, resolve);

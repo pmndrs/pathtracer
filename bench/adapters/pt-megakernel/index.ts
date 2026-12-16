@@ -35,8 +35,8 @@ import { alphaCoverageOf, classifyAlphaCards, INSTANCE_MASK_MIXED, type AlphaCla
 import { uvTangents } from '../../scenes/tangents.ts';
 import { setImageTextureLoader } from '../../scenes/textures.ts';
 import { readPFM } from '../../metrics/pfm.ts';
-import { fetchSceneGlb, glbInstancedMesh, readGlbNodes } from '../shared/glb.ts';
-import type { GlbPrimitive } from '../shared/glb.ts';
+import { fetchSceneGlb, glbSceneMeshes, placeGlbInstances, readGlbNodes } from '../shared/glb.ts';
+import type { GlbSceneMesh } from '../shared/glb.ts';
 import { VbufferRaster } from '../shared/vbuffer-raster.ts';
 import type { GpuContext } from '../shared/gpu.ts';
 
@@ -480,7 +480,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     const files = scene.meshes.filter((mesh) => mesh.geometry.type === 'file');
     let resolveFile: ((geometry: unknown, mesh: MeshDesc) => TriangleMesh) | undefined;
     let fileMeshes: MeshDesc[] = [];
-    const instanceMatrices = new Map<number, number[][]>(); // scene mesh index -> the instance matrices of the web export (S8)
+    let placed: GlbSceneMesh[] | null = null; // per scene mesh: the web export's triangles and, for an instanced mesh, its instance matrices (S8)
     if (files.length > 0) {
       const { glb, approximations, images } = await fetchSceneGlb(scene);
       this.approximations = approximations;
@@ -493,38 +493,18 @@ export class PtMegakernelAdapter implements RendererAdapter {
         });
       }
       const nodes = readGlbNodes(glb);
-      const prims = nodes.map((n) => n.prim);
-      if (scene.meshes.some((mesh) => mesh.instances)) {
-        // S8 (V915): an instanced mesh is ONE glTF mesh with a node (matrix) per instance, every other mesh one world-space node, all in scene order. The instances are read back from the glb.
-        let cursor = 0;
-        const byMesh = new Map<MeshDesc, GlbPrimitive>();
-        scene.meshes.forEach((mesh, i) => {
-          if (mesh.instances) {
-            const found = glbInstancedMesh(nodes, i);
-            if (found.matrices.length !== mesh.instances.length) throw new Error(`pt-megakernel: scene '${scene.name}' mesh '${mesh.name}' has ${mesh.instances.length} instances but the web export has ${found.matrices.length}`);
-            byMesh.set(mesh, found.mesh);
-            instanceMatrices.set(i, found.matrices);
-            cursor += found.matrices.length;
-          } else {
-            const node = nodes[cursor++];
-            if (!node || node.matrix) throw new Error(`pt-megakernel: scene '${scene.name}' mesh '${mesh.name}': the web export's node ${cursor - 1} is not a world-space mesh (stale export?)`);
-            byMesh.set(mesh, node.prim);
-          }
-        });
-        if (cursor !== nodes.length) throw new Error(`pt-megakernel: scene '${scene.name}': the web export has ${nodes.length} mesh nodes, the scene needs ${cursor}`);
+      // S8 (V915): an instanced mesh is ONE glTF mesh with a node (matrix) per instance, every other mesh one world-space node, all in scene order (Tier 1 glTF scenes: one file
+      // mesh per glTF material); null when the export has more nodes than meshes (Sponza: its one file mesh is merged).
+      placed = glbSceneMeshes(scene, nodes, 'pt-megakernel');
+      if (placed) {
+        const byMesh = new Map(scene.meshes.map((mesh, i) => [mesh, placed![i]!.mesh as TriangleMesh]));
         resolveFile = (_g, mesh) => byMesh.get(mesh) as TriangleMesh;
-        fileMeshes = files;
-      } else if (prims.length === scene.meshes.length) {
-        // The export has one node per mesh, in scene order, already in world space (Tier 1 glTF scenes: one file mesh per glTF material).
-        const byMesh = new Map(scene.meshes.map((mesh, i) => [mesh, prims[i] as TriangleMesh]));
-        resolveFile = (_g, mesh) => byMesh.get(mesh) as TriangleMesh;
-        fileMeshes = files;
       } else {
-        if (files.length > 1) throw new Error(`pt-megakernel: scene '${scene.name}' has ${files.length} file meshes but the web export has ${prims.length} nodes for ${scene.meshes.length} meshes`);
-        const merged = mergeMeshes(prims);
+        if (files.length > 1) throw new Error(`pt-megakernel: scene '${scene.name}' has ${files.length} file meshes but the web export has ${nodes.length} nodes for ${scene.meshes.length} meshes`);
+        const merged = mergeMeshes(nodes.map((n) => n.prim));
         resolveFile = () => merged;
-        fileMeshes = files;
       }
+      fileMeshes = files;
     }
     let hdriMap: Image | undefined;
     if (scene.environment?.type === 'hdri') {
@@ -536,13 +516,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     let input = sceneDescToCopyInput(scene, { ...(resolveFile ? { resolveFile: resolveFile as never } : {}), ...(hdriMap ? { hdriMap } : {}) });
     // The glb is baked into world space (the exporter applied each mesh's transform): the instance transform must not apply it again.
     // An instanced mesh (S8) is the opposite: its local geometry stays local and the instance matrices are the glb's nodes.
-    for (const mesh of fileMeshes) {
-      const index = scene.meshes.indexOf(mesh);
-      if (mesh.instances) {
-        const matrices = instanceMatrices.get(index)!;
-        input.instances.filter((inst) => inst.meshIndex === index).forEach((inst, k) => { inst.objectToWorld = [...matrices[k]!]; });
-      } else input.instances.filter((inst) => inst.meshIndex === index).forEach((inst) => { inst.objectToWorld = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; });
-    }
+    placeGlbInstances(input.instances, placed, fileMeshes.map((mesh) => scene.meshes.indexOf(mesh)));
     if (this.settings.tangent === 'uv') for (const mesh of input.meshes) if (mesh.tangents && mesh.uvs) mesh.tangents = uvTangents({ positions: mesh.positions, indices: mesh.indices ? Uint32Array.from(mesh.indices) : Uint32Array.from({ length: mesh.positions.length / 3 }, (_, i) => i), uvs: mesh.uvs as Float32Array });
     if (input.sun && this.settings.sunAngularRadius !== undefined) input.sun = { ...input.sun, angularRadius: this.settings.sunAngularRadius };
     // R2b `alphaShadow: 'transmit'`: every cutout card goes into the mask-`alphaMixedMask` instance group (no triangle split), the walk tells cards from the rest
