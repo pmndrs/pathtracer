@@ -212,7 +212,9 @@ export type GeometryDesc =
   | {
       type: 'file'; path: string; format: 'glb' | 'gltf' | 'ply' | 'obj'; sha256?: string;
       /** glTF only: only the triangles of this glTF material index (-1 = primitives without a material), merged over all nodes. Default: everything. */
-      select?: { material: number };
+      select?: { material: number; /** `instancing: 'keep'` only: the kept instanced mesh `GltfScene.instanced[n]` (local-space triangles; its placements are the `MeshDesc.instances` of the mesh), instead of the baked triangles of `material`. */ instance?: number };
+      /** glTF only (S8, V915): read the file with `instancing: 'keep'`, so a mesh used by 2+ nodes is not part of the baked `select.material` triangles (they are the kept `select.instance` meshes). Default: every node baked. */
+      instancing?: 'keep';
       /** glTF flat mesh only (no `select`): drop exact duplicate triangles (same three vertices; the first stays): `same-winding` only same-winding copies, `any` also the reversed twin (Sponza: 70 reversed pairs, 0 same-winding; see `GltfLoadOptions`). Off by default so the hashes and goldens of existing scenes do not move (P1.10). */
       dedupe?: 'same-winding' | 'any';
       /** glTF only (`gltf-scene.ts` options): `normals` default `geometric`; `uvs` = the material's texture coordinates (with `KHR_texture_transform` applied); `tangents`, `colors` (COLOR_0 as rgba) are carried on the `TriangleMesh` for consumers that read them. */
@@ -224,6 +226,12 @@ export interface MeshDesc {
   geometry: GeometryDesc;
   material: string;
   transform?: Mat4;
+  /**
+   * Instancing (S8, V915): the geometry is stored ONCE (in its local space) and placed by each of these object-to-world matrices (the renderer's instance transform; a
+   * web glb gets one node with a matrix per entry; the native exporters bake them). `transform` must be absent (fold it into the matrices). A matrix with a negative
+   * determinant must be paired with geometry that already has the mirrored winding (the glTF loader's "mirror twin"): no consumer flips it, as the path tracer's kernel never reads the sign.
+   */
+  instances?: readonly Mat4[];
   /** Media on the two sides of this mesh (P5). Usually with an `interface` material (or a dielectric: a scattering glass). */
   medium?: MeshMediumDesc;
   /** Makes this mesh a diffuse area emitter with this radiance on its front face. */

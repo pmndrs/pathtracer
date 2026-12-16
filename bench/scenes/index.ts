@@ -25,10 +25,11 @@ import { tier1Scenes } from './tier1/textured.ts';
 import { tier1GltfSceneDescs } from './tier1/gltf-scenes.ts';
 import { tier1TexturedGltfSceneDescs } from './tier1/gltf-scenes-tex.ts';
 import { tier1ExtGltfSceneDescs } from './tier1/gltf-scenes-ext.ts';
+import { gltfInstancingMirrorScenes, gltfInstancingScenes } from './ab/gltf-instancing.ts';
 import { ablateScene, parseAblationName } from './tier1/ablations.ts';
 
 /** Experiment scenes without pbrt/Mitsuba references: light selection A/B (P1.4f) and the analytic `openpbr` checks (P2.21, P2.22). */
-export const abScenes: readonly SceneDesc[] = [...lightScenes, ...openpbrCheckScenes, ...weightBlendScenes, ...foliageScenes, ...alphaCardScenes, lodCornell, ...manyLightsScenes, ...restirScenes, ...neeEndpointScenes, ...volumeScenes, ...dispersionScenes, ...dispersiveCoatScenes, ...spectralSwatchScenes, ...materialxScenes, ...diffTransScenes, ...materialLobeScenes, ...texEmitterScenes, ...punctualScenes, ...realtimeGateScenes, ...envCheckScenes];
+export const abScenes: readonly SceneDesc[] = [...lightScenes, ...openpbrCheckScenes, ...weightBlendScenes, ...foliageScenes, ...alphaCardScenes, lodCornell, ...manyLightsScenes, ...restirScenes, ...neeEndpointScenes, ...volumeScenes, ...dispersionScenes, ...dispersiveCoatScenes, ...spectralSwatchScenes, ...materialxScenes, ...diffTransScenes, ...materialLobeScenes, ...texEmitterScenes, ...punctualScenes, ...realtimeGateScenes, ...envCheckScenes, ...gltfInstancingScenes, ...gltfInstancingMirrorScenes];
 export { volumeScenes };
 export { tier0Scenes, tier1Scenes, tier1GltfSceneDescs, tier1TexturedGltfSceneDescs, tier1ExtGltfSceneDescs, tier2Scenes, openpbrCheckScenes };
 

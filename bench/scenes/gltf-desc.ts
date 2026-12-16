@@ -7,10 +7,21 @@
  * `gltf-scene-desc.ts`, reads the downloaded model); a test asserts the two agree.
  */
 import { OPENPBR_EXT_TEXTURE_KEYS } from '@pmndrs/raytracer';
-import { scaling } from './geometry.ts';
-import type { CameraDesc, EnvironmentDesc, FilmDesc, IntegratorDesc, LightDesc, MaterialDesc, MeshDesc, SceneDesc, TextureDesc } from './schema.ts';
+import { multiply, scaling } from './geometry.ts';
+import type { CameraDesc, EnvironmentDesc, FilmDesc, IntegratorDesc, LightDesc, Mat4, MaterialDesc, MeshDesc, SceneDesc, TextureDesc } from './schema.ts';
 
 export interface GltfModelRef { /** Relative to bench/assets. */ path: string; format: 'glb' | 'gltf'; sha256: string }
+
+/**
+ * Kept instancing of a model (S8, V915; from `GltfScene.instanced` through `gltfInstancedBuild`, or a committed table): the shared meshes stay ONE mesh each with their node matrices
+ * (`MeshDesc.instances`), and the baked `select.material` meshes hold only what no other node shares.
+ */
+export interface GltfInstancedBuild {
+  /** glTF materials (-1 = default) that still have baked triangles; the rest are only instanced. */
+  bakedMaterials: readonly number[];
+  /** One per `GltfScene.instanced` entry, in that order (`instance` = its index there). */
+  meshes: readonly { instance: number; material: number; name: string; matrices: readonly Mat4[] }[];
+}
 
 export interface GltfDescMaterial { index: number; name?: string; material: MaterialDesc }
 
@@ -33,6 +44,8 @@ export interface GltfSceneBuild {
   integrator: IntegratorDesc;
   lights?: LightDesc[];
   environment?: EnvironmentDesc;
+  /** Keep the model's shared meshes instanced instead of baked (S8, V915). */
+  instanced?: GltfInstancedBuild;
   /** Materials (by glTF name or index) whose meshes are left out (labels). */
   dropMaterials?: readonly (string | number)[];
   /** Materials (by glTF name or index) replaced by another description (a textured backdrop -> factor-only grey). */
@@ -66,25 +79,40 @@ export function buildGltfSceneDesc(b: GltfSceneBuild): SceneDesc {
   });
   const materials: Record<string, MaterialDesc> = {};
   const meshes: MeshDesc[] = [];
-  const mesh = (index: number, name: string | undefined, material: MaterialDesc): void => {
+  const scaled = b.scale !== undefined && b.scale !== 1;
+  const mesh = (index: number, name: string | undefined, material: MaterialDesc, inst?: GltfInstancedBuild['meshes'][number]): void => {
     const key = gltfMaterialKey(index, name);
     materials[key] = material;
     const uvs = materialUsesTexture(material) || isAnisotropic(material);
     meshes.push({
-      name: key,
+      name: inst ? `${key}-inst${inst.instance}` : key,
       // Anisotropic scenes (P2.26): every mesh carries TANGENT (one file load for the scene) and the anisotropic ones their uvs (the references' tangent is dp/du).
-      geometry: { type: 'file', path: b.model.path, format: b.model.format, sha256: b.model.sha256, select: { material: index }, attributes: { ...(b.normals ? { normals: b.normals } : {}), ...(uvs ? { uvs: true } : {}), ...(anyAniso ? { tangents: true } : {}) } },
+      geometry: { type: 'file', path: b.model.path, format: b.model.format, sha256: b.model.sha256, select: { material: index, ...(inst ? { instance: inst.instance } : {}) }, ...(b.instanced ? { instancing: 'keep' as const } : {}), attributes: { ...(b.normals ? { normals: b.normals } : {}), ...(uvs ? { uvs: true } : {}), ...(anyAniso ? { tangents: true } : {}) } },
       material: key,
       ...(materialUsesTexture(material) ? { uv: {} } : {}),
-      ...(b.scale !== undefined && b.scale !== 1 ? { transform: scaling(b.scale) } : {}),
+      // An instanced mesh has no `transform`: the scene scale is folded into every instance matrix.
+      ...(inst ? { instances: inst.matrices.map((m) => (scaled ? multiply(scaling(b.scale!), m) : [...m])) } : scaled ? { transform: scaling(b.scale!) } : {}),
     });
+  };
+  const baked = (index: number): boolean => !b.instanced || b.instanced.bakedMaterials.includes(index);
+  const resolved = (m: GltfDescMaterial): MaterialDesc => {
+    const replacement = Object.entries(b.replace ?? {}).find(([k]) => matches(k, m));
+    return replacement ? replacement[1] : m.material;
   };
   for (const m of b.materials) {
     if (dropped(m)) continue;
-    const replacement = Object.entries(b.replace ?? {}).find(([k]) => matches(k, m));
-    mesh(m.index, m.name, replacement ? replacement[1] : m.material);
+    if (baked(m.index)) mesh(m.index, m.name, resolved(m));
   }
-  if (b.defaultMaterial) mesh(-1, undefined, b.defaultMaterial);
+  if (b.defaultMaterial && baked(-1)) mesh(-1, undefined, b.defaultMaterial);
+  for (const inst of b.instanced?.meshes ?? []) {
+    if (inst.material < 0) {
+      if (b.defaultMaterial) mesh(-1, undefined, b.defaultMaterial, inst);
+      continue;
+    }
+    const m = b.materials.find((x) => x.index === inst.material);
+    if (!m) throw new Error(`scene '${b.name}': kept instanced mesh '${inst.name}' uses glTF material ${inst.material}, which is not in the material table`);
+    if (!dropped(m)) mesh(m.index, m.name, resolved(m), inst);
+  }
 
   const used = new Set<string>();
   for (const m of Object.values(materials)) if (m.type === 'openpbr' || m.type === 'pbr') for (const k of [m.baseColorTexture, m.metallicRoughnessTexture, m.normalTexture, m.emissiveTexture, ...(m.type === 'openpbr' ? OPENPBR_EXT_TEXTURE_KEYS.map((f) => m[f]) : [])]) if (k) used.add(k);

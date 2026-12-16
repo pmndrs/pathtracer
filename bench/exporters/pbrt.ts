@@ -307,6 +307,7 @@ export const toPbrt: Exporter = (scene, opts) => {
     lines.push(`Texture "${t.name}" "spectrum" "imagemap" "string filename" "${t.file}" "string filter" "bilinear" "string wrap" "${t.wrap}" "string encoding" "sRGB"`);
   }
   if (textures.size > 0) approximations.push('pbrt: image textures use the `bilinear` imagemap filter, which still selects a mip level from the (scaled) camera ray differentials; Mitsuba bilinear is level 0 only. Spectral uplift of the texel RGB as for any reflectance.');
+  if (scene.meshes.some((mesh) => mesh.instances)) approximations.push('pbrt: instanced meshes (`MeshDesc.instances`, S8) are baked into one world-space plymesh per instance (V915): the images are identical, the memory is not shared.');
   for (const w of worldMeshes(scene, opts.assetsDir)) {
     const m = scene.materials[w.desc.material];
     if (!m) throw new Error(`mesh '${w.desc.name}': unknown material '${w.desc.material}'`);

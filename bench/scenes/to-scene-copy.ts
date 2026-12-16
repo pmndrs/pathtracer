@@ -21,7 +21,7 @@
 import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh, RtMaterialInput, SceneCopyOptions, PunctualLightInput } from '@pmndrs/raytracer';
 import { buildSceneCopy, envMapMean, openPbrToRtMaterial, OPENPBR_EXT_TEXTURE_KEYS, rotationTurns, type SceneCopy } from '@pmndrs/raytracer';
 import { compose, tessellate, type TriangleMesh } from './geometry.ts';
-import type { DirectionalLightDesc, EnvironmentDesc, GeometryDesc, MaterialDesc, MeshDesc, Rgb, SceneDesc } from './schema.ts';
+import type { DirectionalLightDesc, EnvironmentDesc, GeometryDesc, Mat4, MaterialDesc, MeshDesc, Rgb, SceneDesc } from './schema.ts';
 import { generateTexture } from './textures.ts';
 
 /** Instance masks (same values as bench/pages/trace-scenes.ts): rays with `MASK_NO_EMITTERS` skip emitters. */
@@ -162,13 +162,19 @@ export function sceneDescToCopyInput(scene: SceneDesc, options: DescToSceneCopyO
         : tessellate(geometry, { ...(desc.uv ? { uv: desc.uv } : {}), ...(desc.uv1 ? { uv1: desc.uv1 } : {}) });
     meshes.push({ positions: local.positions, indices: local.indices, normals: local.normals, ...(local.uvs ? { uvs: local.uvs } : {}), ...(local.uvs1 ? { uvs1: local.uvs1 } : {}), ...(local.tangents ? { tangents: local.tangents } : {}) });
     meshNames.push(desc.name);
-    instances.push({
-      meshIndex: i,
-      instanceIndex: i,
-      objectToWorld: desc.transform ? [...desc.transform] : compose(),
-      material: materialIndex(desc),
-      mask: desc.emission ? INSTANCE_MASK_EMITTER : INSTANCE_MASK_PLAIN,
-    });
+    if (desc.instances && desc.transform) throw new RangeError(`scene '${scene.name}': mesh '${desc.name}' has \`instances\` and \`transform\` (fold the transform into the instance matrices)`);
+    // S8 (V915): `instances` = one scene-copy instance per matrix over the one mesh (the trace tree and the surface data are stored once).
+    const placements: readonly Mat4[] = desc.instances ?? [desc.transform ?? compose()];
+    const material = materialIndex(desc);
+    for (const m of placements) {
+      instances.push({
+        meshIndex: i,
+        instanceIndex: instances.length,
+        objectToWorld: [...m],
+        material,
+        mask: desc.emission ? INSTANCE_MASK_EMITTER : INSTANCE_MASK_PLAIN,
+      });
+    }
   });
 
   const directional = (scene.lights ?? []).filter((light): light is DirectionalLightDesc => light.type === 'directional');

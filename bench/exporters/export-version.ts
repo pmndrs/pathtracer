@@ -7,7 +7,7 @@
  * Changing any file listed in `EXPORTER_SOURCES` (same test file) makes that test fail until you bump
  * `EXPORTER_VERSION` and paste the new hash it prints into `EXPORTER_SOURCES_SHA256`.
  */
-export const EXPORTER_VERSION = 2;
+export const EXPORTER_VERSION = 3;
 
 /** sha256 over the exporter's source files (names + LF-normalised text, in `EXPORTER_SOURCES` order). */
-export const EXPORTER_SOURCES_SHA256 = '7beeb94c1723199fceb44d402d1830748babe3036b822bca4d2d66c24528e630';
+export const EXPORTER_SOURCES_SHA256 = 'b1b95c2c638ded37c7ba22598a4b7986e0fc72fffc69e90db0cbba8effdb765a';

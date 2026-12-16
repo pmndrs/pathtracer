@@ -8,6 +8,7 @@ import type { SceneDesc } from '../../scenes/schema.ts';
 
 import { benchAssets } from '../../site-paths.ts';
 import { EXPORTER_VERSION } from '../../exporters/export-version.ts';
+import { determinant3, mirrorTwin } from '../../scenes/geometry.ts';
 
 export const WEB_EXPORT_DIR = benchAssets + '/generated/web';
 
@@ -73,12 +74,18 @@ export async function fetchSceneGlb(scene: SceneDesc): Promise<SceneGlb> {
   return { glb: await glb.arrayBuffer(), approximations: meta.approximations, images };
 }
 
-/** Minimal GLB reader for the bench's own export (bench/exporters/gltf.ts): float VEC3 POSITION/NORMAL, optional float VEC2 TEXCOORD_0 / TEXCOORD_1, u32 indices. */
-export function readGlbMeshes(glb: ArrayBuffer): { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; uvs1?: Float32Array; tangents?: Float32Array }[] {
+export interface GlbPrimitive { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; uvs1?: Float32Array; tangents?: Float32Array }
+/** One mesh node of the bench export: its primitive (the SAME object for every node that uses one glTF mesh) and, for an instance (S8, V915), its matrix. */
+export interface GlbNode { prim: GlbPrimitive; /** Column-major node matrix; absent for the ordinary world-space nodes. */ matrix?: number[]; /** `extras.sceneMesh`: the index of the scene mesh an instance node belongs to. */ sceneMesh?: number; instance?: number }
+
+type GlbJson = { accessors: { bufferView: number; byteOffset?: number; componentType: number; count: number; type: string }[]; bufferViews: { byteOffset?: number; byteLength: number; byteStride?: number }[]; meshes: { primitives: { attributes: Record<string, number>; indices?: number }[] }[]; nodes: { mesh?: number; matrix?: number[]; extras?: { sceneMesh?: number; instance?: number } }[] };
+
+/** Minimal GLB reader for the bench's own export (bench/exporters/gltf.ts): float VEC3 POSITION/NORMAL, optional float VEC2 TEXCOORD_0 / TEXCOORD_1, u32 indices. Every mesh node, in node order. */
+export function readGlbNodes(glb: ArrayBuffer): GlbNode[] {
   const view = new DataView(glb);
   if (view.getUint32(0, true) !== 0x46546c67) throw new Error('not a GLB');
   let offset = 12;
-  let json: { accessors: { bufferView: number; byteOffset?: number; componentType: number; count: number; type: string }[]; bufferViews: { byteOffset?: number; byteLength: number; byteStride?: number }[]; meshes: { primitives: { attributes: Record<string, number>; indices?: number }[] }[]; nodes: { mesh?: number; matrix?: number[] }[] } | null = null;
+  let json: GlbJson | null = null;
   let bin: Uint8Array | null = null;
   while (offset + 8 <= glb.byteLength) {
     const length = view.getUint32(offset, true);
@@ -103,20 +110,53 @@ export function readGlbMeshes(glb: ArrayBuffer): { positions: Float32Array; norm
     if (kind === 'u32' && accessor.componentType !== 5125) throw new Error('indices must be u32');
     return kind === 'f32' ? new Float32Array(bytes) : new Uint32Array(bytes);
   };
-  const out: { positions: Float32Array; normals: Float32Array; indices: Uint32Array; uvs?: Float32Array; uvs1?: Float32Array; tangents?: Float32Array }[] = [];
+  // One decoded primitive per (mesh, primitive): the nodes that share a glTF mesh share the object (S8, V915).
+  const decoded = new Map<string, GlbPrimitive>();
+  const out: GlbNode[] = [];
   for (const node of doc.nodes) {
     if (node.mesh === undefined) continue;
-    if (node.matrix) throw new Error('mesh nodes with a matrix are not expected in the bench export');
-    for (const primitive of doc.meshes[node.mesh]?.primitives ?? []) {
-      out.push({
-        positions: read(primitive.attributes.POSITION as number, 'f32') as Float32Array,
-        normals: read(primitive.attributes.NORMAL as number, 'f32') as Float32Array,
-        indices: read(primitive.indices as number, 'u32') as Uint32Array,
-        ...(primitive.attributes.TEXCOORD_0 !== undefined ? { uvs: read(primitive.attributes.TEXCOORD_0, 'f32') as Float32Array } : {}),
-        ...(primitive.attributes.TEXCOORD_1 !== undefined ? { uvs1: read(primitive.attributes.TEXCOORD_1, 'f32') as Float32Array } : {}),
-        ...(primitive.attributes.TANGENT !== undefined ? { tangents: read(primitive.attributes.TANGENT, 'f32') as Float32Array } : {}),
-      });
-    }
+    const primitives = doc.meshes[node.mesh]?.primitives ?? [];
+    primitives.forEach((primitive, pi) => {
+      const key = `${node.mesh}/${pi}`;
+      let prim = decoded.get(key);
+      if (!prim) {
+        prim = {
+          positions: read(primitive.attributes.POSITION as number, 'f32') as Float32Array,
+          normals: read(primitive.attributes.NORMAL as number, 'f32') as Float32Array,
+          indices: read(primitive.indices as number, 'u32') as Uint32Array,
+          ...(primitive.attributes.TEXCOORD_0 !== undefined ? { uvs: read(primitive.attributes.TEXCOORD_0, 'f32') as Float32Array } : {}),
+          ...(primitive.attributes.TEXCOORD_1 !== undefined ? { uvs1: read(primitive.attributes.TEXCOORD_1, 'f32') as Float32Array } : {}),
+          ...(primitive.attributes.TANGENT !== undefined ? { tangents: read(primitive.attributes.TANGENT, 'f32') as Float32Array } : {}),
+        };
+        decoded.set(key, prim);
+      }
+      out.push({ prim, ...(node.matrix ? { matrix: node.matrix } : {}), ...(node.extras?.sceneMesh !== undefined ? { sceneMesh: node.extras.sceneMesh } : {}), ...(node.extras?.instance !== undefined ? { instance: node.extras.instance } : {}) });
+    });
   }
   return out;
+}
+
+/** Minimal GLB reader for the bench's own export, one primitive per mesh node (world space: the exporter bakes every ordinary mesh). A node with a matrix (an instance, S8) throws: use `readGlbNodes`. */
+export function readGlbMeshes(glb: ArrayBuffer): GlbPrimitive[] {
+  return readGlbNodes(glb).map((n) => {
+    if (n.matrix) throw new Error('mesh nodes with a matrix (instances) are not expected here: use readGlbNodes');
+    return n.prim;
+  });
+}
+
+/**
+ * The instances of one instanced scene mesh as the kernel wants them (S8, V915): the glb's node matrices, and the local mesh with the winding the kernel needs. The file keeps the original
+ * winding (glTF flips a negative-determinant node itself), the path tracer's instance transform never reads the sign, so a mirrored instance gets the mirror twin of the mesh.
+ */
+export function glbInstancedMesh(nodes: readonly GlbNode[], sceneMesh: number): { mesh: GlbPrimitive; matrices: number[][] } {
+  const mine = nodes.filter((n) => n.sceneMesh === sceneMesh);
+  if (mine.length === 0) throw new Error(`the web export has no instance nodes for scene mesh ${sceneMesh}`);
+  const first = mine[0]!;
+  const mirrored = determinant3(first.matrix!) < 0;
+  for (const n of mine) {
+    if (!n.matrix || n.prim !== first.prim) throw new Error(`scene mesh ${sceneMesh}: its instance nodes do not share one mesh`);
+    if ((determinant3(n.matrix) < 0) !== mirrored) throw new Error(`scene mesh ${sceneMesh}: instances mix positive and negative determinants`);
+  }
+  mine.sort((a, b) => (a.instance ?? 0) - (b.instance ?? 0));
+  return { mesh: mirrored ? mirrorTwin(first.prim) : first.prim, matrices: mine.map((n) => n.matrix!) };
 }

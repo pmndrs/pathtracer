@@ -406,8 +406,10 @@ export function meshToWorld(mesh: MeshDesc, opts: TessellateOptions = {}): Trian
 }
 
 /** Apply a column-major object-to-world matrix to a mesh (normals by the inverse transpose; winding flips on mirror). */
-export function transformMesh(local: TriangleMesh, m: Mat4 | undefined): TriangleMesh {
+export function transformMesh(local: TriangleMesh, m: Mat4 | undefined, opts: { keepWinding?: boolean } = {}): TriangleMesh {
   if (!m) return local;
+  // `keepWinding`: the local mesh is already the mirror twin of an instanced mesh (winding and tangent handedness flipped in local space), so a negative-determinant matrix flips nothing again.
+  const mirrors = determinant3(m) < 0 && !opts.keepWinding;
   const n = local.positions.length / 3;
   const positions = new Float32Array(n * 3);
   const normals = new Float32Array(n * 3);
@@ -418,7 +420,7 @@ export function transformMesh(local: TriangleMesh, m: Mat4 | undefined): Triangl
     normals.set(nn, i * 3);
   }
   let indices = local.indices;
-  if (determinant3(m) < 0) {
+  if (mirrors) {
     indices = new Uint32Array(local.indices);
     for (let t = 0; t < indices.length; t += 3) {
       const tmp = indices[t + 1]!;
@@ -429,7 +431,7 @@ export function transformMesh(local: TriangleMesh, m: Mat4 | undefined): Triangl
   let tangents: Float32Array | undefined;
   if (local.tangents) {
     // A tangent is a direction (the upper 3x3 of the matrix, renormalised); a mirror flips the winding, so it flips the bitangent sign too.
-    const mirror = determinant3(m) < 0 ? -1 : 1;
+    const mirror = mirrors ? -1 : 1;
     tangents = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) {
       const x = local.tangents[i * 4]!, y = local.tangents[i * 4 + 1]!, z = local.tangents[i * 4 + 2]!;
@@ -438,6 +440,22 @@ export function transformMesh(local: TriangleMesh, m: Mat4 | undefined): Triangl
     }
   }
   return { positions, normals, indices, ...(local.uvs ? { uvs: local.uvs } : {}), ...(local.uvs1 ? { uvs1: local.uvs1 } : {}), ...(tangents ? { tangents } : {}) };
+}
+
+/** The mirror twin of a mesh (and of a twin: it is an involution): every triangle's winding flipped and the tangent handedness (w) negated. Instances with a negative-determinant matrix use a twin (`MeshDesc.instances`). */
+export function mirrorTwin(mesh: TriangleMesh): TriangleMesh {
+  const indices = new Uint32Array(mesh.indices);
+  for (let t = 0; t < indices.length; t += 3) {
+    const tmp = indices[t + 1]!;
+    indices[t + 1] = indices[t + 2]!;
+    indices[t + 2] = tmp;
+  }
+  let tangents: Float32Array | undefined;
+  if (mesh.tangents) {
+    tangents = new Float32Array(mesh.tangents);
+    for (let i = 3; i < tangents.length; i += 4) tangents[i] = -tangents[i]!;
+  }
+  return { ...mesh, indices, ...(tangents ? { tangents } : {}) };
 }
 
 /** Total surface area of a triangle mesh. */
