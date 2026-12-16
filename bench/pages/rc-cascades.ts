@@ -22,7 +22,8 @@
  *
  * Timings are provisional: best effort on a shared machine (the runner records load), Mrays/s = rays / GPU time of the pass.
  *
- * Args: width=1280 (film width, height 9/16 of it)  cascades=4  spacing=0.25 (Δ0, m)  dirs0=4  growth=4  sample_ms=300  rounds=5  merge=1  split=1  timing=1
+ * Args: width=1280 (film width, height 9/16 of it)  cascades=4  spacing=0.25 (Δ0, m)  dirs0=4  growth=4  sample_ms=300  rounds=5  merge=1  split=1  timing=1  morton=0
+ *   morton=1 adds probes-hit-morton / probes-shaded-morton per cascade (order 'morton', #61; the directions must be powers of two, so dirs0 too)
  */
 import { buildTraceScene, createMeshBvhBuilder, uploadTraceScene, type TraceSceneBuffers } from '@pmndrs/bvh';
 import {
@@ -268,6 +269,7 @@ try {
   const doMerge = numberArg(args, 'merge', 1) !== 0;
   const doSplit = numberArg(args, 'split', 1) !== 0;
   const doTiming = numberArg(args, 'timing', 1) !== 0;
+  const doMorton = numberArg(args, 'morton', 0) !== 0;
   if (rounds % 2) throw new Error('rounds must be even (ABBA)');
 
   if (!navigator.gpu) throw new Error('navigator.gpu is undefined: no WebGPU in this browser.');
@@ -305,6 +307,9 @@ try {
   const raysHit = await make({ source: 'rays', output: 'hit', hitRecord: 'compact' });
   const probesShaded = await make({ source: 'probes', output: 'shaded', scene: { layout: copy.layout } });
   const raysShaded = await make({ source: 'rays', output: 'shaded', scene: { layout: copy.layout } });
+  // P5.rc6 (#61): the probe tracers with order 'morton' (a probe's results in Z-order of the cell), timed next to the row-order ones (morton=1)
+  const probesHitMorton = doMorton ? await make({ source: 'probes', output: 'hit', hitRecord: 'compact', order: 'morton' }) : null;
+  const probesShadedMorton = doMorton ? await make({ source: 'probes', output: 'shaded', scene: { layout: copy.layout }, order: 'morton' }) : null;
   const plain = await RtBatchTracer.create(device, caps, { ...format, mode: 'closest', hitRecord: 'compact', label: 'plain closest compact' });
   const setup = await RtBatchTracer.create(device, caps, { ...format, mode: 'closest', label: 'setup closest' });
   metrics.kernel_bytes_probes_hit = probesHit.kernelBytes;
@@ -390,6 +395,12 @@ try {
       { name: `c${c.n}.plain-full`, rays: g.rays, begin: () => {}, record: (pass) => plain.dispatch(pass, trace, { rays: g.fullRays, results: g.plainOut, count: g.rays }) },
       { name: `c${c.n}.probes-shaded`, rays: g.rays, begin: () => probesShaded.beginFrame(), record: (pass, i) => probesShaded.dispatch(pass, trace, { ...probeJob(g.shadedOut, i), sceneCopy }) },
     );
+    if (probesHitMorton && probesShadedMorton) {
+      variants.push(
+        { name: `c${c.n}.probes-hit-morton`, rays: g.rays, begin: () => probesHitMorton.beginFrame(), record: (pass, i) => probesHitMorton.dispatch(pass, trace, probeJob(g.hitOut, i)) },
+        { name: `c${c.n}.probes-shaded-morton`, rays: g.rays, begin: () => probesShadedMorton.beginFrame(), record: (pass, i) => probesShadedMorton.dispatch(pass, trace, { ...probeJob(g.shadedOut, i), sceneCopy }) },
+      );
+    }
   }
   // Split RC form: one cosine-free hemisphere ray per visible pixel from its surface point, over (0, e_top]
   let splitBuffers: { intervalRays: GPUBuffer; fullRays: GPUBuffer; hitOut: GPUBuffer; plainOut: GPUBuffer; shadedOut: GPUBuffer; n: number } | null = null;
