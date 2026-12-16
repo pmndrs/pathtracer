@@ -84,3 +84,37 @@ Wavefront, inline refill, 4 layers, env-sphere 256 spp (4.4-5.0 ms/spp, all rows
 
 Same picture as the provisional headless numbers (plain 55, cache 50, denoise 2.5, upscale 4.8). The chain does not fit 16.7 ms on the 3060
 at 960x540, and the trace is 85% of the frame. The cache frame costs one plain sample (equal-spp N = 1).
+
+## Afternoon (after #182): X5 on the Intel UHD, D42 per ray class, N2r-e lane loops
+
+### X5 downsampler on the Intel UHD (correctness, QUIET-PASS class B)
+
+`downsampler-check --gpu intel`: PASS (Intel UHD gen-12lp, D3D12). Level 0 is exact in every path (sample / load / render / render-load, sRGB and
+linear). Levels 1+ differ from the CPU chain by at most 2 / 255, and the GPU chain's mean error against the exact box is lower than the CPU
+chain's (0.28 vs 0.45). sRGB render vs buffer: at most 1 / 255 on 0.3% of bytes. Default vs explicit: 0 bytes. Exposure: 1.6e-7 relative.
+Cost: GPU mips 5.7x (1024²) and 6.2x (2048²) cheaper than CPU mips including upload. The Intel half of X5 is done.
+
+### D42 per ray class, cool-start rounds (not measurable here)
+
+Four pages of one A/B pair each, order alternating, each started at 60 °C. Every page reached 81-90 °C within about a minute, and one arm
+collapsed (12-25 Mrays/s against 100+), whichever order it ran in. bvh4 / quantized per page: 0.39-0.71 when quantized ran first, 2.0-4.4 when bvh4 ran
+first. The runner marked all four invalid. This laptop cannot time a 1-minute ray page at all now; the D42 evidence from it stays the
+megakernel rounds above (0.90-0.97). The per-ray revert criterion needs the Mac or a cooled 3060.
+
+### N2r-e lane loops (QUIET-PASS class C)
+
+One checkout at 70b865f (the parent of 62ce5c1), with the four `packages/mlp/src/wgsl*.ts` files swapped between the two commits per run, A B B A
+per config, cooled to 62 °C before each run. Most runs valid. `mlp-timing` medians, after / before:
+
+| config | inference ms per M queries | training step |
+|---|---|---|
+| f16 `infer=portable` | 0.99 | 0.96 |
+| f16 `infer=tiled` | 1.00 | 0.99 |
+| f32 `infer=tiled` | 0.99 | **1.06** |
+| f16 `forward=perRecord gradient=perWeight` | 1.01 | **0.94** |
+| f16 default | 1.00 | 0.99 |
+| f32 default | **0.94** | **1.10** |
+
+Inference does not move (f32 default 0.94 is one config with only one valid run). f16 training is 1-6% faster with the lane loops; f32
+training is 6-10% slower. Keep the change (f16 is the default precision); the f32 training slowdown is worth one look if f32 training
+becomes a default anywhere.
