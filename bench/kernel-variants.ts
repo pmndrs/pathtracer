@@ -99,9 +99,9 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
     f82: [createMaterial({ baseColor: [0.95, 0.64, 0.54], metalness: 1, specularRoughness: 0.5, specularColor: [0.95, 0.75, 0.7] })],
   };
   const s12All = Object.values(s12Tables).flat();
-  const s12Kernel = (table: ReturnType<typeof createMaterial>[], mode?: 'preview' | 'realtime') => () => {
+  const s12Kernel = (table: ReturnType<typeof createMaterial>[], mode?: 'preview' | 'realtime', lobesOff = false) => () => {
     const effective: { restir?: unknown; materialLod?: 'full' | 'secondary' } = mode ? (ptApplyMode({ mode, integrator: {} } as never) as { integrator?: { restir?: unknown; materialLod?: 'full' | 'secondary' } }).integrator ?? {} : {};
-    const lobes = ptDefaultS12Lobes(table, { restir: effective.restir, materialLod: effective.materialLod });
+    const lobes = lobesOff ? {} : ptDefaultS12Lobes(table, { restir: effective.restir, materialLod: effective.materialLod });
     const features = ptMaterialFeatures(table, lobes);
     const base = { format: {}, layout, ...(mode ? { mode } : {}), integrator: { materials: { features, layered: { layering: 'albedo' }, ...lobes } } };
     return mk(caps, (mode ? ptApplyMode(base as never) : base) as never);
@@ -109,6 +109,11 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   for (const [name, table] of Object.entries(s12Tables)) variants[`s12-default-${name}`] = s12Kernel(table);
   variants['s12-default-all'] = s12Kernel(s12All);
   variants['mode-preview-s12-default'] = s12Kernel(s12All, 'preview');
+  // The same tables with the S12 lobes off (the pre-D43 text): the compile-cost A/B of each lobe on the table that carries it. New files only.
+  for (const [name, table] of Object.entries(s12Tables)) variants[`s12-off-${name}`] = s12Kernel(table, undefined, true);
+  variants['s12-off-all'] = s12Kernel(s12All, undefined, true);
+  // Coat colour without coated metals (`pbr-albedo-coatColor` also sets coatedMetal, which alone doubles the DXC compile).
+  variants['pbr-albedo-coatColor-only'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { coatColor: true }) } as never);
   variants['pbr-albedo-fuzz-thinFilm'] = () => mk(caps, { format: {}, layout, ...mat({ layering: 'albedo' }, { fuzz: true, thinFilm: true }) } as never);
   // Participating media (P5): only compiled when `integrator.volumes` is set (the variants above stay byte-identical). One homogeneous medium bounded by an interface material, and the same plus a grid medium.
   const volHomog = { media: [{ sigmaT: [1, 1, 1], albedo: [0.9, 0.9, 0.9], g: 0.3 }], materials: [{ interior: 0, exterior: 0, boundary: false }, { interior: 1, exterior: 0, boundary: true }] };

@@ -215,6 +215,7 @@ To go back: restore `pnpm-workspace.yaml` and `pnpm install --offline` (or onlin
   with `|d - s|² <= 2(1 - cos)`.
 - Bench adapters imported from Node tests must lazy-import `runner/page-client.ts` (it reads `location` at load).
 - `matrix.ts` appends its CSV rows to the shared `competitor.csv`, also for our own renderer (`pt-megakernel`).
+- `matrix.ts --append` appends CSV rows, but `reports/<name>/runs.json` keeps only the LAST call's cells: a loop of calls under one `--name` (one `--extra` per call) leaves one arm in it. Read the per-run `bench/results/incoming/<time>-competitor/run.json` directories (`ms_per_spp`), or give each call its own `--name`.
 - Conductor furnace: pbrt (0.69285) is the target; Mitsuba reads 0.69040 (its separable Smith G, D15). A Mitsuba plateau
   there is its bias, not ours.
 - Own renderer runs: `node bench/adapters/matrix.ts --renderers pt-megakernel --scenes ... --spp 1024 --snapshots
