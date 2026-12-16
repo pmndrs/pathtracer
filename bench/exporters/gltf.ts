@@ -4,10 +4,10 @@
  * light units, so this is an *approximation*; every mapping is listed in `approximations`.
  */
 import type { MaterialDesc, SceneDesc } from '../scenes/schema.ts';
-import { conductorF0, worldMeshes } from './common.ts';
+import { conductorF0, meshEntries } from './common.ts';
 import { openPbrToGltfMaterial } from './gltf-openpbr.ts';
 import type { Exporter } from './types.ts';
-import { lookAtCameraToWorld } from '../scenes/geometry.ts';
+import { determinant3, lookAtCameraToWorld, mirrorTwin } from '../scenes/geometry.ts';
 
 interface GltfMaterial {
   name: string;
@@ -122,36 +122,43 @@ export const toGltf: Exporter = (scene: SceneDesc, opts) => {
     return bufferViews.length - 1;
   };
 
-  for (const w of worldMeshes(scene, opts?.assetsDir)) {
+  let sceneMeshIndex = -1;
+  for (const w of meshEntries(scene, opts?.assetsDir)) {
+    sceneMeshIndex++;
     const m = scene.materials[w.desc.material];
     if (!m) throw new Error(`mesh '${w.desc.name}': unknown material '${w.desc.material}'`);
-    const pos = w.mesh.positions;
+    // Instanced mesh with mirrored placements (S8, V915): the scene's local geometry is the mirror twin (winding pre-flipped for a kernel that never reads the matrix sign). glTF says a
+    // negative-determinant node flips the winding itself, so the file holds the original winding and readGlbNodes makes the twin again: a conformant viewer renders it right too.
+    const mirrored = w.instances ? w.instances.map((m) => determinant3(m) < 0) : [];
+    if (mirrored.some(Boolean) && !mirrored.every(Boolean)) throw new Error(`mesh '${w.desc.name}': instances mix positive and negative determinants (split them into a mesh and its mirror twin)`);
+    const wmesh = mirrored.length > 0 && mirrored[0] ? mirrorTwin(w.mesh) : w.mesh;
+    const pos = wmesh.positions;
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) {
       min[k] = Math.min(min[k]!, pos[i + k]!);
       max[k] = Math.max(max[k]!, pos[i + k]!);
     }
     const pv = addView(Buffer.from(pos.buffer, pos.byteOffset, pos.byteLength), 34962);
-    const nv = addView(Buffer.from(w.mesh.normals.buffer, w.mesh.normals.byteOffset, w.mesh.normals.byteLength), 34962);
-    const iv = addView(Buffer.from(w.mesh.indices.buffer, w.mesh.indices.byteOffset, w.mesh.indices.byteLength), 34963);
+    const nv = addView(Buffer.from(wmesh.normals.buffer, wmesh.normals.byteOffset, wmesh.normals.byteLength), 34962);
+    const iv = addView(Buffer.from(wmesh.indices.buffer, wmesh.indices.byteOffset, wmesh.indices.byteLength), 34963);
     const pa = accessors.push({ bufferView: pv, componentType: 5126, count: pos.length / 3, type: 'VEC3', min, max }) - 1;
     const na = accessors.push({ bufferView: nv, componentType: 5126, count: pos.length / 3, type: 'VEC3' }) - 1;
-    const ia = accessors.push({ bufferView: iv, componentType: 5125, count: w.mesh.indices.length, type: 'SCALAR' }) - 1;
+    const ia = accessors.push({ bufferView: iv, componentType: 5125, count: wmesh.indices.length, type: 'SCALAR' }) - 1;
     const attributes: Record<string, number> = { POSITION: pa, NORMAL: na };
-    const uvs = w.mesh.uvs;
+    const uvs = wmesh.uvs;
     if (uvs) {
       // TEXCOORD_0 as float VEC2, glTF uv convention (origin top-left): our own web adapter reads it back (readGlbMeshes); the texture images travel beside the glb (export-scenes.ts)
       const uv = addView(Buffer.from(uvs.buffer, uvs.byteOffset, uvs.byteLength), 34962);
       attributes['TEXCOORD_0'] = accessors.push({ bufferView: uv, componentType: 5126, count: uvs.length / 2, type: 'VEC2' }) - 1;
       approx.add('uvs: TEXCOORD_0 is written for meshes whose material reads a texture; the glb carries no texture references or images (our web adapter reads the images from the sidecar files).');
     }
-    const uvs1 = w.mesh.uvs1;
+    const uvs1 = wmesh.uvs1;
     if (uvs1) {
       // TEXCOORD_1 (P1.4c1): the second uv set, read back by readGlbMeshes (our own export only; the texture slots that read it are in the SceneDesc, not the glb)
       const uv = addView(Buffer.from(uvs1.buffer, uvs1.byteOffset, uvs1.byteLength), 34962);
       attributes['TEXCOORD_1'] = accessors.push({ bufferView: uv, componentType: 5126, count: uvs1.length / 2, type: 'VEC2' }) - 1;
     }
-    const tangents = w.mesh.tangents;
+    const tangents = wmesh.tangents;
     if (tangents) {
       // TANGENT (xyzw, the loader's world-space glTF tangent) for anisotropic meshes (P2.26); our web adapter reads it back (readGlbMeshes)
       const tv = addView(Buffer.from(tangents.buffer, tangents.byteOffset, tangents.byteLength), 34962);
@@ -159,7 +166,11 @@ export const toGltf: Exporter = (scene: SceneDesc, opts) => {
     }
     const mat = makeMaterial(w.desc.material, m, w.desc.emission, w.desc.twoSided);
     gltfMeshes.push({ name: w.desc.name, primitives: [{ attributes, indices: ia, material: mat }] });
-    nodes.push({ name: w.desc.name, mesh: gltfMeshes.length - 1 });
+    if (w.instances) {
+      // Instanced mesh (S8, V915): the triangles are stored once; one node with a matrix per instance. `extras.sceneMesh` names the scene mesh for readGlbNodes.
+      w.instances.forEach((m, k) => nodes.push({ name: w.desc.name, mesh: gltfMeshes.length - 1, matrix: [...m], extras: { sceneMesh: sceneMeshIndex, instance: k } }));
+      approx.add('instances: a mesh with `instances` is written once with one node (matrix) per instance; a mirrored (negative-determinant) instance keeps the original winding, as glTF requires (our web adapter reads the matrices back and rebuilds the mirror twin).');
+    } else nodes.push({ name: w.desc.name, mesh: gltfMeshes.length - 1 });
   }
 
   const cam = scene.camera;

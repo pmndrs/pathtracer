@@ -1,6 +1,6 @@
 import type { CameraDesc, FilmDesc, MeshDesc, SceneDesc } from '../scenes/schema.ts';
 import { generateTexture } from '../scenes/textures.ts';
-import { meshToWorld, transformMesh } from '../scenes/geometry.ts';
+import { meshToWorld, tessellate, transformMesh } from '../scenes/geometry.ts';
 import { ASSETS_DIR, loadFileGeometry } from '../scenes/file-geometry.ts';
 import type { TriangleMesh } from '../scenes/geometry.ts';
 import { roughnessToAlpha } from '../../packages/raytracer/src/contract/conventions.ts';
@@ -25,9 +25,11 @@ export function xFovDeg(camera: CameraDesc, film: FilmDesc): number {
 
 export interface WorldMesh {
   desc: MeshDesc;
-  /** Safe file stem: `<index>-<name>`. */
+  /** Safe file stem: `<index>-<name>` (`-i<k>` for instance k of an instanced mesh). */
   stem: string;
   mesh: TriangleMesh;
+  /** Set when `desc.instances` was baked: which instance this world mesh is. */
+  instance?: number;
 }
 
 /**
@@ -35,11 +37,29 @@ export interface WorldMesh {
  * from `assetsDir` (default bench/assets) by the Node glTF loader; analytic shapes by scenes/geometry.ts.
  */
 export function worldMeshes(scene: SceneDesc, assetsDir: string = ASSETS_DIR): WorldMesh[] {
-  return scene.meshes.map((desc, i) => ({
-    desc,
-    stem: `${String(i).padStart(2, '0')}-${desc.name.replace(/[^A-Za-z0-9_-]+/g, '_')}`,
-    mesh: desc.geometry.type === 'file' ? transformMesh(loadFileGeometry(desc.geometry, assetsDir).mesh, desc.transform) : meshToWorld(desc),
-  }));
+  const out: WorldMesh[] = [];
+  for (const e of meshEntries(scene, assetsDir)) {
+    if (e.instances) {
+      // Instanced mesh (S8, V915): baked here, one world mesh per instance. A mirror twin (negative determinant) already has its winding flipped, so nothing flips again.
+      e.instances.forEach((m, k) => out.push({ desc: e.desc, stem: `${e.stem}-i${k}`, mesh: transformMesh(e.mesh, m, { keepWinding: true }), instance: k }));
+    } else out.push({ desc: e.desc, stem: e.stem, mesh: e.mesh });
+  }
+  return out;
+}
+
+/** One entry per `scene.meshes[i]`: the world-space triangles of an ordinary mesh, or the LOCAL triangles plus the placements of an instanced one (`desc.instances`). */
+export function meshEntries(scene: SceneDesc, assetsDir: string = ASSETS_DIR): { desc: MeshDesc; stem: string; mesh: TriangleMesh; instances?: readonly (readonly number[])[] }[] {
+  return scene.meshes.map((desc, i) => {
+    const stem = `${String(i).padStart(2, '0')}-${desc.name.replace(/[^A-Za-z0-9_-]+/g, '_')}`;
+    if (desc.instances) return { desc, stem, mesh: localMesh(desc, assetsDir), instances: desc.instances };
+    return { desc, stem, mesh: desc.geometry.type === 'file' ? transformMesh(loadFileGeometry(desc.geometry, assetsDir).mesh, desc.transform) : meshToWorld(desc) };
+  });
+}
+
+/** The local-space triangles of a mesh (no transform): `file` geometry from `assetsDir`, an analytic shape tessellated with the mesh's uv settings. */
+export function localMesh(desc: MeshDesc, assetsDir: string = ASSETS_DIR): TriangleMesh {
+  if (desc.instances && desc.transform) throw new Error(`mesh '${desc.name}': \`instances\` and \`transform\` together are not supported (fold the transform into the instance matrices)`);
+  return desc.geometry.type === 'file' ? loadFileGeometry(desc.geometry, assetsDir).mesh : tessellate(desc.geometry, { ...(desc.uv ? { uv: desc.uv } : {}), ...(desc.uv1 ? { uv1: desc.uv1 } : {}) });
 }
 
 /** Normal-incidence Fresnel reflectance of a conductor: ((n-1)^2+k^2)/((n+1)^2+k^2). */

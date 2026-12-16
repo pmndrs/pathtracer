@@ -327,6 +327,7 @@ export const toMitsuba: Exporter = (scene, opts) => {
   }
   if (textures.size > 0) approximations.push('mitsuba: bitmap textures with filter_type bilinear (level 0 only, no mip maps), wrap repeat, raw false (sRGB decoded to linear before filtering).');
   const textureFile = (name: string) => (textures.get(name) as { file: string }).file;
+  if (scene.meshes.some((mesh) => mesh.instances)) approximations.push('mitsuba: instanced meshes (`MeshDesc.instances`, S8) are baked into one world-space ply per instance (V915): the images are identical, the memory is not shared.');
   for (const w of worldMeshes(scene, opts.assetsDir)) {
     const m = scene.materials[w.desc.material];
     if (!m) throw new Error(`mesh '${w.desc.name}': unknown material '${w.desc.material}'`);

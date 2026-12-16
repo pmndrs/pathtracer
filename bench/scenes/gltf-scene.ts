@@ -7,7 +7,7 @@
  * `gltf-loader.ts` stays the Sponza-style "everything as one flat mesh" reader and is unchanged in output.
  */
 import { applyGltfUvTransform as applyUvTransform, gltfSceneFromJson as rtGltfSceneFromJson, GLTF_TEXTURE_SLOTS } from '@pmndrs/raytracer';
-import type { GltfMesh, GltfSceneMaterial as RtGltfSceneMaterial, GltfTextureEntry, GltfUvTransform, GltfTextureSlot } from '@pmndrs/raytracer';
+import type { GltfInstancedMesh, GltfMesh, GltfSceneMaterial as RtGltfSceneMaterial, GltfTextureEntry, GltfUvTransform, GltfTextureSlot } from '@pmndrs/raytracer';
 import { readGltfFile } from './gltf-loader.ts';
 import { gltfImageSizes } from './gltf-images.ts';
 import { gltfMaterialToOpenPbr, gltfMaterialsToOpenPbr } from './gltf-openpbr.ts';
@@ -35,6 +35,8 @@ export interface GltfSceneOptions {
   tangents?: boolean;
   /** Carry `COLOR_0` as rgba when present. Default false. */
   colors?: boolean;
+  /** Meshes several nodes use (S8, V915): `bake` (default) merges every node into the material groups, `keep` returns them once in `GltfScene.instanced` with their node matrices. */
+  instancing?: 'bake' | 'keep';
 }
 
 export interface ConvertedMaterial extends GltfOpenPbrResult { index: number; name?: string }
@@ -66,6 +68,8 @@ export interface GltfMaterialGroup {
   nodes: string[];
 }
 
+export type BenchInstancedMesh = Omit<GltfInstancedMesh, 'geometry'> & { geometry: TriangleMesh };
+
 export interface GltfCamera { name: string; camera: CameraDesc; aspectRatio?: number; znear: number }
 
 export interface GltfScene {
@@ -75,6 +79,8 @@ export interface GltfScene {
   defaultMaterial?: GltfSceneMaterial;
   /** Triangles by material, sorted by material index (default material last). */
   groups: GltfMaterialGroup[];
+  /** `instancing: 'keep'`: the shared meshes in local space with their node matrices (one entry per primitive and handedness; a mirrored use has its own entry with the mirror twin), else empty. Their triangles are NOT in `groups`. */
+  instanced: BenchInstancedMesh[];
   textures: GltfTextureEntry[];
   cameras: GltfCamera[];
   /** `KHR_lights_punctual` directional lights (travel direction, lux taken 1:1 as W/m^2). */
@@ -115,7 +121,8 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
   const groups: GltfMaterialGroup[] = scene.groups.map((g) => ({ ...g, mesh: g.mesh as GltfMesh as TriangleMesh }));
   const { defaultMaterial: _rtDefault, ...common } = scene;
   void _rtDefault;
-  return { ...common, materials, ...(defaultMaterial ? { defaultMaterial } : {}), groups };
+  const instanced: BenchInstancedMesh[] = scene.instanced.map((m) => ({ ...m, geometry: m.geometry as GltfMesh as TriangleMesh }));
+  return { ...common, materials, ...(defaultMaterial ? { defaultMaterial } : {}), groups, instanced };
 }
 
 /** The texture table of a loaded scene as `SceneDesc.textures` entries (only the keys in `keep`, default all). */
