@@ -15,7 +15,8 @@
  *  - wrap: part of the bucket (one sampler per bucket; WGSL has no sampler arrays), so `repeat`, `clamp` and `mirror` textures
  *    never share an array. glTF default is `repeat`.
  *  - mips: 2x2 box in linear light (colour) or on the raw values (data), written level by level; the sampler is trilinear.
- *  - slot record (1 vec4u in the scene table): (bucket, layer, width | height << 16, mip levels).
+ *  - slot record (1 vec4u in the scene table): (bucket, layer, width | height << 16, mip levels); with native table sizes (P1.4c2c)
+ *    (texture table index, sampler table index, width | height << 16, mip levels).
  *  - uv transform (P1.4c1, `KHR_texture_transform` per slot): a scene where any texture carries a `uvTransform` stores 3 vec4u per slot instead
  *    of 1 (the layout says so: `TextureLayout.transforms`); the two extra hold the 2x3 matrix (6 f32 bit patterns, so a second vec4u alone
  *    cannot) and what the footprint and the normal map need. A scene without transforms is byte-identical to before.
@@ -39,6 +40,15 @@ export type TextureWrap = 'repeat' | 'clamp' | 'mirror';
  * whenever `arrays` did not have to merge. Chrome 160 Canary on Metal exposes the feature but fails a COMPUTE pass with a table (V296).
  */
 export type TextureBinding = 'arrays' | 'table';
+/**
+ * How a `table` binding stores the textures (P1.4c2c, issue #53). `buckets` (default): the bucket arrays above, inserted into the table (power-of-two
+ * sizes, V51). `native`: one table entry per texture at its OWN size (no resample; a texture larger than `maxSize` is scaled down to fit, aspect kept), its own
+ * format (sRGB or linear) and its own sampler (its wrap mode), with a full mip chain down to 1x1 (WebGPU's floor(size / 2) levels; an odd, non-unit size is
+ * reduced with area weights, the downsampler's `oddSizes: 'box'`). The slot record then holds (texture table index, sampler table index, size, mips), the
+ * kernel looks up `getResource<texture_2d<f32>>`. Power-of-two textures read the same texels and samplers as `buckets` (bit-identical images); others
+ * read what the file holds (what pbrt-v4 and Mitsuba read, DIVERGES V51 / V960).
+ */
+export type TextureTableSizes = 'buckets' | 'native';
 export type TextureColorSpace = 'srgb' | 'linear';
 
 /**
@@ -130,6 +140,8 @@ export interface TextureOptions {
   mips?: boolean | 'cpu' | 'gpu';
   /** Default `arrays`. `table` needs a device with a resource table (`caps.resourceTable !== 'none'`); see {@link TextureBinding}. */
   binding?: TextureBinding;
+  /** With `binding: 'table'` only: `buckets` (default) or `native` sizes, see {@link TextureTableSizes}. `rounding`, `maxBuckets` and `maxLayers` do not apply to `native`. */
+  tableSizes?: TextureTableSizes;
 }
 
 export interface TextureBucket {
@@ -160,6 +172,8 @@ export interface TextureSlot {
   normalMap?: boolean;
   /** Present (as 1) only for `TextureInput.texCoord` 1. */
   texCoord?: 1;
+  /** `tableSizes: 'native'` only: the resource-table index of the texture's sampler (written in place of the layer, which is always 0 there). */
+  sampler?: number;
 }
 
 export interface SceneTextures {
@@ -171,6 +185,8 @@ export interface SceneTextures {
   gpuMips?: boolean;
   /** Present (and `table`) only for `TextureOptions.binding: 'table'`; absent means `arrays`. */
   binding?: 'table';
+  /** Present only for `TextureOptions.tableSizes: 'native'` (P1.4c2c): bucket i is texture i alone (one layer, its own size). */
+  tableSizes?: 'native';
   /** True when any slot has a `uvTransform` (P1.4c1): slot records are `TEXTURE_RECORD_VEC4S_XF` vec4u. Absent otherwise. */
   transforms?: true;
   /** True when any slot reads the second uv set (P1.4c1): the record's last word carries the flag bits and the kernels the second-set lookup. */
@@ -182,6 +198,8 @@ export interface TextureLayout {
   buckets: ReadonlyArray<Pick<TextureBucket, 'width' | 'height' | 'colorSpace' | 'wrap' | 'layers' | 'mipLevels'>>;
   /** `table`: the arrays live in a resource table (P1.4c2). Absent = `arrays` (the key is left out so `arrays` layouts keep their shape). */
   binding?: 'table';
+  /** `native` (P1.4c2c): one 2D texture per slot, record = (texture index, sampler index, size, mips). Absent = buckets (the key is left out so other layouts keep their shape). */
+  tableSizes?: 'native';
   /** Slot records carry a uv transform (P1.4c1; absent = the one-vec4 record, so existing layouts keep their shape and their kernels their text). */
   transforms?: true;
   /** P1.4c5: the scene copy has the extension texture table (`SCENE_FLAG.extTextures`); `rtMaterial` fills the extension slots and `rtApplyMaterialTextures` applies them. Absent = no such maps (the key is left out so every other layout and kernel keeps its text). */
@@ -203,10 +221,10 @@ export const textureRecordVec4s = (transforms: boolean | undefined): number => (
 export const DEFAULT_MAX_TEXTURE_BUCKETS = 8;
 
 export function textureLayoutOf(textures: SceneTextures): TextureLayout {
-  return { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(textures.binding === 'table' ? { binding: 'table' as const } : {}), ...(textures.transforms ? { transforms: true as const } : {}), ...(textures.uvSets ? { uvSets: true as const } : {}) };
+  return { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(textures.binding === 'table' ? { binding: 'table' as const } : {}), ...(textures.tableSizes === 'native' ? { tableSizes: 'native' as const } : {}), ...(textures.transforms ? { transforms: true as const } : {}), ...(textures.uvSets ? { uvSets: true as const } : {}) };
 }
 
-/** Resource-table size of a `table` layout: one view per bucket (index = bucket) then one sampler per bucket (index = buckets + bucket). */
+/** Resource-table size of a `table` layout: one view per bucket (index = bucket) then one sampler per bucket (index = buckets + bucket). With `native` sizes a bucket is one texture. */
 export function textureTableSize(layout: TextureLayout): number {
   return 2 * layout.buckets.length;
 }
@@ -331,8 +349,13 @@ export function resampleTexture(input: TextureInput, dw: number, dh: number): Ui
   return toBytes(values, input.colorSpace === 'srgb');
 }
 
-/** One 2x2 box reduction in linear light (colour) or on the raw values (data). `w` and `h` are the source size; each is halved (minimum 1). */
+/**
+ * One 2x2 box reduction in linear light (colour) or on the raw values (data). `w` and `h` are the source size; each is halved (minimum 1, WebGPU's
+ * floor). An odd, non-unit size (only native table sizes have one, P1.4c2c) is reduced with area weights: along 2n + 1 -> n the taps 2x, 2x + 1, 2x + 2
+ * weigh (n - x, n, x + 1) / (2n + 1), nvpro_pyramid's weights and the downsampler's `oddSizes: 'box'` (`downsampleBytesArea`).
+ */
 export function downsampleBytes(src: Uint8Array, w: number, h: number, srgb: boolean): Uint8Array {
+  if ((w > 1 && (w & 1) === 1) || (h > 1 && (h & 1) === 1)) return downsampleBytesArea(src, w, h, srgb);
   const dw = Math.max(1, w >> 1);
   const dh = Math.max(1, h >> 1);
   const out = new Uint8Array(dw * dh * 4);
@@ -353,6 +376,89 @@ export function downsampleBytes(src: Uint8Array, w: number, h: number, srgb: boo
     }
   }
   return out;
+}
+
+/** Taps and weights of one axis of an area-weighted 2:1 step (`n` source texels -> max(1, floor(n / 2))). */
+function areaTaps(n: number): { taps: number[]; weights: number[] }[] {
+  const m = Math.max(1, n >> 1);
+  const out: { taps: number[]; weights: number[] }[] = [];
+  for (let x = 0; x < m; x++) {
+    if (n === 1) out.push({ taps: [0], weights: [1] });
+    else if ((n & 1) === 0) out.push({ taps: [2 * x, 2 * x + 1], weights: [0.5, 0.5] });
+    else out.push({ taps: [2 * x, 2 * x + 1, 2 * x + 2], weights: [(m - x) / n, m / n, (x + 1) / n] });
+  }
+  return out;
+}
+
+/** Area-weighted 2:1 reduction at any size (odd sizes: three taps, see `downsampleBytes`), in linear light for colour; rounded to the nearest code. */
+export function downsampleBytesArea(src: Uint8Array, w: number, h: number, srgb: boolean): Uint8Array {
+  const xs = areaTaps(w);
+  const ys = areaTaps(h);
+  const dw = xs.length;
+  const dh = ys.length;
+  const out = new Uint8Array(dw * dh * 4);
+  for (let y = 0; y < dh; y++) {
+    const yt = ys[y] as { taps: number[]; weights: number[] };
+    for (let x = 0; x < dw; x++) {
+      const xt = xs[x] as { taps: number[]; weights: number[] };
+      for (let c = 0; c < 4; c++) {
+        const lin = srgb && c < 3;
+        let acc = 0;
+        for (let j = 0; j < yt.taps.length; j++) {
+          for (let i = 0; i < xt.taps.length; i++) {
+            const code = src[((yt.taps[j] as number) * w + (xt.taps[i] as number)) * 4 + c] as number;
+            acc += (yt.weights[j] as number) * (xt.weights[i] as number) * (lin ? (SRGB_TO_LINEAR[code] as number) : code);
+          }
+        }
+        out[(y * dw + x) * 4 + c] = lin ? linearToSrgb8(acc) : Math.min(255, Math.max(0, Math.round(acc)));
+      }
+    }
+  }
+  return out;
+}
+
+/** The stored size of a native-size texture (P1.4c2c): its own, or scaled down (aspect kept, at least 1) so the longer side is `maxSize`. */
+export function nativeTextureSize(width: number, height: number, maxSize: number): [number, number] {
+  const m = Math.max(width, height);
+  if (m <= maxSize) return [width, height];
+  const s = maxSize / m;
+  return [Math.min(maxSize, Math.max(1, Math.round(width * s))), Math.min(maxSize, Math.max(1, Math.round(height * s)))];
+}
+
+/** True when the WebGPU mip chain of a `width` x `height` texture has a step from an odd, non-unit size (its GPU mips then need `oddSizes: 'box'`). */
+export function mipChainHasOddStep(width: number, height: number): boolean {
+  for (let w = width, h = height; w > 1 || h > 1; w = Math.max(1, w >> 1), h = Math.max(1, h >> 1)) if ((w > 1 && (w & 1) === 1) || (h > 1 && (h & 1) === 1)) return true;
+  return false;
+}
+
+/** `tableSizes: 'native'`: texture i is bucket i (one layer, its own size and format, sampler index `inputs.length + i`). */
+function buildNativeTextures(inputs: readonly TextureInput[], maxSize: number, wantMips: boolean, gpuMips: boolean): SceneTextures {
+  const buckets: TextureBucket[] = [];
+  const slots: TextureSlot[] = [];
+  let byteLength = 0;
+  inputs.forEach((input, i) => {
+    const [width, height] = nativeTextureSize(input.width, input.height, maxSize);
+    const levels = wantMips ? mipLevelCount(width, height) : 1;
+    const srgb = input.colorSpace === 'srgb';
+    const mips: Uint8Array[] = [];
+    let level = resampleTexture(input, width, height);
+    let w = width;
+    let h = height;
+    for (let l = 0; l < (gpuMips ? 1 : levels); l++) {
+      mips.push(level);
+      if (l + 1 < levels && !gpuMips) {
+        level = downsampleBytes(level, w, h, srgb);
+        w = Math.max(1, w >> 1);
+        h = Math.max(1, h >> 1);
+      }
+    }
+    for (let l = 0; l < levels; l++) byteLength += Math.max(1, width >> l) * Math.max(1, height >> l) * 4;
+    const wrap = input.wrap ?? 'repeat';
+    const uvTransform = input.uvTransform && !isIdentityUvTransform(input.uvTransform) ? input.uvTransform : undefined;
+    slots.push({ bucket: i, layer: 0, sampler: inputs.length + i, width, height, mipLevels: levels, sourceWidth: input.width, sourceHeight: input.height, ...(input.label ? { label: input.label } : {}), ...(uvTransform ? { uvTransform } : {}), ...(input.texCoord === 1 ? { texCoord: 1 as const } : {}) });
+    buckets.push({ width, height, colorSpace: input.colorSpace, wrap, layers: 1, mipLevels: levels, mips });
+  });
+  return { buckets, slots, byteLength, ...(gpuMips ? { gpuMips: true } : {}), binding: 'table', tableSizes: 'native', ...(slots.some((s) => s.uvTransform) ? { transforms: true as const } : {}), ...(slots.some((s) => s.texCoord === 1) ? { uvSets: true as const } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -413,10 +519,15 @@ export function buildSceneTextures(inputs: readonly TextureInput[], options: Tex
   const wantMips = mode !== false;
   const gpuMips = mode === 'gpu';
 
+  const native = (options.tableSizes ?? 'buckets') === 'native';
+  if (native && !table) throw new Error("textures: tableSizes 'native' needs binding 'table' (the arrays binding stacks textures of one size)");
+
   inputs.forEach((t, i) => {
     if (!Number.isInteger(t.width) || !Number.isInteger(t.height) || t.width < 1 || t.height < 1) throw new RangeError(`texture ${i}${t.label ? ` (${t.label})` : ''}: bad size ${t.width}x${t.height}`);
     if (t.data.length !== t.width * t.height * 4) throw new RangeError(`texture ${i}${t.label ? ` (${t.label})` : ''}: ${t.data.length} values for ${t.width}x${t.height} RGBA8 (expected ${t.width * t.height * 4})`);
   });
+
+  if (native) return buildNativeTextures(inputs, maxSize, wantMips, gpuMips);
 
   let groups: Group[] = [];
   inputs.forEach((t, i) => {
@@ -464,7 +575,7 @@ export function buildSceneTextures(inputs: readonly TextureInput[], options: Tex
 /** Writes one slot record (4 words) at `words[wordOffset]`; with `transforms`, 8 more words follow (the 2x3 matrix as f32 bits, its magnification, flags). */
 export function packTextureSlot(slot: TextureSlot, words: Uint32Array, wordOffset: number, transforms = false): void {
   words[wordOffset] = slot.bucket;
-  words[wordOffset + 1] = slot.layer;
+  words[wordOffset + 1] = slot.sampler ?? slot.layer;
   words[wordOffset + 2] = (slot.width | (slot.height << 16)) >>> 0;
   words[wordOffset + 3] = (slot.mipLevels | (slot.texCoord === 1 ? TEXTURE_WORD_SET1 : 0) | (slot.texCoord === 1 && slot.normalMap ? TEXTURE_WORD_SET1_NORMAL : 0)) >>> 0;
   if (!transforms) return;
@@ -476,7 +587,9 @@ export function packTextureSlot(slot: TextureSlot, words: Uint32Array, wordOffse
 }
 
 export interface UnpackedTextureSlot {
+  /** The texture table index with `tableSizes: 'native'`. */
   bucket: number;
+  /** The sampler table index with `tableSizes: 'native'`. */
   layer: number;
   width: number;
   height: number;

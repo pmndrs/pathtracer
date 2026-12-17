@@ -28,11 +28,21 @@ const kernel = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> inV: array<f32>;
 @group(0) @binding(1) var tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<storage, read_write> packed: array<u32>;
+// Round to the nearest binary16 value in integer arithmetic (ties to even), so that a truncating store keeps it exactly: the
+// portable alternative to unpack2x16float(pack2x16float(v)), which only rounds where pack2x16float itself rounds (not on D3D12).
+fn rn16bits(x: f32) -> f32 {
+  let u = bitcast<u32>(x);
+  let a = u & 0x7fffffffu;
+  if (a < 0x38800000u) { return round(x * 16777216.0) * (1.0 / 16777216.0); } // f16 subnormals: multiples of 2^-24
+  if (a >= 0x477ff000u) { return x; } // at or past the f16 max: left to the store
+  return bitcast<f32>((u & 0x80000000u) | ((a + 0x0fffu + ((a >> 13u) & 1u)) & 0xffffe000u));
+}
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.y * ${W}u + gid.x;
   let v = inV[i];
-  textureStore(tex, vec2i(gid.xy), vec4f(v, v, v, v));
+  // x: v as is; y: integer rounding (rn16bits); z: the unpack(pack()) rounding the chain fixes use (V910-V914); w: v
+  textureStore(tex, vec2i(gid.xy), vec4f(v, rn16bits(v), unpack2x16float(pack2x16float(vec2f(v, v))).x, v));
   packed[i] = pack2x16float(vec2f(v, v));
 }
 `;
@@ -68,11 +78,17 @@ try {
   out.unmap();
   const pk = new Uint32Array(await readBuffer(device, packed, N * 4));
 
-  const stat = { tex: { rtne: 0, rtz: 0, both: 0, neither: 0, relErr: 0 }, pack: { rtne: 0, rtz: 0, both: 0, neither: 0, relErr: 0 } };
+  const z0 = () => ({ rtne: 0, rtz: 0, both: 0, neither: 0, relErr: 0 });
+  const stat = { tex: z0(), pack: z0(), texBits: z0(), texPack: z0() };
   for (let i = 0; i < N; i++) {
     const x = input[i] as number;
     const c = rounded(x);
-    for (const [name, got] of [['tex', halfToFloat(texHalf[i * 4] as number)], ['pack', halfToFloat((pk[i] as number) & 0xffff)]] as const) {
+    for (const [name, got] of [
+      ['tex', halfToFloat(texHalf[i * 4] as number)],
+      ['pack', halfToFloat((pk[i] as number) & 0xffff)],
+      ['texBits', halfToFloat(texHalf[i * 4 + 1] as number)],
+      ['texPack', halfToFloat(texHalf[i * 4 + 2] as number)],
+    ] as const) {
       const st = stat[name];
       const ne = got === c.rtne;
       const z = got === c.rtz;
@@ -81,7 +97,7 @@ try {
     }
   }
   const metrics: Record<string, number> = { values: N };
-  for (const k of ['tex', 'pack'] as const) {
+  for (const k of ['tex', 'pack', 'texBits', 'texPack'] as const) {
     metrics[`${k}_only_rtne`] = stat[k].rtne / N;
     metrics[`${k}_only_rtz`] = stat[k].rtz / N;
     metrics[`${k}_exact_both`] = stat[k].both / N;
@@ -91,7 +107,7 @@ try {
   for (const b of [input, packed]) (b as unknown as GPUBuffer).destroy?.();
   await drainDevice(device);
   if (deviceErrors.length) throw new Error(deviceErrors.join('\n'));
-  reportResult({ scene: 'f16-store-check', renderer: 'ours', config: { values: N }, valid: true, metrics, notes: { verdict: 'only_rtne ~ 0.5 and only_rtz ~ 0: round to nearest; only_rtz ~ 0.5 and only_rtne ~ 0: truncation' } }, { adapter: adapterSummary, deviceErrors });
+  reportResult({ scene: 'f16-store-check', renderer: 'ours', config: { values: N }, valid: true, metrics, notes: { verdict: 'only_rtne ~ 0.5 and only_rtz ~ 0: round to nearest; only_rtz ~ 0.5 and only_rtne ~ 0: truncation', lanes: 'tex: plain store; pack: pack2x16float; texBits: store of rn16bits(v) (integer rounding); texPack: store of unpack2x16float(pack2x16float(v)) (the chain fixes V910-V914)' } }, { adapter: adapterSummary, deviceErrors });
 } catch (error) {
   reportError(error, { adapter: adapterSummary, deviceErrors });
 }

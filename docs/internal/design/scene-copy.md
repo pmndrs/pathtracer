@@ -142,6 +142,11 @@ _D32 (2026-11-18): `DEFAULT_SCENE_PACKING` is `packed` (provisional: per-pixel i
      33.3 MiB as 8 merged arrays, 21.8 MiB in the table). The lookup is one `getResource` line whatever the bucket count. Open before it can
      be a default: Metal fails compute passes with a table (Chrome 160 Canary, V296; its render passes work, and index divergently correctly) and
      SwiftShader breaks divergent indices (V297); the 3060 gives the compute verdict on D3D12 / Vulkan and the timing (W17, `--page bindless-check`).
+     **Native sizes (P1.4c2c, 2026-12-17)**: `tableSizes: 'native'` (default `buckets`) gives each texture its own table entry at its own size, format and
+     sampler (wrap), full mip chain with WebGPU's floor(size / 2) levels (odd steps area-weighted: `downsampleBytes` on the CPU, the downsampler's
+     `oddSizes: 'box'` on the GPU). The slot record keeps its shape: (texture index, sampler index, size, mips) instead of (bucket, layer, size, mips), so the
+     lookup is `getResource<texture_2d<f32>>(r.x)` + `getResource<sampler>(r.y)` and the kernel text does not depend on the texture count. Power-of-two
+     textures are bit-identical to the bucket table (`bindless-check check=native`), others read the file (V960).
    Suggestion: keep size buckets; add bindless as Tier 3 behind the same slot API (P1.4c2). Settle with: Sponza-with-textures (P1.4c3) and a
    Bistro-class scene, same camera, spp, seed: ms per spp (quiet pass), texture bytes, and the image difference (must be bit-identical except
    for resampled non-power-of-two sources); buckets vs one fixed array (a setting) vs bindless on the 3060.

@@ -566,6 +566,7 @@ const EXT_APPLY = [
 /**
  * The texture arrays, their samplers and the lookups. `arrays`: one `texture_2d_array` + sampler pair per bucket; `rtTexSample` switches on
  * the slot's bucket. `table` (P1.4c2): no bindings; the bucket indexes a resource table (`getResource`), its sampler sits `buckets` entries later.
+ * `table` with native sizes (P1.4c2c): the record's x / y are the texture's and its sampler's table indices, the texture a `texture_2d`.
  * The `table` text needs the resource-table `enable` line first (`rtModuleWgsl` adds it).
  */
 export function rtTexturesWgsl(o: { group: number; firstBinding: number; layout: TextureLayout; packing?: SceneCopyBinding; aniso?: 'grad' | 'taps'; anisoMax?: number }): string {
@@ -574,6 +575,10 @@ export function rtTexturesWgsl(o: { group: number; firstBinding: number; layout:
   const decls: string[] = [];
   // `mk('textureSampleLevel', 'lod')` is the single-tap lookup; `mk('textureSampleGrad', 'g.xy, g.zw')` the hardware-anisotropic one (tex-lod).
   const mk = (fn: string, extra: string): string => {
+    if (o.layout.binding === 'table' && o.layout.tableSizes === 'native') {
+      // P1.4c2c: one 2D texture per slot at its own size; the record holds the texture's and its sampler's table indices (the kernel text does not depend on the count).
+      return `    return ${fn}(getResource<texture_2d<f32>>(r.x), getResource<sampler>(r.y), uv, ${extra});`;
+    }
     if (o.layout.binding === 'table') {
       // A `getResource` of the wrong type returns a default resource (no error): every bucket is inserted as a '2d-array' view, even with one layer.
       return `    return ${fn}(getResource<texture_2d_array<f32>>(r.x), getResource<sampler>(${n}u + r.x), uv, i32(r.y), ${extra});`;

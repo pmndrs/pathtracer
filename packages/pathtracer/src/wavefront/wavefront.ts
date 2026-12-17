@@ -15,7 +15,7 @@
  * The params uniform is a ring of dynamic-offset slots like the megakernel's, with one record per depth iteration
  * (`PTWF_PARAM_SLOTS`; `maxPassesPerEncode()` says how many sample passes fit in one `encode`).
  */
-import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, rtSetResourceTable, rtUsesResourceTable } from '@pmndrs/raytracer';
+import { loadBlueNoise, rtCreateComputePipelineAsync, rtModuleWgsl, rtApplyScenePacking, DEFAULT_SCENE_PACKING, scenePackingChunks, sceneCopyStorageBuffers, rtSceneBindGroupEntries, sceneFormatOf, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, rtTransformWgsl, rtWalkEntries, withBindings, rtSetResourceTable, rtUsesResourceTable, rtTextureStorage } from '@pmndrs/raytracer';
 import type { BlueNoiseTexture, Caps, RtResourceTable, RtTripLog, RtWgslBuild, SceneCopyBuffers } from '@pmndrs/raytracer';
 import { ptDecodeTripLog, ptMergeTripLogs } from '../integrator/trip-log.ts';
 import { ptFuzzTableF32 } from '../bsdf/fuzz.ts';
@@ -506,6 +506,7 @@ export class PtWavefront {
     if (scene.texturedEmitters && !resolveIntegratorOptions({ ...this.options.integrator, ...(this.options.textures ? { textures: true } : {}) }).texturedEmitters) throw new Error('PtWavefront.setScene: the scene copy has textured emitters but the kernel was built without integrator.texturedEmitters (it would read their light radiance as a constant)');
     if (!!this.options.textures?.ext !== !!scene.textures?.layout.ext) throw new Error(`PtWavefront.setScene: the kernel was built ${this.options.textures?.ext ? 'with' : 'without'} the extension texture maps (TextureLayout.ext) but the scene copy has ${scene.textures?.layout.ext ? 'some' : 'none'}`);
     if (rtUsesResourceTable(this.options.textures) !== rtUsesResourceTable(scene.textures?.layout)) throw new Error(`PtWavefront.setScene: the kernels read textures through ${rtUsesResourceTable(this.options.textures) ? 'a resource table' : 'texture array bindings'} but the scene copy's textures were built with binding '${scene.textures?.layout.binding ?? 'arrays'}' (build both with the same TextureOptions.binding)`);
+    if (rtTextureStorage(this.options.textures) !== rtTextureStorage(scene.textures?.layout)) throw new Error(`PtWavefront.setScene: the kernel was built for '${rtTextureStorage(this.options.textures)}' textures but the scene copy's are '${rtTextureStorage(scene.textures?.layout)}' (build both with the same TextureOptions.tableSizes, P1.4c2c)`);
     this.textureTable = scene.textures?.table ?? null;
     this.walkGroup = this.device.createBindGroup({ label: 'ptwf walk', layout: this.layouts.walk, entries: rtSceneBindGroupEntries(trace) });
     this.sceneGroup = this.device.createBindGroup({ label: 'ptwf scene', layout: this.layouts.scene, entries: rtSceneCopyBindGroupEntries(scene) });

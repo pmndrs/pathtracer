@@ -7,6 +7,15 @@
  *  2. Thin-walled dielectric: `ptBsdfSample` of `PT_BSDF_THIN` (wi, f, pdf, flags, etap) against the TS twin on random directions and u.
  *  3. Layered dispatch: `ptEval` / `ptSample` through `ptLayeredOf` (albedo layering, deterministic) against `ptLayeredEval/Sample` of `ptLayeredFromBsdf`.
  *
+ *  4. Anisotropic frame (P2.26): `ptFrameFromTangent` against the TS twin, 2e-5 absolute per component.
+ *
+ * TRIG PRECISION (#31 finding 4, Intel UHD: GPU cos / sin off by up to 3.4e-5 absolute, within WGSL's 2^-11): values beyond the tolerance are accepted only
+ * when the cause is shown per case, counted (`*_trig_precision`, with a limit: more is a `*_over_limit_mismatch`) and listed in `notes.precision`:
+ *  - frame: the GPU frame equals the twin fed the GPU's OWN cos / sin of the rotation (to 2e-5), those are within 2^-11, the frame error is <= 2x the trig
+ *    error + tol; limit 3% of the rotated cases. `aniso_frame_trig_vs_half_quantum` < 1: the trig error is below the unorm16 rotation's own storage error.
+ *  - layered sample: the GPU's f / pdf are the twin's eval at the GPU's own wi (to tol), the direction differs by <= 2^-11 (1 + 1 / |wi.z|) rad (the disk
+ *    mapping's grazing amplification), and the GPU Lambert base sampler at that wo passes the chi-square of `bsdf-chi2.ts`; limit max(1, 1e-3 x compared).
+ *
  * Args: cases=4000  tol=2e-3 (layered, f32 table + sampling)  ptol=2e-4 (adapter, thin)
  */
 import { buildSceneCopy, rtSceneWgsl, uploadSceneCopy, rtSceneCopyBindGroupEntries, rtSceneCopyLayoutEntries, type RtMaterialInput } from '@pmndrs/raytracer';
@@ -17,6 +26,8 @@ import {
 import type { AdapterSummary } from '../runner/contract.ts';
 import { drainDevice, getArgs, numberArg, reportError, reportResult, summarizeAdapter, watchDevice } from '../runner/page-client.ts';
 import { layerCorrectionGroup } from './layer-corr-bind.ts';
+import { gpuChi2, type Chi2Result } from './bsdf-chi2.ts';
+import { PT_BSDF_DIFFUSE } from '../../packages/pathtracer/src/bsdf/bsdf.ts';
 import { sceneDescToCopyInput } from '../scenes/to-scene-copy.ts';
 import { quadLight } from '../scenes/tier0/index.ts';
 
@@ -195,15 +206,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (i >= ${n}u) { return; }
   let b = i * 8u;
   let f = ptFrameFromTangent(vec3f(inp[b], inp[b + 1u], inp[b + 2u]), vec4f(inp[b + 4u], inp[b + 5u], inp[b + 6u], inp[b + 7u]), inp[b + 3u]);
-  let o = i * 9u;
+  let o = i * ${FRAME_OUT}u;
   out[o] = f.t.x; out[o + 1u] = f.t.y; out[o + 2u] = f.t.z;
   out[o + 3u] = f.b.x; out[o + 4u] = f.b.y; out[o + 5u] = f.b.z;
   out[o + 6u] = f.n.x; out[o + 7u] = f.n.y; out[o + 8u] = f.n.z;
+  // the GPU's own cos / sin of the rotation (the same built-in calls ptFrameFromTangent makes), for the precision class
+  out[o + 9u] = cos(inp[b + 3u]); out[o + 10u] = sin(inp[b + 3u]);
 }`;
   const module = await compile(device, code, 'aniso frame');
   const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
   const inBuf = storage(device, input);
-  const outBuf = storage(device, new Float32Array(n * 9), GPUBufferUsage.COPY_SRC);
+  const outBuf = storage(device, new Float32Array(n * FRAME_OUT), GPUBufferUsage.COPY_SRC);
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginComputePass();
   pass.setPipeline(pipeline);
@@ -211,19 +224,81 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   pass.dispatchWorkgroups(Math.ceil(n / 64));
   pass.end();
   device.queue.submit([encoder.finish()]);
-  const got = new Float32Array(await readBack(device, outBuf, n * 9 * 4));
+  const got = new Float32Array(await readBack(device, outBuf, n * FRAME_OUT * 4));
   let bad = 0;
+  let precision = 0;
+  let rotated = 0;
+  let trigMax = 0; // GPU cos / sin of the f32 rotation against f64, over all rotated cases
+  let frameMax = 0; // largest frame component error against the f64 twin
+  let residualMax = 0; // largest frame component error against the twin fed the GPU's own cos / sin
+  const precisionNotes: string[] = [];
   cases.forEach((c, i) => {
+    const g = got.subarray(i * FRAME_OUT, i * FRAME_OUT + FRAME_OUT);
     const f = ptFrameFromTangent(c.nrm, c.tan, c.rot);
-    [...f.t, ...f.b, ...f.n].forEach((cv, k) => {
-      if (Math.abs((got[i * 9 + k] as number) - cv) > 2e-5) {
-        bad++;
-        note(`aniso frame case ${i} component ${k}: gpu ${got[i * 9 + k]} cpu ${cv}`);
-      }
+    const exact = [...f.t, ...f.b, ...f.n];
+    const err = exact.map((cv, k) => Math.abs((g[k] as number) - cv));
+    const caseErr = Math.max(...err);
+    frameMax = Math.max(frameMax, caseErr);
+    let trigErr = 0;
+    let residual = 0;
+    if (c.rot !== 0) {
+      rotated++;
+      trigErr = Math.max(Math.abs((g[9] as number) - Math.cos(c.rot)), Math.abs((g[10] as number) - Math.sin(c.rot)));
+      trigMax = Math.max(trigMax, trigErr);
+      const fg = frameWithTrig(c.nrm, c.tan, g[9] as number, g[10] as number);
+      residual = Math.max(...[...fg.t, ...fg.b, ...fg.n].map((cv, k) => Math.abs((g[k] as number) - cv)));
+      residualMax = Math.max(residualMax, residual);
+    }
+    if (caseErr <= FRAME_TOL) return;
+    // #31 finding 4, TRIG PRECISION: the GPU frame equals the twin evaluated with the GPU's own cos / sin (to FRAME_TOL), the GPU's cos / sin are within the
+    // WGSL accuracy bound (2^-11 absolute), and the frame error is no larger than the trig error can make it (a unit t0 / bt pair: |dt| <= |dcos| + |dsin|).
+    if (c.rot !== 0 && residual <= FRAME_TOL && trigErr <= TRIG_BOUND && caseErr <= 2 * trigErr + FRAME_TOL) {
+      precision++;
+      if (precisionNotes.length < 6) precisionNotes.push(`aniso frame case ${i} rot ${c.rot.toFixed(4)}: frame err ${caseErr.toExponential(2)}, gpu cos/sin err ${trigErr.toExponential(2)}, err vs twin with gpu cos/sin ${residual.toExponential(2)}`);
+      return;
+    }
+    bad++;
+    err.forEach((e, k) => {
+      if (e > FRAME_TOL) note(`aniso frame case ${i} component ${k}: gpu ${g[k]} cpu ${exact[k]} (rot ${c.rot}, gpu cos/sin err ${trigErr.toExponential(2)}, err vs twin with gpu cos/sin ${residual.toExponential(2)})`);
     });
   });
+  const limit = Math.max(1, Math.floor(rotated * FRAME_PRECISION_LIMIT));
   metrics.aniso_frame_mismatch = bad;
   metrics.aniso_frame_cases = n;
+  metrics.aniso_frame_rotated_cases = rotated;
+  metrics.aniso_frame_trig_precision = precision;
+  metrics.aniso_frame_trig_precision_limit = limit;
+  // more precision cases than the limit is a failure (a GPU whose cos / sin are this far off this often needs a look), never a silent pass
+  metrics.aniso_frame_trig_precision_over_limit_mismatch = precision > limit ? 1 : 0;
+  metrics.aniso_frame_max_abs = frameMax;
+  metrics.aniso_frame_trig_max_abs = trigMax;
+  metrics.aniso_frame_residual_max_abs = residualMax;
+  // the stored rotation is unorm16 turns: its half quantum is pi / 65535 rad; a ratio < 1 means the GPU's trig error is below the rotation's own storage error
+  metrics.aniso_frame_trig_vs_half_quantum = trigMax / (Math.PI / 65535);
+  for (const m of precisionNotes) precisionClassNotes.push(m);
+}
+
+/** Largest relative difference over the channels between the GPU sampler's mean weight and the lobe's albedo. */
+const albedoRel = (r: Chi2Result): number => Math.max(...r.albedo.map((a, k) => Math.abs((r.gpu.mean[k] as number) - a) / Math.max(a, 1e-6)));
+
+const FRAME_OUT = 11;
+const FRAME_TOL = 2e-5;
+/** WGSL's accuracy bound for sin / cos (absolute, 2^-11 on [-pi, pi]). */
+const TRIG_BOUND = 2 ** -11;
+/** At most this share of the rotated cases may be classified as trig precision. */
+const FRAME_PRECISION_LIMIT = 0.03;
+const precisionClassNotes: string[] = [];
+
+/** `ptFrameFromTangent` with the rotation's cos / sin given (the TS twin's arithmetic, f64). */
+function frameWithTrig(n: Vec3, tangent: readonly [number, number, number, number], c: number, s: number): { t: readonly number[]; b: readonly number[]; n: readonly number[] } {
+  const d = tangent[0] * n[0] + tangent[1] * n[1] + tangent[2] * n[2];
+  const x: Vec3 = [tangent[0] - n[0] * d, tangent[1] - n[1] * d, tangent[2] - n[2] * d];
+  if (!(x[0] * x[0] + x[1] * x[1] + x[2] * x[2] > 1e-12)) return ptFrameFromTangent(n, tangent, 0); // degenerate tangent: the rotation is ignored
+  const t0 = ptFrameFromTangent(n, tangent, 0).t;
+  const w = tangent[3] < 0 ? -1 : 1;
+  const bt: Vec3 = [(n[1] * t0[2] - n[2] * t0[1]) * w, (n[2] * t0[0] - n[0] * t0[2]) * w, (n[0] * t0[1] - n[1] * t0[0]) * w];
+  const t: Vec3 = [c * t0[0] + s * bt[0], c * t0[1] + s * bt[1], c * t0[2] + s * bt[2]];
+  return { t, b: [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]], n };
 }
 
 type Vec3 = [number, number, number];
@@ -308,6 +383,11 @@ fn lobes(@builtin(global_invocation_id) id: vec3u) {
   metrics[`${tag}non_finite_mismatch`] = nonFinite;
   const worst = { thin: 0, layered: 0, evalLayered: 0 };
   let skipped = 0;
+  let layeredCompared = 0;
+  // #31 finding 4: layered samples off by more than tol whose (f, pdf) are the twin's eval at the GPU's OWN wi (a valid sample of the right BSDF) and whose
+  // direction is within the trig bound of the twin's (2^-11 absolute on cos / sin, amplified by 1 / |z| at a grazing exit of the disk mapping): candidates for TRIG
+  // PRECISION, confirmed below by the distribution test of the GPU's Lambert base sampler at the case's wo (bsdf-chi2.ts).
+  const precisionCandidates: { i: number; text: string }[] = [];
   cases.forEach((c, i) => {
     const g = got.subarray(i * OUT, i * OUT + OUT);
     if (stochastic) return;
@@ -323,12 +403,24 @@ fn lobes(@builtin(global_invocation_id) id: vec3u) {
       const pairs: [number, number][] = [[g[0] as number, s.wi[0]], [g[1] as number, s.wi[1]], [g[2] as number, s.wi[2]], [g[3] as number, s.f[0]], [g[4] as number, s.f[1]], [g[5] as number, s.f[2]], [g[6] as number, s.pdf], [g[8] as number, s.etap]];
       const key = thin ? 'thin' : 'layered';
       const t = thin ? ptol : tol;
-      for (const [a, b] of pairs) {
+      if (!thin) layeredCompared++;
+      for (const [k, [a, b]] of pairs.entries()) {
         const r = rel(a, b, 1e-4);
         worst[key] = Math.max(worst[key], r);
         if (r > t) {
+          if (!thin) {
+            const gwi: Vec3 = [g[0] as number, g[1] as number, g[2] as number];
+            const e = ptLayeredEval(ptLayeredFromBsdf(c.p), c.wo, gwi, OPTIONS.layered);
+            const self = Math.max(...[[g[3], e.f[0]], [g[4], e.f[1]], [g[5], e.f[2]], [g[6], e.pdf]].map(([x, y]) => rel(x as number, y as number, 1e-4)));
+            const angle = Math.acos(Math.min(1, (gwi[0] * s.wi[0] + gwi[1] * s.wi[1] + gwi[2] * s.wi[2]) / Math.hypot(...gwi) / Math.hypot(...s.wi)));
+            const bound = TRIG_BOUND * (1 + 1 / Math.max(Math.abs(gwi[2]), 1e-3));
+            if (self <= t && angle <= bound) {
+              precisionCandidates.push({ i, text: `layered sample case ${i} field ${k}: gpu ${a} cpu ${b} (rel ${r.toExponential(2)}); twin eval at the GPU's wi matches its f / pdf to ${self.toExponential(2)}, direction ${angle.toExponential(2)} rad (bound ${bound.toExponential(2)}), wi.z ${gwi[2].toPrecision(4)}, u ${c.u.join(',')}` });
+              break;
+            }
+          }
           bad[key]++;
-          note(`${key} sample case ${i}: gpu ${a} cpu ${b}`);
+          note(`${key} sample case ${i} field ${k} (wi 0-2, f 3-5, pdf 6, etap 7): gpu ${a} cpu ${b}; p ${JSON.stringify(c.p)} wo ${c.wo.join(',')} u ${c.u.join(',')}; gpu [${pairs.map((q) => q[0]).join(', ')}] cpu [${pairs.map((q) => q[1]).join(', ')}]`);
           break;
         }
       }
@@ -348,6 +440,32 @@ fn lobes(@builtin(global_invocation_id) id: vec3u) {
     }
   });
   if (stochastic) return;
+  let precision = 0;
+  const chi2Cache = new Map<string, GPUComputePipeline>();
+  for (const cand of precisionCandidates) {
+    const c = cases[cand.i]!;
+    const lp = ptLayeredFromBsdf(c.p);
+    let r: Chi2Result | null = null;
+    if (precision < 4) {
+      r = await gpuChi2(device, { name: `lambert-base-case${cand.i}`, p: { kind: PT_BSDF_DIFFUSE, reflectance: lp.baseColor, eta: [0, 0, 0], k: [0, 0, 0], alpha: [0, 0], ior: 1 }, wo: c.wo, options: {} }, { n: 1 << 21, seed: 3131 + cand.i }, chi2Cache);
+      metrics.layered_trig_precision_chi2_dof = r.gpu.stat / r.gpu.dof;
+      metrics.layered_trig_precision_chi2_p = r.gpu.p;
+      metrics.layered_trig_precision_albedo_rel = albedoRel(r);
+    }
+    // a Lambert sample's weight f |cos| / pdf is the albedo exactly (zero variance), so the z of its mean is meaningless: compare relatively (f32 rounding)
+    if (r && r.gpu.p >= 1e-3 && albedoRel(r) < 1e-5) {
+      precision++;
+      precisionClassNotes.push(`${cand.text}; Lambert base chi2/dof ${(r.gpu.stat / r.gpu.dof).toFixed(3)} p ${r.gpu.p.toPrecision(3)} albedo rel ${albedoRel(r).toExponential(2)}`);
+    } else {
+      bad.layered++;
+      note(`${cand.text}${r ? `; Lambert base distribution FAILED: chi2/dof ${(r.gpu.stat / r.gpu.dof).toFixed(3)} p ${r.gpu.p.toPrecision(3)} albedo rel ${albedoRel(r).toExponential(2)}` : '; over the chi-square budget'}`);
+    }
+  }
+  const limit = Math.max(1, Math.floor(layeredCompared * 1e-3));
+  metrics.layered_sample_compared = layeredCompared;
+  metrics.layered_sample_trig_precision = precision;
+  metrics.layered_sample_trig_precision_limit = limit;
+  metrics.layered_sample_trig_precision_over_limit_mismatch = precision > limit ? 1 : 0;
   metrics.thin_sample_mismatch = bad.thin;
   metrics.layered_sample_mismatch = bad.layered;
   metrics.layered_eval_mismatch = bad.evalLayered;
@@ -377,7 +495,7 @@ try {
   await drainDevice(device);
   const total = Object.entries(metrics).filter(([k]) => k.endsWith('_mismatch')).reduce((sum, [, v]) => sum + v, 0);
   reportResult(
-    { scene: 'openpbr-check', renderer: 'ours', config: { cases: count, tol, ptol }, valid: total === 0 && deviceErrors.length === 0, metrics: { ...metrics, mismatches: total }, notes: { problems } },
+    { scene: 'openpbr-check', renderer: 'ours', config: { cases: count, tol, ptol }, valid: total === 0 && deviceErrors.length === 0, metrics: { ...metrics, mismatches: total }, notes: { problems, precision: precisionClassNotes } },
     { adapter: adapterSummary, deviceErrors },
   );
   if (total > 0) throw new Error(`openpbr-check: ${total} mismatches. First:\n${problems.join('\n')}`);
