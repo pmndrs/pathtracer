@@ -1,7 +1,7 @@
 // The megakernel variants (Tier 0 / env / OpenPBR / textured) shared by `size-snapshot.ts` (Node, fixed caps) and the `kernel-compile` page
 // (browser, the device's caps). Browser-safe: no node:fs.
 import type { Caps, SceneCopyPacking } from '@pmndrs/raytracer';
-import { buildCaps, createMaterial } from '@pmndrs/raytracer';
+import { buildCaps, createMaterial, rtModuleWgsl } from '@pmndrs/raytracer';
 import { loadMtlxMaterial, mtlxProgramsWgsl, ptApplyMode, ptDefaultS12Lobes, ptMaterialFeatures, ptMegakernelWgsl, ptRestirBuild, ptWavefrontBuild } from '@pmndrs/pathtracer';
 import { DOC_PROC, DOC_UV } from './scenes/ab/materialx-scenes.ts';
 
@@ -212,6 +212,17 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   // P4.2f: RIS at secondary vertices (`integrator.secondaryRis` M candidates; default 0 = every other kernel byte-identical).
   variants['secondary-ris-4'] = () => mk(caps, { format: {}, layout, integrator: { secondaryRis: 4 } });
   variants['secondary-ris-grid-4'] = () => mk(caps, { format: {}, layout, integrator: { secondaryRis: 4, lightGrid: true } });
+  // L2 `rtShade` modules (P1.3; reflections pastes these). Issue #52: the `-occ` ones are the opt-in glTF occlusion map (`shade.occlusion`); the plain ones must not move.
+  // Without the occlusion table (`TextureLayout.occlusion`) the option still declares `RtShadePoint.occlusion` and reads 1.
+  const rtMod = (scene: object, shade: object): string => rtModuleWgsl(caps, { rayMasks: false, traceSlot: { group: 0, firstBinding: 0 }, scene: { slot: { group: 1, firstBinding: 0 }, ...(scenePacking ? { packing: scenePacking } : {}), ...scene } as never, shade, minify: true });
+  const occTex = { ...textures, ext: true as const, occlusion: true as const };
+  variants['rtshade'] = () => rtMod({ layout }, {});
+  variants['rtshade-tex'] = () => rtMod({ layout: texLayout, textures }, {});
+  variants['rtshade-tex-ext'] = () => rtMod({ layout: texLayout, textures: { ...textures, ext: true } }, { cache: 'external' });
+  variants['rtshade-occ'] = () => rtMod({ layout }, { occlusion: true });
+  variants['rtshade-tex-occ'] = () => rtMod({ layout: texLayout, textures: { ...textures, occlusion: true } }, { occlusion: true });
+  variants['rtshade-tex-ext-occ'] = () => rtMod({ layout: texLayout, textures: occTex }, { occlusion: true, cache: 'external' });
+  variants['rtshade-tex-xf-occ'] = () => rtMod({ layout: texLayout, textures: { ...occTex, transforms: true } }, { occlusion: true });
   return variants;
 }
 

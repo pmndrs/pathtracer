@@ -25,6 +25,7 @@ import {
   EXT_TEXTURE_FIELDS,
   EXT_TEXTURE_SPACE,
   EXT_TEXTURE_VEC4S,
+  OCCLUSION_TABLE_VEC4S,
   INSTANCE_LIGHT,
   LIGHT_MAP_MODE,
   LIGHT_RECORD_VEC4S,
@@ -62,7 +63,7 @@ import {
 } from './lights.ts';
 import { buildEnvMapTable, envMapMean, type EnvMapTable, type EnvSampler } from './env-map.ts';
 import { TEXTURED_EMITTER_DEFAULT_GRID, type TexturedEmitters } from './textured-emitter.ts';
-import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialExt, packMaterialTable, unpackMaterial, unpackMaterialExt, usesExtTextures, type RtMaterial, type RtMaterialInput } from './material.ts';
+import { MATERIAL_RECORD_VEC4S, MATERIAL_RECORD_WORDS, createMaterial, defaultMaterial, f32Bits, packMaterialExt, packMaterialOcclusion, packMaterialTable, unpackMaterial, unpackMaterialExt, unpackMaterialOcclusion, usesExtTextures, usesOcclusion, type RtMaterial, type RtMaterialInput } from './material.ts';
 import { buildSceneTextures, textureRecordVec4s, packTextureSlot, textureLayoutOf, type SceneTextures, type TextureSlot, type TextureColorSpace, type TextureInput, type TextureLayout, type TextureOptions } from './texture.ts';
 import { LIGHT_GRID_HEADER_VEC4S, buildLightGrid, packLightGridHeader, type LightGrid, type LightGridOptions } from './light-grid.ts';
 import { buildLightTree, lightTreeVec4s, packLightTree, type LightTree } from './light-tree.ts';
@@ -224,6 +225,8 @@ export interface SceneCopyInstanceState {
   reuse: SceneCopyBuildReuse;
   /** Whether any material reads an extension texture (the ext records exist in the table). */
   extUsed: boolean;
+  /** Whether any material names an occlusion texture (issue #52: the occlusion table is the table's last section). Absent = false. */
+  occlusionUsed?: boolean;
 }
 export interface SceneCopyInstanceEntry {
   meshIndex: number;
@@ -346,6 +349,13 @@ export function checkMaterialTextures(materials: readonly RtMaterial[], textures
       if (!texture) throw new RangeError(`scene copy: material ${index} ${field} = ${slot}, but there are ${textures.length} textures`);
       if (texture.colorSpace !== EXT_TEXTURE_SPACE[field]) throw new RangeError(`scene copy: material ${index} ${field} uses texture ${slot}${texture.label ? ` (${texture.label})` : ''}, which is ${texture.colorSpace}; this field needs ${EXT_TEXTURE_SPACE[field]}`);
     }
+    if (usesOcclusion(material)) {
+      const slot = material.occlusionTexture as number;
+      const texture = textures[slot];
+      if (!texture) throw new RangeError(`scene copy: material ${index} occlusionTexture = ${slot}, but there are ${textures.length} textures`);
+      if (texture.colorSpace !== 'linear') throw new RangeError(`scene copy: material ${index} occlusionTexture uses texture ${slot}${texture.label ? ` (${texture.label})` : ''}, which is ${texture.colorSpace}; this field needs linear`);
+      if (!Number.isFinite(material.occlusionStrength ?? 1)) throw new RangeError(`scene copy: material ${index} occlusionStrength must be finite`);
+    }
   });
 }
 
@@ -368,7 +378,7 @@ export function markNormalMaps(materials: readonly RtMaterial[], textures: Scene
   const asOther = new Set<number>();
   for (const m of materials) {
     if (m.normalTexture !== TEXTURE_SLOT_NONE) asNormal.add(m.normalTexture);
-    for (const slot of [m.baseColorTexture, m.emissionTexture, m.roughnessMetalTexture]) if (slot !== TEXTURE_SLOT_NONE) asOther.add(slot);
+    for (const slot of [m.baseColorTexture, m.emissionTexture, m.roughnessMetalTexture, m.occlusionTexture ?? TEXTURE_SLOT_NONE]) if (slot !== TEXTURE_SLOT_NONE) asOther.add(slot);
   }
   for (const slot of asNormal) {
     const s = textures.slots[slot] as TextureSlot;
@@ -405,8 +415,10 @@ export function buildSceneCopy(input: SceneCopyInput, reuse: SceneCopyBuildReuse
   const fallback = defaultMaterial();
   const materialWords = packMaterialTable(requested, fallback);
   // P1.4c5: the extension texture slots are not in the record; they are carried over from the request and written to the extension table below.
-  const materials = requested.map((r, i) => ({ ...unpackMaterial(materialWords, i * MATERIAL_RECORD_WORDS), ...Object.fromEntries(EXT_TEXTURE_FIELDS.map((f) => [f, r[f]])) }) as RtMaterial);
+  const materials = requested.map((r, i) => ({ ...unpackMaterial(materialWords, i * MATERIAL_RECORD_WORDS), ...Object.fromEntries(EXT_TEXTURE_FIELDS.map((f) => [f, r[f]])), ...occlusionFields(r) }) as RtMaterial);
   const extUsed = requested.some((m) => usesExtTextures(m));
+  // Issue #52: the occlusion slot and strength are not in the record either; their table exists only when some material names a map.
+  const occlusionUsed = requested.some((m) => usesOcclusion(m));
   const decodedDefault = unpackMaterial(materialWords, requested.length * MATERIAL_RECORD_WORDS);
 
   // Textures: built first because they change the surface layout (positions) and are checked against the materials.
@@ -465,7 +477,8 @@ export function buildSceneCopy(input: SceneCopyInput, reuse: SceneCopyBuildReuse
   const textureBase = selBase + (lightGrid ? LIGHT_GRID_HEADER_VEC4S : 0) + (lightTree ? lightTreeVec4s(lightTree) : 0) + (lightGuide ? guideTableVec4s(lightGuide) : 0);
   const textureStride = textureRecordVec4s(textures?.transforms);
   const extBase = textureBase + (textures ? textures.slots.length * textureStride : 0);
-  const totalVec4s = extBase + (extUsed ? (materials.length + 1) * EXT_TEXTURE_VEC4S : 0);
+  const occlusionBase = extBase + (extUsed ? (materials.length + 1) * EXT_TEXTURE_VEC4S : 0);
+  const totalVec4s = occlusionBase + (occlusionUsed ? (materials.length + 1) * OCCLUSION_TABLE_VEC4S : 0);
   const table = new Uint32Array(Math.max(totalVec4s, 1) * 4);
   table.set(surface.table.subarray(SURFACE_TABLE.HEADER_VEC4S * 4), SCENE_HEADER_VEC4S * 4);
 
@@ -530,6 +543,7 @@ export function buildSceneCopy(input: SceneCopyInput, reuse: SceneCopyBuildReuse
   if (lightTree) packLightTree(lightTree, table, treeBase);
   textures?.slots.forEach((slot, i) => packTextureSlot(slot, table, (textureBase + i * textureStride) * 4, !!textures.transforms));
   if (extUsed) for (let i = 0; i <= materials.length; i++) packMaterialExt(i < materials.length ? (materials[i] as RtMaterial) : fallback, table, (extBase + i * EXT_TEXTURE_VEC4S) * 4);
+  if (occlusionUsed) for (let i = 0; i <= materials.length; i++) packMaterialOcclusion(i < materials.length ? (materials[i] as RtMaterial) : fallback, table, (occlusionBase + i * OCCLUSION_TABLE_VEC4S) * 4);
 
   // Header.
   const h = (word: number, value: number) => {
@@ -589,7 +603,7 @@ export function buildSceneCopy(input: SceneCopyInput, reuse: SceneCopyBuildReuse
     storageBuffers: SCENE_COPY_STORAGE_BUFFERS,
     fingerprint,
     textures,
-    textureLayout: textures ? { ...textureLayoutOf(textures), ...(extUsed ? { ext: true as const } : {}) } : null,
+    textureLayout: textures ? { ...textureLayoutOf(textures), ...(extUsed ? { ext: true as const } : {}), ...(occlusionUsed ? { occlusion: true as const } : {}) } : null,
     instanceState: {
       instances: new Map(
         instances.map((instance, i) => {
@@ -605,6 +619,7 @@ export function buildSceneCopy(input: SceneCopyInput, reuse: SceneCopyBuildReuse
       textureInputs: [...textureInputs],
       reuse: { surface: { indices: data.subarray(0, indexWords), vertices: new Float32Array(data.buffer, indexWords * 4, vertexWords) }, textures, ...(envMapTable && envMapMeanRadiance && input.environment?.map ? { envMap: { map: input.environment.map, table: envMapTable, mean: envMapMeanRadiance } } : {}) },
       extUsed,
+      ...(occlusionUsed ? { occlusionUsed: true } : {}),
     },
     envSampler: envMapTable ? (options.envSampler ?? 'cdf') : 'cdf',
   };
@@ -688,6 +703,21 @@ export function readMaterial(copy: SceneCopy, id: number): RtMaterial {
   if (((copy.table[SCENE_HEADER.flags] as number) & SCENE_FLAG.extTextures) === 0) return record;
   const extBase = (copy.table[SCENE_HEADER.textureBase] as number) + (copy.table[SCENE_HEADER.textureCount] as number) * textureRecordVec4s(copy.textureLayout?.transforms);
   return { ...record, ...unpackMaterialExt(copy.table, (extBase + slot * EXT_TEXTURE_VEC4S) * 4) };
+}
+
+/** Twin of the WGSL occlusion fetch of `rtShade` (issue #52): the material's occlusion slot and strength; `null` when the copy has no occlusion table. */
+export function readMaterialOcclusion(copy: SceneCopy, id: number): { slot: number; strength: number } | null {
+  if (!copy.textureLayout?.occlusion) return null;
+  const count = copy.table[SCENE_HEADER.materialCount] as number;
+  const slot = id >>> 0 < count ? id : count;
+  const ext = ((copy.table[SCENE_HEADER.flags] as number) & SCENE_FLAG.extTextures) !== 0;
+  const base = (copy.table[SCENE_HEADER.textureBase] as number) + (copy.table[SCENE_HEADER.textureCount] as number) * textureRecordVec4s(copy.textureLayout.transforms) + (ext ? (count + 1) * EXT_TEXTURE_VEC4S : 0);
+  return unpackMaterialOcclusion(copy.table, (base + slot * OCCLUSION_TABLE_VEC4S) * 4);
+}
+
+/** The optional occlusion fields of a material, only when set (so materials without them keep their shape). */
+export function occlusionFields(m: Pick<RtMaterial, 'occlusionTexture' | 'occlusionStrength'>): Pick<RtMaterial, 'occlusionTexture' | 'occlusionStrength'> {
+  return { ...(m.occlusionTexture !== undefined ? { occlusionTexture: m.occlusionTexture } : {}), ...(m.occlusionStrength !== undefined ? { occlusionStrength: m.occlusionStrength } : {}) };
 }
 
 /** Twin of WGSL `rtLight(index)`; throws for an index past the table. */

@@ -206,6 +206,13 @@ export const EXT_TEXTURE_SPACE: Record<ExtTextureField, 'srgb' | 'linear'> = {
 };
 
 /**
+ * Occlusion table (issue #52): glTF `occlusionTexture` + `strength` per material, read only by `rtShade` with `shade.occlusion` (the path tracer ignores it). One vec4u per
+ * material (the default material last): (texture slot or `TEXTURE_SLOT_NONE`, strength as f32 bits, 0, 0). It is the LAST section of the table, right after the extension
+ * texture table (or after the texture records when there is none), present only when some material names an occlusion texture (`TextureLayout.occlusion`): every other scene copy keeps its bytes.
+ */
+export const OCCLUSION_TABLE_VEC4S = 1;
+
+/**
  * Light tree section (P2.35, light-tree.ts). Present only with `SCENE_FLAG.lightTree`; it sits directly after the light records
  * (vec4 `lightBase + lightCount * LIGHT_RECORD_VEC4S`, so a kernel finds it with no header word) and the texture slots follow it.
  *

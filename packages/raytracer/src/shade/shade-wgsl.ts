@@ -17,6 +17,8 @@
  *     fn rtShadeIndirect(p: RtShadePoint) -> vec3f          default: black. `cache: 'external'` = you declare it.
  *     fn rtShadeBsdf(p: RtShadePoint, wi: vec3f) -> vec3f   `bsdf: 'external'` = you declare it (f, no cosine). Used by FULL only.
  */
+import { EXT_TEXTURE_VEC4S, OCCLUSION_TABLE_VEC4S } from '../scene/constants.ts';
+import { textureRecordVec4s, type TextureLayout } from '../scene/texture.ts';
 import { resolveShadeOptions, RT_SHADE_MODE, type RtShadeOptions } from './shade.ts';
 
 const f32 = (v: number): string => {
@@ -24,8 +26,35 @@ const f32 = (v: number): string => {
   return /[.e]/.test(s) ? s : `${s}.0`;
 };
 
-export function rtShadeWgsl(options: RtShadeOptions = {}): string {
+/**
+ * `scene.textures`: the scene module's texture layout (`rtModuleWgsl` passes it); only `occlusion` reads it, to find the occlusion table
+ * (`TextureLayout.occlusion`) and to know whether `rtTexSample` exists. Every gated block emits nothing when `occlusion` is off.
+ */
+export function rtShadeWgsl(options: RtShadeOptions = {}, scene: { textures?: TextureLayout | null } = {}): string {
   const o = resolveShadeOptions(options);
+  const occ = o.occlusion;
+  const layout = scene.textures ?? null;
+  // Issue #52: the occlusion table is the table's last section, after the texture records and the extension table (scene-copy.ts).
+  const occlusionFn = !occ
+    ? ''
+    : layout?.occlusion
+      ? /* wgsl */ `
+fn rtShadeOcclusion(id: u32, uv: vec2f) -> f32 {
+    let h1 = rtSceneTable[1];
+    let slot = select(h1.x, id, id < h1.x);
+    let e = rtSceneTable[rtSceneTable[3].z + rtSceneTable[3].w${textureRecordVec4s(layout.transforms) === 1 ? '' : ` * ${textureRecordVec4s(layout.transforms)}u`}${layout.ext ? ` + (h1.x + 1u)${EXT_TEXTURE_VEC4S === 1 ? '' : ` * ${EXT_TEXTURE_VEC4S}u`}` : ''} + slot${OCCLUSION_TABLE_VEC4S === 1 ? '' : ` * ${OCCLUSION_TABLE_VEC4S}u`}];
+    if (e.x == RT_TEXTURE_NONE) {
+        return 1.0;
+    }
+    let t = rtTexSample(e.x, uv, 0.0);
+    return 1.0 + bitcast<f32>(e.y) * (t.r - 1.0);
+}
+`
+      : /* wgsl */ `
+fn rtShadeOcclusion(id: u32, uv: vec2f) -> f32 {
+    return 1.0;
+}
+`;
   const bsdf =
     o.bsdf === 'external'
       ? ''
@@ -104,7 +133,8 @@ struct RtShadePoint {
     wo: vec3f,
     frontFace: bool,
     material: RtMaterial,
-    albedo: vec3f,
+    albedo: vec3f,${occ ? `
+    occlusion: f32,` : ''}
 }
 
 struct RtShaded {
@@ -125,12 +155,12 @@ fn rtSideNormal(n: vec3f, w: vec3f) -> vec3f {
     return select(-n, n, dot(n, w) > 0.0);
 }
 
-fn rtShadeAlbedo(m: RtMaterial) -> vec3f {
+${occlusionFn}fn rtShadeAlbedo(m: RtMaterial) -> vec3f {
     return m.baseColor * (m.baseWeight * (1.0 - m.metalness) * (1.0 - m.transmissionWeight));
 }
 
 fn rtShadePoint(hit: RtHit, ray: RtRay) -> RtShadePoint {
-    let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL);
+    let surf = rtSurface(hit, ray, RT_SURF_POSITION | RT_SURF_SHADING_NORMAL${occ ? ' | RT_SURF_UV' : ''});
     var p: RtShadePoint;
     p.position = surf.position;
     p.frontFace = hit.frontFace;
@@ -138,7 +168,8 @@ fn rtShadePoint(hit: RtHit, ray: RtRay) -> RtShadePoint {
     p.normal = select(-surf.shadingNormal, surf.shadingNormal, hit.frontFace);
     p.wo = -ray.direction;
     p.material = rtMaterial(hit.material);
-    p.albedo = rtShadeAlbedo(p.material);
+    p.albedo = rtShadeAlbedo(p.material);${occ ? `
+    p.occlusion = rtShadeOcclusion(hit.material, surf.uv);` : ''}
     return p;
 }
 
@@ -228,7 +259,10 @@ fn rtShadeDirect(p: RtShadePoint, mode: u32, u: vec3f, mask: u32) -> RtShaded {
         out.occluded = true;
         return out;
     }
-    out.direct = li.radiance * w * (1.0 / (pick.pmf * li.pdf));
+    out.direct = li.radiance * w * (1.0 / (pick.pmf * li.pdf));${occ ? `
+    if (pick.index == rtSceneTable[2].z) {
+        out.direct *= p.occlusion;
+    }` : ''}
     return out;
 }
 
@@ -243,7 +277,7 @@ fn rtShadeAt(p: RtShadePoint, mode: u32, u: vec3f, mask: u32) -> RtShaded {
         out = rtShadeDirect(p, mode, u, mask);
     }
     out.emission = rtShadeEmission(p);
-    out.indirect = rtShadeIndirect(p);
+    out.indirect = rtShadeIndirect(p)${occ ? ' * p.occlusion' : ''};
     return out;
 }
 

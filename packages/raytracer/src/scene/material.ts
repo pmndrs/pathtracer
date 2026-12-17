@@ -170,6 +170,14 @@ export interface RtMaterial {
    * WGSL `RtMaterial` (a new member would change every kernel): the path tracer reads it through `ptMaterialDiffRough` only when `PtMaterialFeatures.diffRough` is on.
    */
   baseDiffuseRoughness: number;
+  /**
+   * glTF `occlusionTexture` (issue #52): texture slot of a LINEAR map, R channel = ambient occlusion; absent or `TEXTURE_SLOT_NONE` = none. Optional and not in the record: `buildSceneCopy`
+   * writes it to the occlusion table (`OCCLUSION_TABLE_VEC4S`), which only `rtShade` with `shade.occlusion` reads (it scales the environment sample and the indirect hook by
+   * `1 + strength * (texel.r - 1)`). The path tracer ignores it.
+   */
+  occlusionTexture?: number;
+  /** glTF `occlusionTexture.strength` (default 1). */
+  occlusionStrength?: number;
 }
 
 /** Every field optional; absent ones take the OpenPBR defaults (`defaultMaterial`). `emissionLuminance` defaults to the luminance of `emissionColor`. */
@@ -470,6 +478,32 @@ export function unpackMaterialExt(words: ArrayLike<number>, wordOffset = 0): Rec
     out[field] = (((words[wordOffset + (lane >> 1)] as number) >>> 0) >>> ((lane & 1) * 16)) & 0xffff;
   });
   return out;
+}
+
+/** Does the material name an occlusion texture (so the scene copy needs the occlusion table, issue #52)? */
+export function usesOcclusion(m: Pick<RtMaterial, 'occlusionTexture'>): boolean {
+  return m.occlusionTexture !== undefined && m.occlusionTexture !== TEXTURE_SLOT_NONE;
+}
+
+/** Writes one material's occlusion entry (`OCCLUSION_TABLE_VEC4S` vec4u: slot, strength f32 bits, 0, 0) at `words[wordOffset]`. */
+export function packMaterialOcclusion(material: Pick<RtMaterial, 'occlusionTexture' | 'occlusionStrength'>, words: Uint32Array, wordOffset = 0): void {
+  words[wordOffset] = usesOcclusion(material) ? textureSlot(material.occlusionTexture as number, 'occlusionTexture') : TEXTURE_SLOT_NONE;
+  words[wordOffset + 1] = f32Bits(material.occlusionStrength ?? 1);
+  words[wordOffset + 2] = 0;
+  words[wordOffset + 3] = 0;
+}
+
+/** Twin of the WGSL occlusion fetch (`rtShadeOcclusion`): `{ slot, strength }`. */
+export function unpackMaterialOcclusion(words: ArrayLike<number>, wordOffset = 0): { slot: number; strength: number } {
+  return { slot: ((words[wordOffset] as number) >>> 0) & 0xffff, strength: bitsF32((words[wordOffset + 1] as number) >>> 0) };
+}
+
+/**
+ * glTF occlusion factor (issue #52, TS twin of the WGSL in `rtShade`): `1 + strength * (texel - 1)`, texel = the map's R channel (linear). Multiplies only the
+ * ambient / indirect light, never direct light. f32 arithmetic in the same order as the shader.
+ */
+export function occlusionFactor(texel: number, strength: number): number {
+  return Math.fround(1 + Math.fround(Math.fround(strength) * Math.fround(Math.fround(texel) - 1)));
 }
 
 /** GGX alpha of a material's specular lobe (contract `roughnessToAlpha`: roughness^2). */
