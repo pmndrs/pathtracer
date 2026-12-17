@@ -197,6 +197,8 @@ export interface PtAdapterSettings extends PtIntegratorOptions {
   mips?: 'cpu' | 'gpu';
   /** Texture binding (P1.4c2, page arg `pt_tex_binding`): `arrays` (default, every device) or `table` (resource table, Tier 3; megakernel only; Chrome on Metal fails compute passes with a table, V296). Same texels: images equal `arrays` unless `arrays` had to merge buckets. */
   textureBinding?: 'arrays' | 'table';
+  /** With `textureBinding: 'table'` (P1.4c2c, page arg `pt_tex_sizes`): `buckets` (default, power-of-two arrays in the table) or `native` (one table entry per texture at its own size, sRGB / wrap per texture). Power-of-two textures render bit-identically either way. */
+  textureTableSizes?: 'buckets' | 'native';
   bvh?: { nodeFormat?: NodeFormat; decode?: 'exact' | 'folded'; walk?: 'nested' | 'single' };
   /** Sample passes per submit. Default 8 (the wavefront clamps it to what its params ring takes at the scene's maxDepth). */
   passesPerSubmit?: number;
@@ -408,6 +410,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
         ...(settings.bvh && Object.keys(settings.bvh).length ? { bvh: settings.bvh } : {}),
         ...(settings.mips === 'cpu' ? { mips: 'cpu' } : {}),
         ...(settings.textureBinding === 'table' ? { textureBinding: 'table' } : {}),
+        ...(settings.textureBinding === 'table' && settings.textureTableSizes === 'native' ? { textureTableSizes: 'native' } : {}),
         sampler: settings.sampler ?? 'owen-sobol',
         ...(settings.mode ? { mode: settings.mode } : {}),
         ...(settings.sampler === 'bluenoise' || settings.mode === 'realtime' ? { blueNoise: settings.blueNoise ?? 'gf-vec2-64', ...(settings.blueNoiseShift ? { blueNoiseShift: settings.blueNoiseShift } : {}), ...(settings.blueNoisePairs ? { blueNoisePairs: settings.blueNoisePairs } : {}) } : {}),
@@ -547,7 +550,7 @@ export class PtMegakernelAdapter implements RendererAdapter {
     this.validateMs = null;
     if (this.settings.validate) this.validateMs = rtAssertTraceScene(data).milliseconds;
     this.trace = uploadTraceScene(device, data, scene.name);
-    const textureOptions = { ...(this.settings.mips === 'cpu' ? { mips: 'cpu' as const } : {}), ...(this.settings.textureBinding === 'table' ? { binding: 'table' as const } : {}) };
+    const textureOptions = { ...(this.settings.mips === 'cpu' ? { mips: 'cpu' as const } : {}), ...(this.settings.textureBinding === 'table' ? { binding: 'table' as const, ...(this.settings.textureTableSizes === 'native' ? { tableSizes: 'native' as const } : {}) } : {}) };
     const copy = buildSceneCopy({ ...input, options: { ...input.options, ...(Object.keys(textureOptions).length ? { textures: { ...input.options?.textures, ...textureOptions } } : {}), ...(this.settings.lightSelection ? { lightSelection: this.settings.lightSelection } : {}), ...(this.settings.envSampling === 'compensated' ? { envCompensated: true } : {}), ...(this.settings.lightSampler === 'guide' ? { lightSampler: 'guide' as const, ...(this.settings.guideBuckets ? { guideBuckets: this.settings.guideBuckets } : {}) } : {}), ...(this.settings.lightSelection === 'grid' && this.settings.lightGridOptions ? { lightGrid: this.settings.lightGridOptions } : {}), ...(this.settings.texEmitters && this.settings.texEmitters !== 'off' ? { texturedEmitters: this.settings.texEmitters, ...(this.settings.texEmitterGrid ? { texturedEmitterGrid: this.settings.texEmitterGrid } : {}) } : {}), ...(this.settings.envSampler ? { envSampler: this.settings.envSampler } : {}), surface: { ...input.options?.surface, positions: (this.settings.positions ?? 'barycentric') === 'barycentric' } } });
     this.packing = this.settings.sceneChunkLog2 !== undefined ? chooseSceneCopyPacking(device, copy, { chunkWordsLog2: this.settings.sceneChunkLog2, ...(this.settings.scenePacking ? { base: this.settings.scenePacking } : {}) }) : this.settings.scenePacking;
     this.sceneBuffers = uploadSceneCopy(device, copy, { label: `${scene.name} scene`, ...(this.packing ? { packing: this.packing } : {}), ...(this.settings.textureFilter?.aniso === 'grad' ? { textureAnisotropy: 16 } : {}) });

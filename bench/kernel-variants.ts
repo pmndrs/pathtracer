@@ -168,6 +168,14 @@ export function kernelVariants(caps: Caps, scenePacking?: SceneCopyPacking): Ker
   for (const [name, textureFilter] of Object.entries(TEX_FILTER_VARIANTS)) variants[`tex-cone-${name}`] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { textureLod: 'cone', textureFilter } });
   variants['tex-xf-uvset1-cone-aniso-taps'] = () => mk(caps, { format: {}, layout: { ...texLayout, uvs1: true }, textures: { ...textures, transforms: true, uvSets: true }, integrator: { textureLod: 'cone', textureFilter: { aniso: 'taps' } } });
   variants['tex-mask-cone-aniso-grad'] = () => mk(caps, { format: {}, layout: texLayout, textures, integrator: { alphaMask: true, textureLod: 'cone', textureFilter: { aniso: 'grad' } } });
+  // P1.4c2c: resource table with native texture sizes (one `texture_2d` per slot, texture and sampler table indices in the record). New files only (table caps).
+  {
+    const tableCaps = buildCaps({ features: new Set([...caps.features, 'chromium-experimental-sampling-resource-table']), limits: {} }, new Set(caps.wgslLanguageFeatures));
+    const nativeTextures = { buckets: [{ ...bucket(false), width: 37, height: 23, layers: 1, mipLevels: 6 }, { ...bucket(true), layers: 1 }], binding: 'table' as const, tableSizes: 'native' as const };
+    variants['tex-native-table'] = () => mk(tableCaps, { format: {}, layout: texLayout, textures: nativeTextures });
+    variants['tex-native-table-cone-aniso-grad'] = () => mk(tableCaps, { format: {}, layout: texLayout, textures: nativeTextures, integrator: { textureLod: 'cone', textureFilter: { aniso: 'grad' } } });
+    variants['tex-native-table-cone-aniso-taps'] = () => mk(tableCaps, { format: {}, layout: texLayout, textures: nativeTextures, integrator: { textureLod: 'cone', textureFilter: { aniso: 'taps' } } });
+  }
   // S12: MASK without textures (a constant opacity decides) and BLEND (stochastic pass-through, with and without textures).
   variants['mask'] = () => mk(caps, { format: {}, layout, integrator: { alphaMask: true } });
   variants['blend'] = () => mk(caps, { format: {}, layout, integrator: { alphaBlend: true } });
@@ -335,7 +343,11 @@ export function wavefrontKernelVariants(caps: Caps, scenePacking?: SceneCopyPack
   // read their textures through `getResource`, the others are the `tex*` text. New files only (the caps need the table feature, which the snapshot's caps lack).
   const tableCaps = buildCaps({ features: new Set([...caps.features, 'chromium-experimental-sampling-resource-table']), limits: {} }, new Set(caps.wgslLanguageFeatures));
   const tableTextures = { ...textures, binding: 'table' as const };
+  // P1.4c2c: native sizes (one `texture_2d` per slot).
+  const nativeTextures = { buckets: textures.buckets.map((b) => ({ ...b, layers: 1 })), binding: 'table' as const, tableSizes: 'native' as const };
   const tableBase: Record<string, object> = {
+    'tex-native-table': { format: {}, layout: texLayout, textures: nativeTextures },
+    'tex-mask-native-table': { format: {}, layout: texLayout, textures: nativeTextures, integrator: { alphaMask: true } },
     'tex-table': { format: {}, layout: texLayout, textures: tableTextures },
     'tex-mask-table': { format: {}, layout: texLayout, textures: tableTextures, integrator: { alphaMask: true } },
     'tex-mask-lod-table': { format: {}, layout: texLayout, textures: tableTextures, integrator: { alphaMask: true, materialLod: 'secondary' } },

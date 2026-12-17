@@ -177,4 +177,6 @@ With `textures.binding: 'table'`, the buckets go into one resource table instead
 - The pipeline layout needs `usesResourceTable: true` (`rtUsesResourceTable(scene.copy.textureLayout)` tells you).
 - Bind the table on each pass: `rtSetResourceTable(pass, scene.buffers.textures!.table!)`.
 
+With the table you can also keep every texture at its own size: `textures: { binding: 'table', tableSizes: 'native' }`. Each texture is then one table entry with its own format (sRGB or linear) and its own sampler (its wrap mode), with a full mip chain down to 1x1, and nothing is resampled to a power of two. The default, `tableSizes: 'buckets'`, keeps the power-of-two arrays. Power-of-two textures render the same either way; other sizes read the file's own texels (what pbrt-v4 and Mitsuba read). A kernel and a scene copy must agree on it (`setScene` throws otherwise).
+
 In Chrome Canary on Metal, a compute pass that sets a resource table fails today; render passes work. Use the default `'arrays'` binding unless you are testing this.

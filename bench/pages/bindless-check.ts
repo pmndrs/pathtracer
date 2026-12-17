@@ -21,6 +21,13 @@
  *   `schedulers=megakernel,wavefront,wavefront-lod,wavefront-refill` (default all four, P1.4c2b): the same pair on the wavefront (plain; R1 `materialLod: 'secondary'`
  *   = the `shadeSecondary` kernel; `refill: 'batch'` = the refill pass), same seed. Optional `megakernel-restir`, `wavefront-restir` (ReSTIR DI passes; tex-checker only). On tex-mask the wavefront's intersect and shadow kernels read the table too (alpha MASK).
  *   Metric keys: `<scene>_pixels_differing` (megakernel, as before) and `<scene>_<scheduler>_pixels_differing`.
+ *   `bindings=arrays,table,native` (default `arrays,table`): `native` = the table with native texture sizes (P1.4c2c, `pt_tex_sizes=native`). Where every texture of the
+ *   scene is a power of two native must equal arrays per pixel (issue otherwise); a scene with other sizes reads differently by design: `<tag>_native_vs_table_*`
+ *   (relative mean difference, relMSE against the bucket table) is reported, plus `<tag>_native_mean` (not black). `npot=0.75` resizes every generated texture of the scene
+ *   by that factor to an odd size (tex-checker: 128 -> 97, 64 -> 49), so the procedural scenes have non-power-of-two textures.
+ * check=native (P1.4c2c): the lookup kernel with `tableSizes: 'native'`. `pow2` (the `fit` set, GPU mips on both): native vs bucket table must be BIT-identical in
+ *   every access mode at random lods. `npot` (24 textures 1x7 .. 100x60, every colour space and wrap): native lookups against the CPU twin at level 0 and trilinear
+ *   at random lods (CPU mips uploaded; 1e-2, the 8-bit filter weights), and native GPU mips (downsampler, `oddSizes: 'box'` on odd chains) against the CPU chain.
  * check=interval: `RtIntervalTracer` with `output: 'shaded'` (rtShade reads the base colour texture) on the adapter's scene copy, arrays vs table, probes around the
  *   camera (`ivProbes=16 ivDirs=64 ivMode=lambert`); results must be bit-identical (P1.4c2b). `RtBatchTracer` has no scene copy (no texture path).
  */
@@ -60,6 +67,18 @@ function fitSet(): TextureInput[] {
   const sizes = [64, 128, 256];
   const out: TextureInput[] = [];
   for (let i = 0; i < 48; i++) out.push(pattern(i, sizes[i % 3]!, sizes[i % 3]!, i % 2 ? 'srgb' : 'linear', 'repeat'));
+  return out;
+}
+
+/** P1.4c2c: sizes that are not powers of two (odd, even-but-not-pow2, a 1-texel axis), every colour space and wrap mode. */
+function npotSet(): TextureInput[] {
+  const sizes: Array<[number, number]> = [[37, 23], [5, 9], [100, 60], [13, 13], [64, 48], [1, 7]];
+  const wraps: Array<TextureInput['wrap']> = ['repeat', 'clamp', 'mirror'];
+  const out: TextureInput[] = [];
+  for (let i = 0; i < 24; i++) {
+    const [w, h] = sizes[i % sizes.length]!;
+    out.push(pattern(i, w, h, Math.floor(i / 6) % 2 ? 'srgb' : 'linear', wraps[(i + Math.floor(i / 6)) % 3]));
+  }
   return out;
 }
 
@@ -290,6 +309,93 @@ function twinLane(textures: SceneTextures, i: number, access: Access): [number, 
   return sampleSceneTexture(textures, slot, f(unit(h1)), f(unit(h2)), 0);
 }
 
+/** `twinLane` at the lane's own lod (`unit(h3) * levels` in f32, as the kernel draws it); CPU mips needed above level 0. */
+function twinLaneLod(textures: SceneTextures, i: number, access: Access, levels: number): [number, number, number, number] {
+  if (access === 'holes' && (pcg((i ^ 0x9e3779b9) >>> 0) & 3) === 0) return [-1, -1, -1, -1];
+  const key = access !== 'coh' ? i : Math.imul(Math.floor(i / WG), 7919) >>> 0;
+  const slot = pcg(key) % textures.slots.length;
+  const h1 = pcg((Math.imul(i, 3) + 1) >>> 0);
+  const h2 = pcg(h1);
+  const h3 = pcg(h2);
+  const f = (x: number) => Math.fround(Math.fround(Math.fround(x) * 3) - 1);
+  const lod = levels === 0 ? 0 : Math.fround(unit(h3) * levels);
+  return sampleSceneTexture(textures, slot, f(unit(h1)), f(unit(h2)), lod);
+}
+
+/** Largest per-lane |difference| of a GPU result against the CPU twin over the first `n` lanes, and how many lanes are over `tol`. */
+function vsTwin(got: Float32Array, twin: (i: number) => [number, number, number, number], n: number, tol: number): { max: number; bad: number } {
+  let max = 0;
+  let bad = 0;
+  for (let i = 0; i < n; i++) {
+    const t = twin(i);
+    let d = 0;
+    for (let c = 0; c < 4; c++) d = Math.max(d, Math.abs((got[i * 4 + c] as number) - (t[c] as number)));
+    if (d > tol) bad++;
+    max = Math.max(max, d);
+  }
+  return { max, bad };
+}
+
+/**
+ * check=native (P1.4c2c): native table sizes through the library's lookup. `pow2`: native vs the bucket table, both with GPU mips (the default path), random lods,
+ * bit-identical required. `npot`: native (CPU mips) vs the CPU twin at level 0 and at random lods; native with GPU mips vs native with CPU mips at random lods.
+ */
+async function nativeCheck(device: GPUDevice, caps: Caps, args: Record<string, string>, metrics: Record<string, number>, notes: Record<string, unknown>, issues: string[]): Promise<void> {
+  const count = numberArg(args, 'lanes', 1 << 16);
+  const out = device.createBuffer({ label: 'native out', size: count * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const params = device.createBuffer({ label: 'native params', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const n = Math.min(count, 8192);
+  // pow2: bucket table vs native, GPU mips on both (the default upload path), lods across the chain.
+  {
+    const inputs = fitSet();
+    const base: TextureOptions = { maxSize: 512, binding: 'table' };
+    const table = await makeVariant(device, caps, 'pow2-table', inputs, base, out, params);
+    const native = await makeVariant(device, caps, 'pow2-native', inputs, { ...base, tableSizes: 'native' }, out, params);
+    metrics['native_pow2_table_entries'] = 2 * native.textures.buckets.length;
+    const levels = Math.min(...table.textures.buckets.map((b) => b.mipLevels));
+    for (const access of ['coh', 'div', 'holes'] as const) {
+      const c = compare(await lookupOnce(device, caps, table, params, out, count, access, levels), await lookupOnce(device, caps, native, params, out, count, access, levels));
+      metrics[`native_pow2_${access}_vs_table_differing`] = c.differing;
+      metrics[`native_pow2_${access}_vs_table_max_abs`] = c.maxAbs;
+      if (c.differing) issues.push(`native pow2 ${access}: native differs from the bucket table in ${c.differing} lanes (max ${c.maxAbs}); power-of-two textures must read the same bits`);
+    }
+    for (const v of [table, native]) v.buffers.textures?.textures.forEach((t) => t.destroy());
+  }
+  // npot: native against the CPU twin.
+  {
+    const inputs = npotSet();
+    const cpu = await makeVariant(device, caps, 'npot-native', inputs, { binding: 'table', tableSizes: 'native', mips: 'cpu' }, out, params);
+    const gpu = await makeVariant(device, caps, 'npot-nativegpu', inputs, { binding: 'table', tableSizes: 'native' }, out, params);
+    notes['native_npot_sizes'] = cpu.textures.buckets.map((b) => `${b.width}x${b.height}/${b.colorSpace}/${b.wrap}/${b.mipLevels}`);
+    const levels = Math.max(...cpu.textures.buckets.map((b) => b.mipLevels));
+    for (const access of ['coh', 'div', 'holes'] as const) {
+      const lod0 = await lookupOnce(device, caps, cpu, params, out, count, access, 0);
+      const t0 = vsTwin(lod0, (i) => twinLane(cpu.textures, i, access), n, 1e-2);
+      metrics[`native_npot_${access}_lod0_vs_twin_max_abs`] = t0.max;
+      metrics[`native_npot_${access}_lod0_vs_twin_bad`] = t0.bad;
+      const lodded = await lookupOnce(device, caps, cpu, params, out, count, access, levels);
+      const tl = vsTwin(lodded, (i) => twinLaneLod(cpu.textures, i, access, levels), n, 1e-2);
+      metrics[`native_npot_${access}_trilinear_vs_twin_max_abs`] = tl.max;
+      metrics[`native_npot_${access}_trilinear_vs_twin_bad`] = tl.bad;
+      if (t0.max > 1e-2 || tl.max > 1e-2) issues.push(`native npot ${access}: lookups differ from the CPU twin by ${Math.max(t0.max, tl.max)} (level 0: ${t0.bad}, trilinear: ${tl.bad} of ${n} lanes over 1e-2)`);
+      let nonBlack = 0;
+      for (let i = 0; i < n; i++) if ((lod0[i * 4] as number) + (lod0[i * 4 + 1] as number) + (lod0[i * 4 + 2] as number) > 0) nonBlack++;
+      metrics[`native_npot_${access}_nonblack_frac`] = nonBlack / n;
+      if (nonBlack === 0) issues.push(`native npot ${access}: every lookup is black (a table slot left empty?)`);
+      // GPU mips (downsampler, box weights at odd steps) vs the CPU chain: a few codes.
+      const g = compare(lodded, await lookupOnce(device, caps, gpu, params, out, count, access, levels));
+      metrics[`native_npot_${access}_gpumips_vs_cpumips_max_abs`] = g.maxAbs;
+      metrics[`native_npot_${access}_gpumips_vs_cpumips_differing`] = g.differing;
+      if (g.maxAbs > 3e-2) issues.push(`native npot ${access}: GPU mips differ from the CPU chain by ${g.maxAbs} (> 3e-2)`);
+    }
+    for (const v of [cpu, gpu]) v.buffers.textures?.textures.forEach((t) => t.destroy());
+  }
+}
+
+function isPow2(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+
 async function lookupCheck(device: GPUDevice, caps: Caps, args: Record<string, string>, metrics: Record<string, number>, notes: Record<string, unknown>, issues: string[], findings: string[]): Promise<void> {
   const count = numberArg(args, 'lanes', 1 << 16);
   const out = device.createBuffer({ label: 'lookup out', size: count * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
@@ -303,6 +409,8 @@ async function lookupCheck(device: GPUDevice, caps: Caps, args: Record<string, s
       await makeVariant(device, caps, `${set}-arrays`, inputs, base, out, params),
       await makeVariant(device, caps, `${set}-table`, inputs, { ...base, binding: 'table' }, out, params),
       ...(set === 'fit' ? [await makeVariant(device, caps, `${set}-table1`, inputs, { ...base, binding: 'table', maxLayers: 1 }, out, params)] : []),
+      // P1.4c2c: native sizes (all powers of two here: the same texels and samplers as arrays)
+      ...(set === 'fit' ? [await makeVariant(device, caps, `${set}-native`, inputs, { ...base, binding: 'table', tableSizes: 'native' }, out, params)] : []),
       ...(set === 'fit' ? [await makeVariant(device, caps, `${set}-tablefixsmp`, inputs, { ...base, binding: 'table' }, out, params, 'fixedSampler')] : []),
       ...(caps.subgroups ? [await makeVariant(device, caps, `${set}-tablewf`, inputs, { ...base, binding: 'table' }, out, params, 'waterfall')] : []),
       ...(caps.subgroups && set === 'fit' ? [await makeVariant(device, caps, `${set}-table1wf`, inputs, { ...base, binding: 'table', maxLayers: 1 }, out, params, 'waterfall')] : []),
@@ -533,8 +641,13 @@ const SCHEDULER_SETTINGS: Record<RenderScheduler, object> = {
   'wavefront-restir': { scheduler: 'wavefront', restir: { bias: 'unbiased' } },
 };
 
-function sceneAt(name: string, size: number) {
-  const desc = getScene(name);
+function sceneAt(name: string, size: number, npot = 0) {
+  let desc = getScene(name);
+  // `npot=<f>` (P1.4c2c): every generated texture resized by f and made odd (128 -> 97 at 0.75), so the scene has non-power-of-two textures to render natively.
+  if (npot > 0 && desc.textures) {
+    const odd = (n: number) => Math.max(1, Math.round(n * npot)) | 1;
+    desc = { ...desc, textures: Object.fromEntries(Object.entries(desc.textures).map(([k, t]) => [k, 'generator' in t && t.generator !== 'image' && t.generator !== 'lazy' ? { ...t, width: odd(t.width), height: odd(t.height) } : t])) } as typeof desc;
+  }
   return size > 0 && !desc.meshes.some((m) => m.geometry.type === 'file') ? { ...desc, film: { ...desc.film, width: size, height: Math.round((size * desc.film.height) / desc.film.width) } } : desc;
 }
 
@@ -545,16 +658,22 @@ async function renderCheck(args: Record<string, string>, metrics: Record<string,
   const schedulers = (args['schedulers'] ?? 'megakernel,wavefront,wavefront-lod,wavefront-refill').split(',').filter(Boolean) as RenderScheduler[];
   for (const s of schedulers) if (!(s in SCHEDULER_SETTINGS)) throw new Error(`bindless-check: unknown scheduler '${s}' (${Object.keys(SCHEDULER_SETTINGS).join(', ')})`);
   for (const name of scenes) {
-    const scene = sceneAt(name, size);
+    const scene = sceneAt(name, size, numberArg(args, 'npot', 0));
     notes[`${name}_film`] = `${scene.film.width}x${scene.film.height}, ${spp} spp`;
     for (const sched of schedulers) {
       const tag = sched === 'megakernel' ? name : `${name}_${sched}`;
       const images: Record<string, Float32Array> = {};
-      const bindings = (args['bindings'] ?? 'arrays,table').split(',') as Array<'arrays' | 'table'>;
+      const bindings = (args['bindings'] ?? 'arrays,table').split(',') as Array<'arrays' | 'table' | 'native'>;
+      let npot = false;
       for (const binding of bindings) {
         // `mips=cpu`: every level built on the CPU (the lookup check's setting); default GPU mips (D34) write levels 1+ in their own pass first.
-        const adapter = new PtMegakernelAdapter({ textureBinding: binding, seed: 1, ...SCHEDULER_SETTINGS[sched], ...(args['mips'] === 'cpu' ? { mips: 'cpu' as const } : {}) });
+        const adapter = new PtMegakernelAdapter({ textureBinding: binding === 'arrays' ? 'arrays' : 'table', ...(binding === 'native' ? { textureTableSizes: 'native' as const } : {}), seed: 1, ...SCHEDULER_SETTINGS[sched], ...(args['mips'] === 'cpu' ? { mips: 'cpu' as const } : {}) });
         await adapter.load(scene);
+        if (binding === 'native') {
+          const tex = adapter.debug.copy.textures;
+          npot = !!tex?.buckets.some((b) => !isPow2(b.width) || !isPow2(b.height));
+          notes[`${tag}_native_sizes`] = tex ? [...new Set(tex.buckets.map((b) => `${b.width}x${b.height}`))].join(' ') : 'none';
+        }
         // P1.4c2b: a table insert or a pipeline layout without `usesResourceTable` fails as a validation error, not at the call: scope the render.
         const device = adapter.gpuContext?.device;
         device?.pushErrorScope('validation');
@@ -571,6 +690,38 @@ async function renderCheck(args: Record<string, string>, metrics: Record<string,
           if (result.stats?.['wf_layers'] === undefined) issues.push(`${tag} ${binding}: the adapter did not run the wavefront`);
         }
         adapter.dispose();
+      }
+      if (images['native']) {
+        // P1.4c2c: native sizes. Power-of-two scenes: per-pixel equal to arrays. Others: a different (unresampled) texture, so a difference by design; report it.
+        const ref = images['table'] ?? images['arrays'];
+        const nat = images['native'];
+        let sumN = 0;
+        for (let i = 0; i < nat.length; i += 4) sumN += nat[i]! + nat[i + 1]! + nat[i + 2]!;
+        metrics[`${tag}_native_mean`] = sumN / (nat.length / 4) / 3;
+        if (!(sumN > 0)) issues.push(`${tag}: the native-size render is black`);
+        if (ref) {
+          const c = compare(ref, nat);
+          let se = 0;
+          let ss = 0;
+          let sumR = 0;
+          for (let i = 0; i < nat.length; i += 4) {
+            for (let k = 0; k < 3; k++) {
+              const a = ref[i + k]!;
+              const b = nat[i + k]!;
+              if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+              se += (a - b) ** 2;
+              ss += a * a;
+              sumR += a;
+            }
+          }
+          metrics[`${tag}_native_vs_table_pixels_differing`] = c.differing;
+          metrics[`${tag}_native_vs_table_max_abs`] = c.maxAbs;
+          metrics[`${tag}_native_vs_table_rel_mean_diff`] = sumR > 0 ? (sumN - sumR) / sumR : 0;
+          metrics[`${tag}_native_vs_table_relmse`] = ss > 0 ? se / ss : 0;
+          metrics[`${tag}_npot`] = npot ? 1 : 0;
+          if (!npot && c.differing) issues.push(`${tag}: native sizes differ from ${images['table'] ? 'table' : 'arrays'} in ${c.differing} pixels (max ${c.maxAbs}) on a scene whose textures are all powers of two`);
+          if (npot && c.differing) findings.push(`${tag}: native sizes (not resampled) differ from the bucket table in ${c.differing} pixels, relative mean ${metrics[`${tag}_native_vs_table_rel_mean_diff`]}, relMSE ${metrics[`${tag}_native_vs_table_relmse`]}`);
+        }
       }
       if (!images['arrays'] || !images['table']) continue;
       const c = compare(images['arrays']!, images['table']!);
@@ -666,6 +817,7 @@ async function main(): Promise<void> {
   const issues: string[] = [];
   const findings: string[] = [];
   if (checks.includes('lookup')) await lookupCheck(device, caps, args, metrics, notes, issues, findings);
+  if (checks.includes('native')) await nativeCheck(device, caps, args, metrics, notes, issues);
   if (checks.includes('fragment')) await fragmentCheck(device, caps, args, metrics, notes, issues, findings);
   if (checks.includes('render')) await renderCheck(args, metrics, notes, issues, findings);
   if (checks.includes('interval')) await intervalCheck(args, metrics, notes, issues, findings);

@@ -74,7 +74,7 @@ The two halves can also be built separately: bvh's `buildTraceScene` + `uploadTr
 
 Textures are resampled to power-of-two sizes (at most 4096) and grouped into at most 8 arrays by default. Mip levels 1 and up are generated on the GPU at upload.
 
-**Experimental:** `options.textures.binding: 'table'` puts the texture arrays in a resource table instead of separate bindings. It needs a browser with `chromium-experimental-sampling-resource-table` (`caps.resourceTable`) and does not run in compute passes on macOS yet.
+**Experimental:** `options.textures.binding: 'table'` puts the texture arrays in a resource table instead of separate bindings. It needs a browser with `chromium-experimental-sampling-resource-table` (`caps.resourceTable`) and does not run in compute passes on macOS yet. With it, `tableSizes: 'native'` keeps each texture at its own size instead of resampling it to a power of two.
 
 ## Packing
 

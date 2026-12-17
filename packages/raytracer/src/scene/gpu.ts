@@ -7,7 +7,7 @@ import { DEFAULT_SCENE_PACKING, PACKED_HEADER, PACKED_TABLE_BASE_VEC4S, SCENE_CH
 import type { EnvSampler } from './env-map.ts';
 import { chunkSceneData, packSceneCopy, packedSceneCopyBytes, type SceneCopy } from './scene-copy.ts';
 import type { SceneCopyUpdate } from './scene-update.ts';
-import { textureTableSize, type SceneTextures, type TextureLayout, type TextureWrap } from './texture.ts';
+import { mipChainHasOddStep, textureLayoutOf, textureTableSize, type SceneTextures, type TextureLayout, type TextureWrap } from './texture.ts';
 
 // GPUBufferUsage bits, spelled out so this module loads in Node (tests) where the WebGPU globals do not exist.
 const STORAGE = 0x80;
@@ -103,7 +103,8 @@ export interface UploadSceneCopyOptions {
 
 /** The part of `@pmndrs/downsampler`'s `Downsampler` the upload uses: record the mip chain of `texture` (level 0 written) into `encoder`. */
 export interface RtMipGenerator {
-  encode(encoder: GPUCommandEncoder, texture: GPUTexture): unknown;
+  /** `options.oddSizes: 'box'` is passed (P1.4c2c) only for a native-size texture whose chain has an odd, non-unit size: area weights, the CPU twin's `downsampleBytes`. */
+  encode(encoder: GPUCommandEncoder, texture: GPUTexture, options?: { oddSizes?: 'box' }): unknown;
   /** Drops per-texture state (a `Downsampler` has it): called once the mip work is submitted. */
   release?(texture: GPUTexture): unknown;
 }
@@ -444,6 +445,9 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
   const encoder = generator ? device.createCommandEncoder({ label: `${label} mips` }) : null;
   const count = textures.buckets.length;
   const useTable = textures.binding === 'table';
+  // P1.4c2c: native sizes are one plain 2D texture per slot (a `texture_2d` in the kernel), not 1-layer arrays.
+  const native = useTable && textures.tableSizes === 'native';
+  const dimension: GPUTextureViewDimension = native ? '2d' : '2d-array';
   if (useTable) {
     if (typeof (device as unknown as { createResourceTable?: unknown }).createResourceTable !== 'function') throw new Error(`${label}: textures built with binding 'table' need a device created with the resource-table feature (requestDeviceForCaps requests it when the adapter has it)`);
     if (2 * count > RT_RESOURCE_TABLE_MAX) throw new RangeError(`${label}: ${count} texture arrays need ${2 * count} resource-table entries, over ${RT_RESOURCE_TABLE_MAX}`);
@@ -468,9 +472,13 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
       const h = Math.max(1, bucket.height >> level);
       device.queue.writeTexture({ texture, mipLevel: level }, mip as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h, bucket.layers]);
     });
-    if (encoder && bucket.mipLevels > 1) (generator as RtMipGenerator).encode(encoder, texture);
+    if (encoder && bucket.mipLevels > 1) {
+      // Power-of-two chains keep the exact call of the bucket path (bit-identical mips); an odd step needs area weights to match the CPU chain.
+      if (native && mipChainHasOddStep(bucket.width, bucket.height)) (generator as RtMipGenerator).encode(encoder, texture, { oddSizes: 'box' });
+      else (generator as RtMipGenerator).encode(encoder, texture);
+    }
     gpuTextures.push(texture);
-    views.push(texture.createView({ dimension: '2d-array' }));
+    views.push(texture.createView({ dimension }));
     const address = ADDRESS_MODE[bucket.wrap];
     samplers.push(device.createSampler({ label: `${label} sampler ${index}`, magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: address, addressModeV: address, ...(maxAnisotropy > 1 ? { maxAnisotropy: Math.min(16, Math.floor(maxAnisotropy)) } : {}), lodMinClamp: 0, lodMaxClamp: Math.max(0, bucket.mipLevels - 1) }));
   });
@@ -478,14 +486,14 @@ export function uploadSceneTextures(device: GPUDevice, textures: SceneTextures, 
     device.queue.submit([encoder.finish()]);
     if (generator?.release) for (const texture of gpuTextures) generator.release(texture);
   }
-  const layout: TextureLayout = { buckets: textures.buckets.map(({ width, height, colorSpace, wrap, layers, mipLevels }) => ({ width, height, colorSpace, wrap, layers, mipLevels })), ...(useTable ? { binding: 'table' as const } : {}), ...(textures.transforms ? { transforms: true as const } : {}), ...(textures.uvSets ? { uvSets: true as const } : {}) };
+  const layout: TextureLayout = textureLayoutOf(textures);
   if (!useTable) return { textures: gpuTextures, views, samplers, layout, byteLength: textures.byteLength };
   const table = (device as unknown as { createResourceTable(d: { label?: string; size: number }): RtResourceTable }).createResourceTable({ label: `${label} textures`, size: textureTableSize(layout) });
   // Order is the WGSL's contract: view i at index i, sampler i at index count + i. A fresh table hands out 0, 1, 2, ...; check rather than assume.
   // Dawn (Chrome 157, D3D12 and Vulkan) refuses a view whose usages are not EXACTLY TEXTURE_BINDING, and the refusal is an uncaptured validation
   // error: insert() still returns the index, the slot stays empty and getResource() reads the default (black) texture. GPU mips (D34) add
   // RENDER_ATTACHMENT / STORAGE_BINDING and `copySrc` adds COPY_SRC, so the table gets views restricted to sampling (V-row in DIVERGES).
-  const tableViews = gpuTextures.map((texture) => texture.createView({ dimension: '2d-array', usage: TEXTURE_BINDING }));
+  const tableViews = gpuTextures.map((texture) => texture.createView({ dimension, usage: TEXTURE_BINDING }));
   [...tableViews, ...samplers].forEach((resource, i) => {
     const index = table.insert(resource);
     if (index !== i) throw new Error(`${label}: resource table put entry ${i} at index ${index}`);
@@ -523,6 +531,11 @@ export function rtSceneCopyLayoutEntries(firstBinding = 0, textures?: TextureLay
     for (let i = 0; i < n; i++) entries.push({ binding: firstBinding + count + n + i, visibility: COMPUTE, sampler: { type: 'filtering' } });
   }
   return entries;
+}
+
+/** The texture storage of a layout for kernel / scene-copy agreement checks: `arrays`, `table` (buckets) or `table-native` (P1.4c2c). */
+export function rtTextureStorage(textures: TextureLayout | null | undefined): 'arrays' | 'table' | 'table-native' {
+  return textures?.binding === 'table' ? (textures.tableSizes === 'native' ? 'table-native' : 'table') : 'arrays';
 }
 
 /** True when a kernel built for this texture layout reads a resource table: its pipeline layout needs `usesResourceTable: true`. */
