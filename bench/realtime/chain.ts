@@ -223,12 +223,20 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= p.w || gid.y >= p.h) { return; }
   let q = vec2i(gid.xy);
   let size = vec2i(i32(p.w), i32(p.h));
+  // P4.5e: p.validate = validity mode (low byte, V925) | spill flags << 8 (0 = the V7.4 / V925 pass unchanged): 1 = blend and clip in a tonemapped space
+  // (x / (1 + max(x)), Karis' resolve), 2 = no history where this frame's 3x3 emission is all zero (write the current sample), 4 = nearest history tap across a large emission gradient.
+  let vmode = p.validate & 0xffu;
+  let spill = p.validate >> 8u;
+  let tmS = (spill & 1u) != 0u;
   let c = textureLoad(cur, q, 0).xyz;
   var m1 = vec3f(0.0);
   var m2 = vec3f(0.0);
+  var nbMax = 0.0;
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
-      let v = textureLoad(cur, clamp(q + vec2i(dx, dy), vec2i(0), size - 1), 0).xyz;
+      var v = textureLoad(cur, clamp(q + vec2i(dx, dy), vec2i(0), size - 1), 0).xyz;
+      nbMax = max(nbMax, max(v.x, max(v.y, v.z)));
+      if (tmS) { v = pipeEmTm(v); }
       m1 += v;
       m2 += v * v;
     }
@@ -246,13 +254,27 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
   var h = vec4f(0.0);
   var ok = p.reset == 0u && i0.x >= 0 && i0.y >= 0 && i0.x + 1 < size.x && i0.y + 1 < size.y;
   if (ok) {
-    let a = textureLoad(prev, i0, 0);
-    let b = textureLoad(prev, i0 + vec2i(1, 0), 0);
-    let cc = textureLoad(prev, i0 + vec2i(0, 1), 0);
-    let d = textureLoad(prev, i0 + vec2i(1, 1), 0);
+    var a = textureLoad(prev, i0, 0);
+    var b = textureLoad(prev, i0 + vec2i(1, 0), 0);
+    var cc = textureLoad(prev, i0 + vec2i(0, 1), 0);
+    var d = textureLoad(prev, i0 + vec2i(1, 1), 0);
+    // P4.5e spill flag 4: across a large emission gradient (a lamp edge) take the nearest tap, not a bilinear mix of 480 and 0
+    let gA = max(a.x, max(a.y, a.z));
+    let gB = max(b.x, max(b.y, b.z));
+    let gC = max(cc.x, max(cc.y, cc.z));
+    let gD = max(d.x, max(d.y, d.z));
+    let nearest = (spill & 4u) != 0u && max(max(gA, gB), max(gC, gD)) > 4.0 * min(min(gA, gB), min(gC, gD)) + 0.5;
+    let kN = i32(round(t.x)) + 2 * i32(round(t.y));
+    if (tmS) {
+      a = vec4f(pipeEmTm(a.xyz), a.w);
+      b = vec4f(pipeEmTm(b.xyz), b.w);
+      cc = vec4f(pipeEmTm(cc.xyz), cc.w);
+      d = vec4f(pipeEmTm(d.xyz), d.w);
+    }
     // validate == 3: exact test, bypassed where the motion is zero (a still camera in a static scene cannot disocclude: the sub-pixel jitter alone flips a silhouette pixel's surface, which is what the plane's AA averages)
-    if (p.validate == 0u || (p.validate == 3u && length(mo * vec2f(size) * 0.5) < 0.02)) {
+    if (vmode == 0u || (vmode == 3u && length(mo * vec2f(size) * 0.5) < 0.02)) {
       h = mix(mix(a, b, t.x), mix(cc, d, t.x), t.y);
+      if (nearest) { h = array<vec4f, 4>(a, b, cc, d)[kN]; }
       ok = h.w >= 1.0;
     } else {
       // V925: per-tap validity (SVGF's test): the previous frame's depth and normal at the tap must match what THIS pixel's surface had there (motion.w = its previous depth,
@@ -265,7 +287,7 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
       var lo = 1e30;
       var hi = 0.0;
       var nbMiss = false;
-      if (p.validate == 2u) {
+      if (vmode == 2u) {
         for (var dy = -1; dy <= 1; dy++) {
           for (var dx = -1; dx <= 1; dx++) {
             let nq = clamp(q + vec2i(dx, dy), vec2i(0), size - 1);
@@ -274,7 +296,8 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
       }
-      let bw = array<f32, 4>((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+      var bw = array<f32, 4>((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+      if (nearest) { bw = array<f32, 4>(0.0, 0.0, 0.0, 0.0); bw[kN] = 1.0; }
       let hs = array<vec4f, 4>(a, b, cc, d);
       var wsum = 0.0;
       var acc = vec4f(0.0);
@@ -282,7 +305,7 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
         let tq = i0 + vec2i(k & 1, k >> 1);
         let zp = textureLoad(prevZ, tq, 0).x;
         var good = hs[k].w >= 1.0;
-        if (p.validate == 2u) {
+        if (vmode == 2u) {
           if (zp < 0.0) { good = good && hi > 0.0 && -zp >= lo * (1.0 - p.depthTol) && -zp <= hi * (1.0 + p.depthTol); }
           else { good = good && (nbMiss || zc >= 0.0); }
         } else if (zc < 0.0) {
@@ -299,6 +322,8 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
       if (ok) { h = acc / wsum; }
     }
   }
+  // P4.5e spill flag 2: no lamp anywhere in this frame's 3x3: no history (the current sample, 0, is written and the count restarts)
+  if ((spill & 2u) != 0u && nbMax <= 0.0) { ok = false; }
   let cap = ceil(1.0 / max(p.alpha, 1e-4));
   var n = 1.0;
   var out = c;
@@ -306,12 +331,15 @@ fn pipeEmisTemporal(@builtin(global_invocation_id) gid: vec3u) {
     var hist = h.xyz;
     if (p.clip > 0.0) { hist = clamp(hist, mean - p.clip * sigma, mean + p.clip * sigma); }
     n = min(h.w + 1.0, cap);
-    out = mix(hist, c, 1.0 / n);
+    if (tmS) { out = pipeEmTmInv(mix(hist, pipeEmTm(c), 1.0 / n)); } else { out = mix(hist, c, 1.0 / n); }
   }
   // V910: the history is rgba16float and a storage-texture store of an f32 TRUNCATES on Apple / Metal (V905) and D3D12 (where pack2x16float truncates too): round to nearest even
   // on the f32 bits here (f16-round.ts; the count n is an integer <= 2048, exact either way).
   textureStore(outH, q, f16Round4(vec4f(out, n)));
 }
+// P4.5e: Reinhard on the max channel (hue-preserving) and its inverse, for the tonemapped blend (spill flag 1)
+fn pipeEmTm(x: vec3f) -> vec3f { return x / (1.0 + max(x.x, max(x.y, x.z))); }
+fn pipeEmTmInv(y: vec3f) -> vec3f { return y / max(1.0 - max(y.x, max(y.y, y.z)), 1e-6); }
 ${F16_ROUND_WGSL}`;
 
 /** Per-pixel sum over frames of |L_t - L_(t-1)| (luminance), for the stability measure; read once at the end. */
@@ -606,7 +634,7 @@ export class PipelineArm {
   private readonly emisParams?: GPUBuffer;
   private emisIndex = 0;
   /** Runtime switches of the emission plane's temporal pass (when it exists): `alpha`, `clip`; `enabled` false adds the plane's current frame unfiltered. */
-  emissionTemporal: { enabled: boolean; alpha: number; clip: number; /** V925: history validity test (0 = off): max relative depth error of a tap */ validateDepth?: number; /** min cos of the normals (default 0.9) */ validateNormal?: number; /** V925: test against the depth range of the 3x3 neighbourhood instead of the pixel's own depth (keeps jittered silhouettes) */ validateRange?: boolean; /** V925: exact test, but no test where the motion vector is (nearly) zero */ validateStill?: boolean } = { enabled: true, alpha: 0.1, clip: 0 };
+  emissionTemporal: { enabled: boolean; alpha: number; clip: number; /** V925: history validity test (0 = off): max relative depth error of a tap */ validateDepth?: number; /** min cos of the normals (default 0.9) */ validateNormal?: number; /** V925: test against the depth range of the 3x3 neighbourhood instead of the pixel's own depth (keeps jittered silhouettes) */ validateRange?: boolean; /** V925: exact test, but no test where the motion vector is (nearly) zero */ validateStill?: boolean; /** P4.5e spill flags (0 / absent = off): 1 tonemapped blend + clip, 2 no history where this frame's 3x3 emission is zero, 4 nearest tap across a lamp edge */ spill?: number } = { enabled: true, alpha: 0.1, clip: 0 };
   /** The stage the display transform reads (`tonemap`); default 'final' (the upscaler's output). */
   private tonemapStageName: PipelineStage = 'final';
   setTonemapStage(stage: PipelineStage): void {
@@ -880,7 +908,7 @@ export class PipelineArm {
       const pp = new ArrayBuffer(32);
       new Uint32Array(pp, 0, 2).set([w, h]);
       new Float32Array(pp, 8, 2).set([this.emissionTemporal.alpha, this.emissionTemporal.clip]);
-      new Uint32Array(pp, 16, 2).set([reset || !this.emissionTemporal.enabled ? 1 : 0, this.emissionTemporal.validateDepth ? (this.emissionTemporal.validateRange ? 2 : this.emissionTemporal.validateStill ? 3 : 1) : 0]);
+      new Uint32Array(pp, 16, 2).set([reset || !this.emissionTemporal.enabled ? 1 : 0, (this.emissionTemporal.validateDepth ? (this.emissionTemporal.validateRange ? 2 : this.emissionTemporal.validateStill ? 3 : 1) : 0) | ((this.emissionTemporal.spill ?? 0) << 8)]);
       new Float32Array(pp, 24, 2).set([this.emissionTemporal.validateDepth ?? 0, this.emissionTemporal.validateNormal ?? 0.9]);
       this.device.queue.writeBuffer(this.emisParams, 0, pp);
       const eg = this.device.createBindGroup({ layout: this.emisPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.emisParams } }, { binding: 1, resource: t.emission.createView() }, { binding: 2, resource: t.motion.createView() }, { binding: 3, resource: (this.emisHist[w2] as GPUTexture).createView() }, { binding: 4, resource: (this.emisHist[1 - w2] as GPUTexture).createView() }, { binding: 5, resource: t.viewZ.createView() }, { binding: 6, resource: (this.emisPrev as { viewZ: GPUTexture }).viewZ.createView() }, { binding: 7, resource: t.normal.createView() }, { binding: 8, resource: (this.emisPrev as { normal: GPUTexture }).normal.createView() }] });
