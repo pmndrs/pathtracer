@@ -21,7 +21,7 @@ Means are image means (R G B). The pbrt and Mitsuba means come from the committe
 | quad-light, plane vs closed form (emitter mask +2 px) | 4096 | +3.54% (mean px +3.85%) | -0.04% (mean px -0.03%, max 3.2%) | -0.009% | -0.008% | | closed form |
 | furnace-conductor | 4096 | 0.6902 | (metal, stock only) | 0.69285 | 0.69040 | | |
 | cornell | 4096 | 0.2200 0.1536 0.06330 | 0.2132 0.1492 0.06162 | 0.21194 0.14797 0.060254 | 0.21277 0.14881 0.061487 | 0.21275 0.14880 0.061483 | |
-| sponza-white | 1024 | 0.2643 0.2579 0.2567 | 0.2459 0.2401 0.2394 | 0.24590 0.24024 0.23939 | 0.24646 0.24077 0.23987 | (pending) | |
+| sponza-white | 1024 | 0.2643 0.2579 0.2567 | 0.2459 0.2401 0.2394 | 0.24590 0.24024 0.23939 | 0.24646 0.24077 0.23987 | 0.2461 0.2405 0.2396 | |
 
 Cornell, per pixel against our 4096 spp render (`capsaicin-compare.ts`):
 
@@ -31,7 +31,12 @@ Cornell, per pixel against our 4096 spp render (`capsaicin-compare.ts`):
 | capsaicin-lambert 4096 | 4.09e-5 | 0.0040 | +2.3e-3 |
 | capsaicin stock 4096 | 1.36e-3 | 0.0385 | +3.3e-2 |
 
-Sponza-white per-pixel scores against our own 1024 spp render: pending (the render runs at the throttled clock).
+Sponza-white, per pixel against our own 1024 spp render (both images are 1024 spp, so the relMSE is about twice a single image's noise; a 1024 spp Sponza reads ~8e-3 against a 4096 spp reference, CLAUDE.md Traps):
+
+| test | relMSE | SMAPE | rel bias |
+|---|---|---|---|
+| capsaicin-lambert 1024 | 1.04e-2 | 0.065 | -1.0e-3 |
+| capsaicin stock 1024 | 1.76e-2 | 0.078 | +7.3e-2 |
 
 Reading:
 
