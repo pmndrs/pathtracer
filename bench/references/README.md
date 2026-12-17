@@ -226,3 +226,42 @@ node bench/references/blender-compare.ts --scenes <same> --ours cy-a,cy-b --spp 
 A 32 x 32 slab at 32768 spp takes ~2 s on 8 threads; the 64 x 64 tau 50 spheres (512 bounces) ~150 s per 16384 spp. `blender_render.py ... calibrate=1` ignores the scene and prints the radiance of a
 white diffuse plane under a unit sun (0.31831 = 1/pi: Cycles sun strength = irradiance). Results: `bench/results/VOLUMES.md` ("Droplet phases against Cycles").
 
+
+## AMD Capsaicin (P0.31, issue #49, Windows only)
+
+Capsaicin v1.3 (MIT, D3D12 + DXR) is a native PEER on the RTX 3060 laptop (D36): equal-time quality and hardware-RT speed, never a gate or a D15 reference. It builds into
+`.cache/native/capsaicin` (git-ignored); `bench/references/capsaicin.ts` drives its `scene_viewer.exe` in benchmark mode, `capsaicin_exr.py` converts the dumped EXR to PFM and
+`capsaicin-compare.ts` scores it. Conventions and approximations: DIVERGES V970-V974; results: `bench/results/capsaicin-p0.31.md`.
+
+Build (once, ~15 min on a slow line; Windows, VS 2022):
+
+```
+git clone https://github.com/GPUOpen-LibrariesAndSDKs/Capsaicin .cache/native/capsaicin   # v1.3 = 914b915
+git -C .cache/native/capsaicin submodule update --init --recursive
+node research/tools/provenance-scan.ts .cache/native/capsaicin --git                        # clean at 914b915
+python -m venv .cache/native/cmake-venv && .cache/native/cmake-venv/Scripts/pip install cmake==3.31.10 OpenEXR numpy   # Capsaicin needs CMake >= 3.30
+# FidelityFX SDK v2.0.0: only Kits/FidelityFX is used; a full FetchContent clone is several GB. Fetch that folder (GitHub tree API + raw URLs) into
+#   .cache/native/capsaicin/third_party/FidelityFX-SDK/Kits/FidelityFX
+env -u CMAKE_TOOLCHAIN_FILE .cache/native/cmake-venv/Scripts/cmake -S .cache/native/capsaicin -B .cache/native/capsaicin/build -G "Visual Studio 17 2022" -A x64 \
+  -DCAPSAICIN_DOWNLOAD_TEST_MEDIA=OFF -DGFX_ENABLE_SCENE_KTX=OFF -DGFX_BUILD_EXAMPLES=OFF \
+  -DFETCHCONTENT_SOURCE_DIR_FIDELITYFXSDK=<abs>/.cache/native/capsaicin/third_party/FidelityFX-SDK
+env -u CMAKE_TOOLCHAIN_FILE .cache/native/cmake-venv/Scripts/cmake --build .cache/native/capsaicin/build --config Release --target scene_viewer -- -m
+git -C .cache/native/capsaicin apply <repo>/bench/references/capsaicin-lambert.patch   # optional, see below; shaders compile at run time (no rebuild)
+```
+
+Run (the driver finds the main checkout's `.cache/native` from a worktree):
+
+```
+node bench/adapters/export-scenes.ts cornell quad-light furnace-diffuse furnace-conductor sponza-white   # web glb (the driver reads it)
+node bench/references/capsaicin.ts prepare cornell,quad-light,furnace-diffuse,furnace-conductor,sponza-white
+node bench/references/capsaicin.ts render cornell,quad-light,furnace-diffuse,furnace-conductor --spp 4096 --spf 16           # stock -> <scene>/capsaicin-4096spp.{pfm,json}
+node bench/references/capsaicin.ts render cornell,quad-light,furnace-diffuse --spp 4096 --spf 16 --name capsaicin-lambert \
+  --options "reference_pt_disable_specular_materials=true"                                                                    # pure Lambert (needs the patch)
+node bench/references/capsaicin.ts render sponza-white --renderer gi1 --spp 1 --frames 400 --first-frame 100 --name capsaicin-gi1   # GI-1.2 frame + per-pass timings
+node bench/references/capsaicin-compare.ts --scenes cornell,quad-light,furnace-diffuse,furnace-conductor,sponza-white --ids capsaicin,capsaicin-lambert
+```
+
+Stock Capsaicin gives every non-metal a GGX lobe with F0 0.04 and multiplies the diffuse by Hammon's `(1 - F) 1.05 (1 - (1 - |h.v|)^5)` (V970): +3.4% on the diffuse furnace.
+`reference_pt_disable_specular_materials=true` drops the lobe but keeps the Hammon factor (+0.44%, angle-dependent); `capsaicin-lambert.patch` removes that factor in the
+disabled-specular branches only, which makes it a plain Lambert integrator (furnace 0.49988). The patch touches the third-party clone only (git-ignored), never this repo's code.
+The comparison reference is pbrt / Mitsuba when their PFMs exist (Mac), else our own `pt-megakernel-<spp>spp.pfm` copied next to them (the Windows laptop has only the sidecars).

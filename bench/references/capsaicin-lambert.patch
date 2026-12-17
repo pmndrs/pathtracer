@@ -1,0 +1,49 @@
+diff --git a/src/core/src/materials/material_evaluation.hlsl b/src/core/src/materials/material_evaluation.hlsl
+index 579595e..eb16110 100644
+--- a/src/core/src/materials/material_evaluation.hlsl
++++ b/src/core/src/materials/material_evaluation.hlsl
+@@ -183,7 +183,7 @@ float3 evaluateBRDF(MaterialBRDF material, float dotHV, float dotNH, float dotNL
+     float3 brdf = (specular + diffuse) * saturate(dotNL); // saturate(dotNL) = abs(dotNL) * Heaviside function for the upper hemisphere.
+ #else
+     // Add the weight of the diffuse compensation term to prevent excessive brightness compared to specular
+-    diffuse *= diffuseCompensation(fresnel(0.04f.xxx, dotHV), dotHV);
++    // pmndrs/pathtracer P0.31: pure Lambert when specular materials are disabled (no Hammon compensation)
+     float3 brdf = diffuse * saturate(dotNL);
+ #endif
+     return brdf;
+@@ -220,7 +220,7 @@ float3 evaluateBRDF(MaterialBRDF material, float3 normal, float3 viewDirection,
+     float3 brdf = (specular + diffuse) * saturate(dotNL); // saturate(dotNL) = abs(dotNL) * Heaviside function for the upper hemisphere.
+ #else
+     // Add the weight of the diffuse compensation term to prevent excessive brightness compared to specular
+-    diffuse *= diffuseCompensation(fresnel(0.04f.xxx, dotHV), dotHV);
++    // pmndrs/pathtracer P0.31: pure Lambert when specular materials are disabled (no Hammon compensation)
+     float3 brdf = diffuse * saturate(dotNL);
+ #endif
+     return brdf;
+@@ -253,7 +253,7 @@ void evaluateBRDFSplit(MaterialBRDF material, float dotHV, float dotNH, float do
+ #else
+     specular = 0.0f.xxx;
+     // Add the weight of the diffuse compensation term to prevent excessive brightness compared to specular
+-    diffuse *= diffuseCompensation(fresnel(0.04f.xxx, dotHV), dotHV);
++    // pmndrs/pathtracer P0.31: pure Lambert when specular materials are disabled (no Hammon compensation)
+     diffuse *= saturate(dotNL);
+ #endif
+ }
+@@ -292,7 +292,7 @@ void evaluateBRDFSplit(MaterialBRDF material, float3 normal, float3 viewDirectio
+ #else
+     specular = 0.0f.xxx;
+     // Add the weight of the diffuse compensation term to prevent excessive brightness compared to specular
+-    diffuse *= diffuseCompensation(fresnel(0.04f.xxx, dotHV), dotHV);
++    // pmndrs/pathtracer P0.31: pure Lambert when specular materials are disabled (no Hammon compensation)
+     diffuse *= saturate(dotNL);
+ #endif
+ }
+@@ -313,7 +313,7 @@ float3 evaluateBRDFDiffuse(MaterialBRDF material, float dotHV, float dotNL)
+ #ifndef DISABLE_SPECULAR_MATERIALS
+     diffuse *= diffuseCompensation(fresnel(material.F0, dotHV), dotHV);
+ #else
+-    diffuse *= diffuseCompensation(fresnel(0.04f.xxx, dotHV), dotHV);
++    // pmndrs/pathtracer P0.31: pure Lambert when specular materials are disabled (no Hammon compensation)
+ #endif
+     diffuse *= saturate(dotNL);
+     return diffuse;
