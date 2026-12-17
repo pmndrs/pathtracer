@@ -37,7 +37,7 @@
  *       accumulator (`RestTemporalArm`, `RealtimeSessionOptions.restTemporal`) in its place; the values are INTERLEAVED per round (`timingRounds`=5, order alternates, `restWarm`=32
  *       frames after each switch so the accumulator is past its young-history extra blur), keys `<tag>_restOff_time_*` / `<tag>_restOn_time_*`, paired per-round ratios
  *       `<tag>_rest_ratio_<v>_vs_<first>_<stage>`; needs a `frameMedia` kernel, i.e. a media scene: scenes=vol-cornell-fog. Unset: the timing scenario is unchanged)
- *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
+ *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  dn=k:v;diffuse.k:v (SVGF options of the static / path chains, bench/realtime/denoiser-arg.ts)  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
 import type { PtFrame, PtIntegratorOptions, PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
@@ -54,6 +54,7 @@ import { BoilMeter, tonemappedLuma } from '../realtime/boil.ts';
 import { readTextureRgba16f, resample, type PipelineStage } from '../realtime/chain.ts';
 import { autoExposureCpu } from '../realtime/chain-math.ts';
 import { RealtimePipelineSession } from '../realtime/session.ts';
+import { parseDenoiserArg } from '../realtime/denoiser-arg.ts';
 import { accumulateAgreement, freshAgreement, FRAME_PLANES, worstRel } from '../realtime/frame-agree.ts';
 import { GATE_ENTRIES, combineRefs, gateEntry, summariseScores, type GateEntry } from '../realtime/gate.ts';
 import { lampEditor } from '../realtime/gate-lights.ts';
@@ -525,6 +526,7 @@ try {
     return { rrStartDepth, throughputCutoff };
   };
   const policyIter: (string | null)[] = policyNames.length ? policyNames : [null];
+  const denoiserArg = parseDenoiserArg(args.dn);
   const adapterExtra = Object.fromEntries((args.ad ?? '').split(',').filter(Boolean).map((kv) => { const [k, v] = kv.split(':'); return [k, v === 'true' ? true : v === 'false' ? false : Number.isFinite(Number(v)) ? Number(v) : v]; }));
   const needReactive = [...staticVariants, ...pathVariants, args.timingVariant ?? ''].includes('svgf-reactive');
   const needConf = [...staticVariants, ...pathVariants, args.timingVariant ?? ''].some((v) => v.startsWith('svgf-conf'));
@@ -595,7 +597,7 @@ try {
     for (const [restirMode, jitter] of restirModes.flatMap((m) => jitters.map((j): [string, 'sampler' | 'upscaler' | 'centre'] => [m, j]))) for (const policy of policyIter) {
       const pol = policy ? parsePolicy(policy) : { rrStartDepth: 0, throughputCutoff: 0 };
       const tag = `${sceneName}_${restirMode === 'off' ? 'nee' : restirMode === 'on' ? 'restir' : restirMode}${args.jitter === undefined ? '' : `_j${jitter}`}${policy ? `_${policy.replace('+', '_')}` : ''}`;
-      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, rrStartDepth: pol.rrStartDepth, ...(emisConfigs.length ? { emissionTemporal: {} } : {}), adapter: { ...adapterExtra, ...(pol.throughputCutoff > 0 ? { throughputCutoff: pol.throughputCutoff } : {}), ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}), ...(needConf ? { confidence: { light: 'off' } } : {}) });
+      const session = await RealtimePipelineSession.create({ scene, width, height, displayWidth, displayHeight, maxDepth, jitter, rrStartDepth: pol.rrStartDepth, ...(emisConfigs.length ? { emissionTemporal: {} } : {}), adapter: { ...adapterExtra, ...(pol.throughputCutoff > 0 ? { throughputCutoff: pol.throughputCutoff } : {}), ...(args.scheduler === 'wavefront' ? { scheduler: 'wavefront' } : {}) }, ...(restirMode !== 'off' ? { restir: restirOptions(restirMode) } : {}), ...(needReactive ? { reactive: { cap: reactiveCap } } : {}), ...(needConf ? { confidence: { light: 'off' } } : {}), ...(denoiserArg ? { denoiser: denoiserArg } : {}) });
       const device = session.device;
       deviceErrors = watchDevice(device);
       adapterSummary = session.adapter.gpuContext!.summary;

@@ -88,6 +88,22 @@ export interface ArmStageTime {
 }
 export type ArmTimes = Record<string, { iterations: number; rounds: number; reference: string; arms: Record<string, ArmStageTime> }>;
 
+/**
+ * SVGF despike limit of the diffuse signal for a media scene (#27, bench/results/media-firefly-ab-1217.md): 0 = off. The Denoiser's default (16 since
+ * denoiser 95cef08) takes the rare bright multiple-scattering samples of a medium for spikes: -2.4% of the rest plane at frame 256 on `vol-cornell-fog`,
+ * -16% on `vol-lamp-fog` (-1.2% / -1.6% of the image), and off reads within 5% of its relMSE (FLIP equal on fog, 35% lower on lamp fog) for
+ * 5-8% more still-camera flicker. A larger k only shrinks the loss (64: -0.3% / -4.6% of the rest plane). Surface scenes keep the Denoiser default (16).
+ */
+export const MEDIA_FIREFLY_CLAMP = 0;
+
+/** `settings.denoiser` of the chain: the caller's options; for a kernel with volumes, `diffuse.fireflyClamp` is MEDIA_FIREFLY_CLAMP unless the caller sets a clamp (shared or diffuse). */
+export function denoiserFor(denoiser: PipelineSettings['denoiser'] | undefined, volumes: boolean): { denoiser?: PipelineSettings['denoiser'] } {
+  const d = (denoiser ?? {}) as Record<string, unknown>;
+  const diffuse = (d.diffuse ?? {}) as Record<string, unknown>;
+  if (!volumes || 'fireflyClamp' in d || 'fireflyClamp' in diffuse) return denoiser ? { denoiser } : {};
+  return { denoiser: { ...d, diffuse: { ...diffuse, fireflyClamp: MEDIA_FIREFLY_CLAMP } } as PipelineSettings['denoiser'] };
+}
+
 export class RealtimePipelineSession {
   readonly adapter!: PtMegakernelAdapter;
   readonly device!: GPUDevice;
@@ -129,7 +145,7 @@ export class RealtimePipelineSession {
       displayHeight: o.displayHeight,
       denoise,
       ...(oidn ? { oidn } : {}),
-      ...(o.denoiser ? { denoiser: o.denoiser } : {}),
+      ...denoiserFor(o.denoiser, !!resolveIntegratorOptions(kernel.options.integrator ?? {}).volumes),
       ...(o.upscaler ? { upscaler: o.upscaler } : {}),
       ...(o.jitter ? { jitter: o.jitter } : {}),
       ...(o.reactive ? { reactive: o.reactive } : {}),
