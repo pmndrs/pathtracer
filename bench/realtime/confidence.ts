@@ -207,7 +207,12 @@ export class HistoryConfidence {
   private frame = 0;
   private havePrev = false;
 
-  private constructor(private readonly device: GPUDevice, private size: { width: number; height: number }, settings: ConfidenceSettings, lumPipe: GPUComputePipeline, pipe: GPUComputePipeline) {
+  private readonly device: GPUDevice;
+  private size: { width: number; height: number };
+
+  private constructor(device: GPUDevice, size: { width: number; height: number }, settings: ConfidenceSettings, lumPipe: GPUComputePipeline, pipe: GPUComputePipeline) {
+    this.device = device;
+    this.size = size;
     this.settings = { light: 'off', objects: false, motion: true, reactive: true, gain: 2, hold: 4, lo: 0.15, hi: 0.45, window: 16, ...settings };
     this.lumPipe = lumPipe;
     this.pipe = pipe;

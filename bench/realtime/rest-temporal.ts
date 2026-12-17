@@ -166,12 +166,14 @@ export class RestTemporalArm implements DenoiserArm {
   private stepParams: GPUBuffer[] = [];
   private gatedParams: GPUBuffer[] = [];
 
-  private constructor(
-    private readonly device: GPUDevice,
-    private readonly temporalPipe: GPUComputePipeline,
-    private readonly atrousPipe: GPUComputePipeline,
-    options: RestTemporalOptions,
-  ) {
+  private readonly device: GPUDevice;
+  private readonly temporalPipe: GPUComputePipeline;
+  private readonly atrousPipe: GPUComputePipeline;
+
+  private constructor(device: GPUDevice, temporalPipe: GPUComputePipeline, atrousPipe: GPUComputePipeline, options: RestTemporalOptions) {
+    this.device = device;
+    this.temporalPipe = temporalPipe;
+    this.atrousPipe = atrousPipe;
     this.options = options;
   }
 
