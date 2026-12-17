@@ -62,6 +62,12 @@ export interface GltfSceneOptions {
    * read the matrix's sign. A singular matrix (determinant 0) drops its instance. Non-uniform scale needs nothing extra: normals use the inverse transpose.
    */
   instancing?: 'bake' | 'keep';
+  /**
+   * Map `occlusionTexture` (issue #52, opt-in): the material gets a linear texture slot (`GltfSceneMaterial.slots.occlusionTexture`) and its `strength`
+   * (`occlusionStrength`), which `gltfSceneToInput` turns into `RtMaterial.occlusionTexture` / `occlusionStrength`. Only `rtShade` with `shade.occlusion` reads them
+   * (the path tracer computes occlusion itself). Default false: the map is listed as not mapped, and every other scene keeps its bytes.
+   */
+  occlusion?: boolean;
 }
 
 /** The four texture slots the scene copy's materials have, in the order a material's uv set is chosen. */
@@ -73,7 +79,7 @@ export type GltfTextureSlot = (typeof GLTF_TEXTURE_SLOTS)[number];
  */
 export const GLTF_EXT_TEXTURE_SLOTS = ['transmissionTexture', 'clearcoatTexture', 'clearcoatRoughnessTexture', 'specularTexture', 'specularColorTexture', 'sheenColorTexture', 'sheenRoughnessTexture'] as const satisfies readonly OpenPbrExtTextureKey[];
 export type GltfExtTextureSlot = (typeof GLTF_EXT_TEXTURE_SLOTS)[number];
-type TextureSlot = GltfTextureSlot | GltfExtTextureSlot;
+type TextureSlot = GltfTextureSlot | GltfExtTextureSlot | 'occlusionTexture';
 const SRGB_SLOTS: ReadonlySet<TextureSlot> = new Set<TextureSlot>(['baseColorTexture', 'emissiveTexture', 'specularColorTexture', 'sheenColorTexture']);
 
 export interface GltfUvTransform { offset: readonly [number, number]; rotation: number; scale: readonly [number, number] }
@@ -102,6 +108,8 @@ export interface GltfSceneMaterial {
   converted: GltfOpenPbrResult;
   /** The OpenPBR parameters with texture keys filled in. */
   params: OpenPbrParams;
+  /** `GltfSceneOptions.occlusion` only: `occlusionTexture.strength` (glTF default 1) when the occlusion slot is mapped. */
+  occlusionStrength?: number;
   /** Slots that carry a texture, with the glTF info they came from. */
   slots: Partial<Record<TextureSlot, { key: string; texCoord: number }>>;
   /** The uv set the material's textures read (undefined: no mapped texture) and the transform applied to it. */
@@ -243,7 +251,7 @@ function normalMatrix(m: readonly number[]): number[] {
 // materials and textures
 // ---------------------------------------------------------------------------------------------------------------
 
-function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize'], notes: string[], uvMode: 'bake' | 'slot', setMode: 'first' | 'slot'): { materials: GltfSceneMaterial[]; defaultMaterial: GltfSceneMaterial; textures: GltfTextureEntry[] } {
+function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize'], notes: string[], uvMode: 'bake' | 'slot', setMode: 'first' | 'slot', occlusion = false): { materials: GltfSceneMaterial[]; defaultMaterial: GltfSceneMaterial; textures: GltfTextureEntry[] } {
   const textures: GltfTextureEntry[] = [];
   const textureKey = new Map<string, GltfTextureEntry>();
   const imageSizeCache = new Map<number, { width: number; height: number }>();
@@ -292,6 +300,8 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
       ['specularTexture', ext?.KHR_materials_specular?.specularTexture], ['specularColorTexture', ext?.KHR_materials_specular?.specularColorTexture],
       ['sheenColorTexture', ext?.KHR_materials_sheen?.sheenColorTexture], ['sheenRoughnessTexture', ext?.KHR_materials_sheen?.sheenRoughnessTexture],
     );
+    // Issue #52 (opt-in): the occlusion map, last so it never decides the material's uv set.
+    if (occlusion) infos.push(['occlusionTexture', m.occlusionTexture]);
     const slots: GltfSceneMaterial['slots'] = {};
     const used: { slot: TextureSlot; texCoord: number; transform: GltfUvTransform; set1: boolean }[] = [];
     // uvSets 'slot': the first slot's set is the mesh's `uvs`, the first other set a slot names its `uvs1`.
@@ -312,6 +322,7 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
     }
     const out: GltfSceneMaterial = { index, ...(m.name !== undefined ? { name: m.name } : {}), converted, params: { ...converted.params }, slots, notes: mNotes };
     for (const slot of [...GLTF_TEXTURE_SLOTS, ...GLTF_EXT_TEXTURE_SLOTS]) if (slots[slot]) out.params[slot] = slots[slot]!.key;
+    if (slots.occlusionTexture) out.occlusionStrength = m.occlusionTexture?.strength ?? 1;
     if (used.length > 0) {
       const first = used[0]!;
       out.texCoord = setMode === 'slot' ? (primary as number) : first.texCoord;
@@ -322,7 +333,7 @@ function buildMaterials(json: GltfJson, imageSize: GltfSceneOptions['imageSize']
       if (conflict) mNotes.push(`textures read different uv sets${uvMode === 'bake' ? ' or transforms' : ''} (${firstPrimary.slot} vs ${conflict.slot}): the scene copy has ${setMode === 'slot' ? 'two uv sets' : 'one uv set'} per mesh, ${firstPrimary.slot}'s is used`);
     }
     // Texture slots that have no scene-copy slot: report, never silently drop.
-    const mapped = new Set<string>([...GLTF_TEXTURE_SLOTS, ...GLTF_EXT_TEXTURE_SLOTS]);
+    const mapped = new Set<string>([...GLTF_TEXTURE_SLOTS, ...GLTF_EXT_TEXTURE_SLOTS, ...(occlusion ? ['occlusionTexture'] : [])]);
     const dropped = converted.textures.filter((t) => !mapped.has(t));
     if (dropped.length) mNotes.push(`texture slots not mapped (no scene-copy slot): ${dropped.join(', ')}`);
     return out;
@@ -345,7 +356,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
   const normalsMode = opts.normals ?? 'geometric', wantUv = opts.uvs ?? true;
   const meshes = json.meshes ?? [], nodes = json.nodes ?? [];
   const notes: string[] = [];
-  const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes, opts.uvTransform ?? 'bake', opts.uvSets ?? 'first');
+  const { materials, defaultMaterial, textures } = buildMaterials(json, opts.imageSize, notes, opts.uvTransform ?? 'bake', opts.uvSets ?? 'first', opts.occlusion ?? false);
   const lightDefs = json.extensions?.KHR_lights_punctual?.lights ?? [];
   const groups = new Map<number, Group>();
   const emptyGroup = (): Group => ({ bufs: { pos: new FloatBuf(), nor: new FloatBuf(), uv: new FloatBuf(), uv1: new FloatBuf(), tan: new FloatBuf(), col: new FloatBuf() }, triangles: 0, nodes: new Set(), hasUv: false, hasUv1: false, hasTan: false, hasCol: false });

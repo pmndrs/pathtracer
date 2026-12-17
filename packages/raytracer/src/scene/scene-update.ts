@@ -30,12 +30,12 @@
  *    light / table build plus two linear scans; it is equal to a rebuild by construction.
  * Either way the copy ends word-for-word equal to `buildSceneCopy` of the new scene, and `writeSceneCopyUpdate` uploads only the ranges.
  */
-import { EXT_TEXTURE_FIELDS, EXT_TEXTURE_VEC4S, LIGHT_RECORD_VEC4S, SCENE_HEADER, SCENE_HEADER_VEC4S, SCENE_NONE, TEXTURE_SLOT_NONE } from './constants.ts';
+import { EXT_TEXTURE_FIELDS, EXT_TEXTURE_VEC4S, LIGHT_RECORD_VEC4S, OCCLUSION_TABLE_VEC4S, SCENE_HEADER, SCENE_HEADER_VEC4S, SCENE_NONE, TEXTURE_SLOT_NONE } from './constants.ts';
 import { SURFACE_TABLE } from '../trace/constants.ts';
 import { packInstanceTransform } from '../trace/surface-table.ts';
 import { buildAliasTable, buildTriangleLights, environmentPower, lightSelectionWeights, packLight, sunPower, triangleMaterialOf, type RtEnvironmentLight, type RtLight, type RtSunLight } from './lights.ts';
-import { boundsOfBoxes, buildSceneCopy, checkMaterialTextures, instanceBox, markNormalMaps, sceneCopyFingerprint, type SceneCopy, type SceneCopyBuildReuse, type SceneCopyInput, type SceneCopyInstance, type SceneCopyMesh } from './scene-copy.ts';
-import { MATERIAL_RECORD_WORDS, MATERIAL_RECORD_VEC4S, createMaterial, f32Bits, packMaterial, packMaterialExt, unpackMaterial, usesExtTextures, type RtMaterial, type RtMaterialInput } from './material.ts';
+import { boundsOfBoxes, buildSceneCopy, checkMaterialTextures, instanceBox, markNormalMaps, occlusionFields, sceneCopyFingerprint, type SceneCopy, type SceneCopyBuildReuse, type SceneCopyInput, type SceneCopyInstance, type SceneCopyMesh } from './scene-copy.ts';
+import { MATERIAL_RECORD_WORDS, MATERIAL_RECORD_VEC4S, createMaterial, f32Bits, packMaterial, packMaterialExt, packMaterialOcclusion, unpackMaterial, usesExtTextures, usesOcclusion, type RtMaterial, type RtMaterialInput } from './material.ts';
 
 export interface SceneCopyInstanceUpdateInput {
   /** The meshes `buildSceneCopy` was given (positions are read for the bounds, and for the triangles of an emissive instance). */
@@ -277,6 +277,7 @@ export function updateSceneCopy(copy: SceneCopy, input: SceneCopyInput, changes:
   const dataBefore = copy.data;
   const materialsBefore = copy.materials.slice();
   const extBefore = state.extUsed;
+  const occlusionBefore = !!state.occlusionUsed;
   const materialsInput = input.materials;
 
   const rebuild = (reason: string, noReuse: boolean, texturesSame: boolean): SceneCopyUpdate => {
@@ -320,13 +321,13 @@ export function updateSceneCopy(copy: SceneCopy, input: SceneCopyInput, changes:
   let relight = false;
   let shape: string | null = null;
   const textureInputs = input.textures ?? [];
-  const slotFields = [...EXT_TEXTURE_FIELDS, 'baseColorTexture', 'emissionTexture', 'roughnessMetalTexture', 'normalTexture'] as const;
+  const slotFields = [...EXT_TEXTURE_FIELDS, 'baseColorTexture', 'emissionTexture', 'roughnessMetalTexture', 'normalTexture', 'occlusionTexture'] as const;
   for (const id of new Set(changes.materials ?? [])) {
     if (!Number.isInteger(id) || id < 0 || id >= copy.materials.length) throw new RangeError(`updateSceneCopy: material ${id} is not in the scene copy (${copy.materials.length} materials; adding or removing materials is a change of \`input.materials\`' length, which rebuilds)`);
     const requested = createMaterial(materialsInput[id] as RtMaterialInput);
     const words = new Uint32Array(MATERIAL_RECORD_WORDS);
     packMaterial(requested, words, 0);
-    const decoded = { ...unpackMaterial(words, 0), ...Object.fromEntries(EXT_TEXTURE_FIELDS.map((f) => [f, requested[f]])) } as RtMaterial;
+    const decoded = { ...unpackMaterial(words, 0), ...Object.fromEntries(EXT_TEXTURE_FIELDS.map((f) => [f, requested[f]])), ...occlusionFields(requested) } as RtMaterial;
     const sparse: RtMaterial[] = [];
     sparse[id] = decoded;
     checkMaterialTextures(sparse, textureInputs);
@@ -341,6 +342,7 @@ export function updateSceneCopy(copy: SceneCopy, input: SceneCopyInput, changes:
     const next = copy.materials.slice();
     for (const p of plans) next[p.id] = p.decoded;
     if (next.some((m) => usesExtTextures(m)) !== extBefore) shape ??= 'the extension-texture table appears or disappears';
+    if (next.some((m) => usesOcclusion(m)) !== occlusionBefore) shape ??= 'the occlusion table appears or disappears';
     if (copy.textures) markNormalMaps(next, copy.textures);
   }
   if (shape) return rebuild(shape, false, texturesSame);
@@ -348,7 +350,9 @@ export function updateSceneCopy(copy: SceneCopy, input: SceneCopyInput, changes:
   // ---- apply ----
   try {
     const ranges: Array<[number, number]> = [];
-    const extBase = copy.sections.vec4s - (copy.materials.length + 1) * EXT_TEXTURE_VEC4S;
+    // The occlusion table (issue #52) is the last section, the extension table right before it.
+    const occlusionBase = copy.sections.vec4s - (occlusionBefore ? (copy.materials.length + 1) * OCCLUSION_TABLE_VEC4S : 0);
+    const extBase = occlusionBase - (copy.materials.length + 1) * EXT_TEXTURE_VEC4S;
     for (const p of plans) {
       const at = (copy.sections.materials + p.id * MATERIAL_RECORD_VEC4S) * 4;
       copy.table.set(p.words, at);
@@ -358,6 +362,11 @@ export function updateSceneCopy(copy: SceneCopy, input: SceneCopyInput, changes:
         const ext = (extBase + p.id * EXT_TEXTURE_VEC4S) * 4;
         packMaterialExt(p.decoded, copy.table, ext);
         ranges.push([ext, ext + EXT_TEXTURE_VEC4S * 4]);
+      }
+      if (occlusionBefore) {
+        const occ = (occlusionBase + p.id * OCCLUSION_TABLE_VEC4S) * 4;
+        packMaterialOcclusion(p.decoded, copy.table, occ);
+        ranges.push([occ, occ + OCCLUSION_TABLE_VEC4S * 4]);
       }
     }
     const relit = relight ? [...state.instances].filter(([, e]) => e.triangles.length > 0 || e.duplicates.length > 0).map(([index]) => index) : [];

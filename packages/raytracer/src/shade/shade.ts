@@ -53,6 +53,13 @@ export interface RtShadeOptions {
   sunVisible?: boolean;
   /** GGX alpha floor of the builtin BSDF (a near-mirror lobe is a lottery for one light sample). Default 0.01. */
   minAlpha?: number;
+  /**
+   * glTF occlusion maps (issue #52, opt-in; the path tracer never reads them). On: `rtShadePoint` reads the hit material's `occlusionTexture` (R channel, linear, level 0) at the hit's uv
+   * into `RtShadePoint.occlusion = 1 + strength * (texel - 1)`, and `rtShade` multiplies the AMBIENT light by it: the environment light's sample and what `rtShadeIndirect` returns.
+   * The sun, area and punctual lights (direct light) and the emission are never scaled. A material without a map (or a scene copy without the occlusion table,
+   * `TextureLayout.occlusion`, or without textures) reads 1. Default false: no code, every kernel keeps its text.
+   */
+  occlusion?: boolean;
 }
 
 export interface ResolvedShadeOptions {
@@ -63,13 +70,14 @@ export interface ResolvedShadeOptions {
   flat: 'cache' | 'albedo';
   sunVisible: boolean;
   minAlpha: number;
+  occlusion: boolean;
 }
 
 export function resolveShadeOptions(o: RtShadeOptions = {}): ResolvedShadeOptions {
   const minAlpha = o.minAlpha ?? 0.01;
   if (!(minAlpha > 0 && minAlpha <= 1)) throw new RangeError(`rtShade: minAlpha ${minAlpha} must be in (0, 1]`);
   if (o.envSampling === 'importance' && !o.envMap) throw new RangeError("rtShade: envSampling 'importance' needs the environment map (scene.envMap / envMap: true)");
-  return { bsdf: o.bsdf ?? 'builtin', cache: o.cache ?? 'none', envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, flat: o.flat ?? 'cache', sunVisible: o.sunVisible ?? false, minAlpha };
+  return { bsdf: o.bsdf ?? 'builtin', cache: o.cache ?? 'none', envSampling: o.envSampling ?? 'uniform', envMap: o.envMap ?? false, flat: o.flat ?? 'cache', sunVisible: o.sunVisible ?? false, minAlpha, occlusion: o.occlusion ?? false };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -90,6 +98,8 @@ export interface ShadePoint {
   material: RtMaterial;
   /** Diffuse reflectance: `baseColor * baseWeight * (1 - metalness) * (1 - transmissionWeight)`. */
   albedo: Rgb;
+  /** `shade.occlusion` only (issue #52): the glTF occlusion factor at the hit (`occlusionFactor(texel.r, strength)`; absent = 1). Scales the environment sample and the indirect term. */
+  occlusion?: number;
 }
 
 /** Twin of WGSL `RtShaded`. `emission + direct + indirect` is the radiance. */
@@ -293,7 +303,8 @@ export function shadeMiss(lights: ShadeLights, direction: Vec3Tuple, options: Pa
  */
 export function shade(lights: ShadeLights, p: ShadePoint, mode: RtShadeMode, u: Vec3Tuple, visible: ShadeVisible, hooks: ShadeHooks = {}, options: RtShadeOptions = {}): Shaded {
   const o = resolveShadeOptions(options);
-  const out: Shaded = { emission: shadeEmission(p), direct: [0, 0, 0], indirect: hooks.indirect ? hooks.indirect(p) : [...ZERO], light: SCENE_NONE, occluded: false };
+  const ao = o.occlusion ? (p.occlusion ?? 1) : 1;
+  const out: Shaded = { emission: shadeEmission(p), direct: [0, 0, 0], indirect: hooks.indirect ? mul3(hooks.indirect(p), ao) : [...ZERO], light: SCENE_NONE, occluded: false };
   const m = p.material;
   if (mode === 'flat') {
     if (o.flat === 'albedo') out.direct = [m.baseColor[0] * m.baseWeight, m.baseColor[1] * m.baseWeight, m.baseColor[2] * m.baseWeight];
@@ -343,6 +354,8 @@ export function shade(lights: ShadeLights, p: ShadePoint, mode: RtShadeMode, u: 
   }
   const k = 1 / (pick.pmf * pdf);
   out.direct = [li.radiance[0] * w[0] * k, li.radiance[1] * w[1] * k, li.radiance[2] * w[2] * k];
+  // Issue #52: the occlusion map scales ambient light only (the environment), never a sun / area / punctual light.
+  if (light.kind === 'environment') out.direct = mul3(out.direct, ao);
   return out;
 }
 

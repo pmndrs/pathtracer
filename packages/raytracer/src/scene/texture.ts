@@ -206,6 +206,8 @@ export interface TextureLayout {
   ext?: true;
   /** Some slot reads the second uv set (P1.4c1; absent = no kernel code for it). */
   uvSets?: true;
+  /** Issue #52: the scene copy has the occlusion table (`OCCLUSION_TABLE_VEC4S`); only `rtShade` with `shade.occlusion` reads it. Absent = no material has an occlusion map (the key is left out so other layouts keep their shape). */
+  occlusion?: true;
 }
 
 export const TEXTURE_RECORD_VEC4S = 1;

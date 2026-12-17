@@ -393,7 +393,7 @@ function inlineSource(options: RtModuleOptions & { traceSlot: BindingSlot }): st
     const uvSets = !!(options.scene && options.scene.textures?.uvSets);
     source += rtSurfaceWgsl({ ...base, headerVec4s: SCENE_HEADER_VEC4S, ...(uvSets ? { uvSets: true, uv1Offset: offsets.uv1, ...(layout.uvs1 ? { uvs1: true } : {}) } : {}), ...(options.scene && options.scene.textures && options.scene.texFilter?.aniso ? { uvJacobian: true } : {}), ...(options.scene && options.scene.texFilter?.curvature ? { curvature: true } : {}) });
   }
-  if (options.shade) source += rtShadeWgsl({ ...(options.shade === true ? {} : options.shade), ...(options.scene && options.scene.envMap ? { envMap: true } : {}) });
+  if (options.shade) source += rtShadeWgsl({ ...(options.shade === true ? {} : options.shade), ...(options.scene && options.scene.envMap ? { envMap: true } : {}) }, { textures: options.scene ? options.scene.textures ?? null : null });
   // The light sampling goes LAST (WGSL declarations are order free): a kernel that used to append `rtLightSampleWgsl()` to the module keeps its text byte for byte.
   const sampling0 = options.scene && (options.scene.lights ?? true) ? options.scene.sampling || !!options.shade : false;
   // P2.8a item 5: a scene with `envMap` makes the light sampling read the map (a shade module samples it by luminance only when asked: `shade.envSampling: 'importance'`).
