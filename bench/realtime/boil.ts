@@ -43,7 +43,12 @@ export class BoilMeter {
   private probed = 0;
 
   /** `stride` k (frames per hop group), `grid`: probe every `grid`-th pixel of the image in each direction. */
-  constructor(readonly stride = 1, readonly grid = 2) {}
+  readonly stride: number;
+  readonly grid: number;
+  constructor(stride = 1, grid = 2) {
+    this.stride = stride;
+    this.grid = grid;
+  }
 
   /** Adds the next frame of the sequence (after a camera cut call `restart` first). */
   push(frame: BoilFrame): void {

@@ -29,12 +29,16 @@ export function sumTimings(timings: ReadonlyMap<string, number> | undefined): nu
 /** `DiffuseSpecularDenoiser` (one joint dispatch for both signals) with the given options; `remodulate` is on, so the chain composites as it does for its own SVGF. */
 class JointArm implements DenoiserArm {
   private den: DiffuseSpecularDenoiser | null = null;
-  constructor(
-    readonly id: string,
-    readonly label: string,
-    private readonly device: GPUDevice,
-    private readonly options: Record<string, unknown>,
-  ) {}
+  readonly id: string;
+  readonly label: string;
+  private readonly device: GPUDevice;
+  private readonly options: Record<string, unknown>;
+  constructor(id: string, label: string, device: GPUDevice, options: Record<string, unknown>) {
+    this.id = id;
+    this.label = label;
+    this.device = device;
+    this.options = options;
+  }
 
   configure(width: number, height: number): void {
     this.den?.dispose();
@@ -79,13 +83,18 @@ interface SignalDenoiser {
 class PairArm implements DenoiserArm {
   private d: SignalDenoiser | null = null;
   private s: SignalDenoiser | null = null;
-  constructor(
-    readonly id: string,
-    readonly label: string,
-    private readonly device: GPUDevice,
-    private readonly makeDiffuse: (device: GPUDevice) => SignalDenoiser,
-    private readonly makeSpecular: (device: GPUDevice) => SignalDenoiser,
-  ) {}
+  readonly id: string;
+  readonly label: string;
+  private readonly device: GPUDevice;
+  private readonly makeDiffuse: (device: GPUDevice) => SignalDenoiser;
+  private readonly makeSpecular: (device: GPUDevice) => SignalDenoiser;
+  constructor(id: string, label: string, device: GPUDevice, makeDiffuse: (device: GPUDevice) => SignalDenoiser, makeSpecular: (device: GPUDevice) => SignalDenoiser) {
+    this.id = id;
+    this.label = label;
+    this.device = device;
+    this.makeDiffuse = makeDiffuse;
+    this.makeSpecular = makeSpecular;
+  }
 
   configure(width: number, height: number): void {
     this.dispose();
@@ -158,7 +167,10 @@ class AccumulateArm implements DenoiserArm {
   private h = 0;
   private count = 0;
   private key = '';
-  constructor(private readonly device: GPUDevice) {}
+  private readonly device: GPUDevice;
+  constructor(device: GPUDevice) {
+    this.device = device;
+  }
 
   configure(width: number, height: number): void {
     this.dispose();
