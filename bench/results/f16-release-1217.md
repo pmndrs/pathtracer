@@ -61,3 +61,50 @@ Logs: `C:\Users\denni\AppData\Local\Temp\claude\7afc14f00a7bc816\4f4191c5-a339-4
 025015 rest, 025202 rest historyStore 2, 025353 2.2.1 sigmaLuminance, 025834 patch sigmaLuminance; reference
 `20261217T022531Z-media-realtime/1-run/reference-fog-2048spp.pfm`); summary script `bias_table.py` there.
 The WDAS cloud scene was not run: its grid (`vdb-wdas-cloud.f32`) is not on this machine.
+
+## 4. After the fix: integer rounding in the bench histories (branch `claude/f16-int-round`, 2026-12-17, RTX 3060, Chrome 157 D3D12, quality only, no lock)
+
+One helper replaces every `unpack2x16float(pack2x16float(v))` rounding in the bench: `f16Round` / `f16Round4` in `bench/realtime/f16-round.ts`
+(`F16_ROUND_WGSL`), round to nearest even on the f32 bits: `(a + 0xfff + ((a >> 13) & 1)) & 0xffffe000` for normals, `round(x * 2^24) / 2^24`
+below 2^-14, +-inf from 65520 up (exact RNE), NaN / inf passed through. Its TS twin `roundF16Rne` is tested exhaustively in vitest (every f16 grid
+point, midpoint and +-1 f32 ulp, both signs; a strided sweep over all f32 bit patterns). Users: chain emission history (`chain.ts`), rest accumulator
+(`rest-temporal.ts`; `historyStore: 2` now really stores unrounded f32: `round = historyStore === 1`), and the twin's `roundF16(x, 'rtne')`.
+Library kernels: `node bench/size-snapshot.ts` before / after identical (693 files).
+
+`--page f16-store-check` (shipped helper in lane `texBits`), same on `--gpu nvidia` (run 20261217T035619Z) and `--gpu intel` (20261217T035627Z):
+
+| lane | only_rtz | only_rtne | mean_rel_error |
+|---|---|---|---|
+| tex (plain store) | 0.49887 | 0 | -3.42e-4 |
+| pack | 0.49887 | 0 | -3.42e-4 |
+| texPack | 0.49887 | 0 | -3.42e-4 |
+| texBits (`f16Round`) | 0 | 0.49887 | -1.43e-7 |
+
+New edge rows (64 values: ties, subnormal ties, 65504 / 65519 / 65520 / 65536 / 1e5 / f32 max / inf, zeros, f32 subnormals, NaNs, both signs):
+`edge_mismatch` 0 (WGSL vs twin, bit for bit) and `edge_zero_sign` 0 on both GPUs. D3D12's own store and pack SATURATE overflow to 65504 (0x7bff),
+the helper gives inf (0x7c00), as Metal's pack does; pack turns NaN into 0x7fff, the store keeps a NaN.
+
+Bias scans (vol-cornell-fog, hashed seeds, as section 2/3; percent +- se). Denoiser for every column: the bench's 2.1.0 link
+(`.claude/worktrees/Denoiser/packages/denoiser`, checked before and after each run). The first `rest` run (040333Z) overlapped another agent's
+temporary re-point of that link to a patched build; its rerun (040816Z, link verified) gave identical numbers to every digit (the rest arm
+does not go through SVGF's rest path), so either may be quoted.
+
+| frame | emissionT/emission before (2.1.0, 024542Z) | after (035801Z) | rest accumulator restDen/restRaw before (historyStore 1, 025015Z) | after, historyStore 1 (040816Z) | after, historyStore 2 (040522Z) |
+|---|---|---|---|---|---|
+| 1 | +0.02 +-0.95 | +0.02 +-0.95 | -0.19 | -0.09 +-0.50 | -0.09 +-0.50 |
+| 4 | -0.10 +-0.42 | -0.04 +-0.42 | +0.06 | +0.23 +-0.16 | +0.23 +-0.16 |
+| 8 | -0.33 | -0.19 +-0.28 | | | |
+| 16 | -0.44 +-0.19 | -0.19 +-0.19 | +0.09 | +0.47 +-0.08 | +0.47 +-0.08 |
+| 32 | -0.42 | -0.11 +-0.18 | | | |
+| 64 | -0.52 +-0.19 | -0.19 +-0.19 | -0.97 +-0.09 | +0.16 +-0.09 | +0.16 +-0.09 |
+| 128 | -0.31 | +0.02 +-0.14 | -1.29 +-0.03 | +0.30 +-0.03 | +0.30 +-0.03 |
+| 256 | -0.45 +-0.11 | -0.11 +-0.11 | | | |
+
+- Emission history: -0.45% -> -0.11% +-0.11 at frame 256 (zero within one se), as V910 did on the Mac.
+- Rest accumulator: the D3D12 drift is gone (f128 -1.29% -> +0.30% +-0.03). The remaining +0.3% is the geometry blur on top of the history
+  (the Mac read +0.26% for it, V905). historyStore 2 now differs from 1 (f128 0.30006% vs 0.30024%: a real f32 history), and both agree, so 16-bit
+  integer-rounded storage costs nothing measurable.
+- Unchanged, not part of this fix: SVGF's rest plane (restDen/restRaw f256 -4.00%, denoised/raw -2.21% -> -2.04% +-0.05 with the emission fix);
+  the -1.5% D3D12 SVGF first-frame bias of section 2 stays open (Denoiser side).
+
+Logs: `C:\Users\denni\AppData\Local\Temp\claude\7afc14f00a7bc816\4f4191c5-a339-47a4-bfa1-c4a271b18c69\scratchpad\f16pt\bias-{split,rest,rest2,rest-f32}.log`.

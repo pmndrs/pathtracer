@@ -9,6 +9,8 @@
  *              NO luminance edge-stopping (the point of the arm: SVGF's luminance weight is what darkens the rest plane, V760 / V77).
  */
 
+import { roundF16Rne } from './f16-round.ts';
+
 export interface RestTemporalOptions {
   /** History weight floor: the cap is ceil(1 / alpha) frames (default 0.02 = 50). */
   alpha: number;
@@ -34,7 +36,8 @@ export interface RestTemporalOptions {
   /**
    * How a texture result is stored (V905). 0 = rgba16float written straight from f32: the GPU TRUNCATES toward zero on Apple / Metal (`--page f16-store-check`: textureStore -3.4e-4 mean
    * relative error, pack2x16float exact round-to-nearest), which pulls an exponential history 0.5 ulp / alpha = 1.7% below the mean (the V890 drift); kept for the A/B.
-   * 1 = rgba16float with the value first rounded to nearest-even in the shader (default). 2 = rgba32float history (the blur's intermediates are still rounded f16).
+   * D3D12 truncates both the store and pack2x16float (f16-release-1217.md). 1 = rgba16float with the value first rounded to nearest-even in the shader on its f32 bits (`f16Round`, default;
+   * it was a pack2x16float round trip, a no-op on D3D12). 2 = rgba32float history, stored unrounded (the blur's intermediates are still rounded f16).
    */
   historyStore: number;
 }
@@ -53,16 +56,16 @@ export const REST_TEMPORAL_DEFAULTS: RestTemporalOptions = {
   historyStore: 1,
 };
 
-/** A positive or negative finite value rounded to binary16 toward zero (`mode` 'rtz': what the hardware store does) or to nearest even ('rtne'); 'none' returns it unchanged. Not for values past the f16 range. */
+/**
+ * A value rounded to binary16 toward zero (`mode` 'rtz': what the hardware store does on Metal and D3D12; finite values in the f16 range only) or to nearest even ('rtne': the
+ * shaders' integer rounding `f16Round`, bit for bit: the input is taken as an f32 first, overflow gives +-inf, see `f16-round.ts`); 'none' returns it unchanged.
+ */
 export function roundF16(x: number, mode: 'none' | 'rtne' | 'rtz'): number {
+  if (mode === 'rtne') return roundF16Rne(x);
   if (mode === 'none' || x === 0 || !Number.isFinite(x)) return x;
   const a = Math.abs(x);
   const q = Math.pow(2, Math.max(Math.floor(Math.log2(a)), -14) - 10);
-  const r = a / q;
-  const n = Math.floor(r);
-  const fr = r - n;
-  const k = mode === 'rtne' && (fr > 0.5 || (fr === 0.5 && (n & 1) === 1)) ? n + 1 : n;
-  return Math.sign(x) * k * q;
+  return Math.sign(x) * Math.floor(a / q) * q;
 }
 /** The rounding of the stored history / of the blur's intermediates for a `historyStore` setting. */
 export const historyRounding = (store: number): 'none' | 'rtne' | 'rtz' => (store === 0 ? 'rtz' : store === 1 ? 'rtne' : 'none');

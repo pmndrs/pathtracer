@@ -12,6 +12,7 @@
  * Math twin and unit test: `rest-temporal-math.ts`; GPU vs twin: `--page rest-temporal-check`. Default off: nothing runs unless a session sets `restTemporal`.
  */
 import type { ArmInputs, ArmOutput, DenoiserArm } from './denoiser-arm.ts';
+import { F16_ROUND_WGSL } from './f16-round.ts';
 import { REST_TEMPORAL_DEFAULTS, restCap, type RestTemporalOptions } from './rest-temporal-math.ts';
 
 export type { RestTemporalOptions } from './rest-temporal-math.ts';
@@ -19,11 +20,12 @@ export { REST_TEMPORAL_DEFAULTS } from './rest-temporal-math.ts';
 
 const MAX_ITERATIONS = 7;
 
-/** Round to the nearest binary16 value in the shader: a storage-texture store of an f32 truncates toward zero on Apple / Metal (V905), pack2x16float rounds to nearest even. */
-const ROUND_WGSL = /* wgsl */ `
-fn r16(v: vec4f) -> vec4f {
-  return vec4f(unpack2x16float(pack2x16float(v.xy)), unpack2x16float(pack2x16float(v.zw)));
-}
+/**
+ * Round to the nearest binary16 value in the shader: a storage-texture store of an f32 truncates toward zero on Apple / Metal (V905) and D3D12, and so does pack2x16float on
+ * D3D12, so the rounding is done on the f32 bits (`f16Round4`, `f16-round.ts`).
+ */
+const ROUND_WGSL = /* wgsl */ `${F16_ROUND_WGSL}
+fn r16(v: vec4f) -> vec4f { return f16Round4(v); }
 `;
 const noRound = /* wgsl */ `
 fn r16(v: vec4f) -> vec4f { return v; }
@@ -178,7 +180,7 @@ export class RestTemporalArm implements DenoiserArm {
     if (o.blurIterations + o.extraIterations > MAX_ITERATIONS || o.specularIterations > MAX_ITERATIONS) throw new Error(`RestTemporalArm: at most ${MAX_ITERATIONS} a-trous iterations`);
     const mod = (code: string, label: string) => device.createShaderModule({ label: `rest temporal ${label}`, code });
     const [temporalPipe, atrousPipe] = await Promise.all([
-      device.createComputePipelineAsync({ label: 'rest temporal', layout: 'auto', compute: { module: mod(temporalWgsl(o.historyStore === 2 ? 'rgba32float' : 'rgba16float', o.historyStore !== 0), 'temporal'), entryPoint: 'restTemporal' } }),
+      device.createComputePipelineAsync({ label: 'rest temporal', layout: 'auto', compute: { module: mod(temporalWgsl(o.historyStore === 2 ? 'rgba32float' : 'rgba16float', o.historyStore === 1), 'temporal'), entryPoint: 'restTemporal' } }),
       device.createComputePipelineAsync({ label: 'rest atrous', layout: 'auto', compute: { module: mod(spatialWgsl(o.historyStore !== 0), 'atrous'), entryPoint: 'restAtrous' } }),
     ]);
     return new RestTemporalArm(device, temporalPipe, atrousPipe, o);
