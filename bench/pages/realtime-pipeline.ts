@@ -28,7 +28,9 @@
  *
  * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,recurrent,oidn-fast,none
  *       res=960x540 (display 2x; a scene whose film is not 16:9 uses its film as the render size)  frames=64  checkpoints=1,2,4,8,16,32,64  stableFrom=32
- *       pathFrames=64  pathRefs=3  pathRefSpp=512  pathRefFrom=<url dir of an earlier run's pathref PFMs>  pathRefHave=21,42 (the poses that dir has)  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
+ *       pathFrames=64  pathUpload=16,32 (final frames of the path uploaded as PFM; path metrics also count flashes, `_flash_up|spike_final1|den1_k2|k4`, boil.ts)
+ *       pathRefs=3  pathRefSpp=512  pathRefFrom=<url dir of an earlier run's pathref PFMs>  pathRefHave=21,42 (the poses that dir has)  refSpp=2048  refFile=<url> (static reference of the FIRST scene)
+ *       flip=1  upload=1  maxDepth=2
  *       jitter=sampler,upscaler,centre (N11.2: who owns the camera jitter, one chain per value, tags get `_j<owner>`; `upscaler` = the upscaler core's per-frame offset through
  *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
  *       emisT=off,on,on:0.1:1,on:0.1:0:0.02 (P4.5c / V925: the emission plane's temporal pass per config: `off` = the plain plane, the upscaler alone accumulates it; `on[:alpha[:clip[:validateDepth]]]` (validateDepth > 0 = history validity test, max relative depth error per tap, normals cos >= 0.9) = reprojected history, V7.4; default: the session default, one config)
@@ -51,7 +53,7 @@ import { isInterior, loadInterior } from '../scenes/interiors.ts';
 import { getScene } from '../scenes/index.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { BoilMeter, tonemappedLuma } from '../realtime/boil.ts';
-import { readTextureRgba16f, resample, type PipelineStage } from '../realtime/chain.ts';
+import { readTextureR32f as readR32f, readTextureRgba16f, resample, type PipelineStage } from '../realtime/chain.ts';
 import { autoExposureCpu } from '../realtime/chain-math.ts';
 import { RealtimePipelineSession } from '../realtime/session.ts';
 import { parseDenoiserArg } from '../realtime/denoiser-arg.ts';
@@ -197,22 +199,6 @@ function writeRgba16f(device: GPUDevice, texture: GPUTexture, img: Img): void {
     half[i * 4 + 3] = 0x3c00;
   }
   device.queue.writeTexture({ texture }, half, { bytesPerRow: w * 8 }, { width: w, height: h });
-}
-
-async function readR32f(device: GPUDevice, texture: GPUTexture): Promise<Float32Array> {
-  const { width: w, height: h } = texture;
-  const stride = Math.ceil((w * 4) / 256) * 256;
-  const staging = device.createBuffer({ size: stride * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const enc = device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: stride, rowsPerImage: h }, { width: w, height: h });
-  device.queue.submit([enc.finish()]);
-  await staging.mapAsync(GPUMapMode.READ);
-  const raw = new Float32Array(staging.getMappedRange().slice(0));
-  staging.unmap();
-  staging.destroy();
-  const out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = raw[(y * stride) / 4 + x] as number;
-  return out;
 }
 
 /**
@@ -487,6 +473,8 @@ try {
   const scenarios = (args.scenarios ?? 'static,path,timing').split(',');
   const staticVariants = (args.variants ?? 'svgf,none').split(',');
   const pathVariants = (args.pathVariants ?? 'svgf,svgf-reactive,oidn-fast,none').split(',');
+  // #27: path frames whose final image is uploaded whatever `upload` says (by-eye flash check), e.g. `pathUpload=16,32,48`.
+  const pathUpload = (args.pathUpload ?? '').split(',').filter(Boolean).map(Number);
   const frames = numberArg(args, 'frames', 64);
   const checkpoints = (args.checkpoints ?? '1,2,4,8,16,32,64').split(',').map(Number).filter((f) => f <= frames);
   const stableFrom = numberArg(args, 'stableFrom', Math.min(32, frames - 1));
@@ -794,6 +782,7 @@ try {
             meters.final4.push({ luma: lf, width: displayWidth, height: displayHeight, ...guides });
             meters.den1.push({ luma: tonemappedLuma(den.data, width, height), width, height, ...guides });
             meters.albedo1.push({ luma: tonemappedLuma(alb.data, width, height), width, height, ...guides });
+            if (pathUpload.includes(f)) await uploadImage(`${tag}-path-${variant}-f${f}-final`, fin);
             const ref = pathRefImgs.get(f);
             if (ref) {
               const m = compareImages(fin as unknown as Image, ref as unknown as Image);
@@ -827,6 +816,11 @@ try {
             const r = m.result();
             metrics[`${tag}_path_${variant}_boil_${name}`] = r.boil;
             metrics[`${tag}_path_${variant}_boil_${name}_valid`] = r.validFrac;
+            if (name === 'final1' || name === 'den1')
+              for (const [k, fl] of Object.entries(r.flash)) {
+                metrics[`${tag}_path_${variant}_flash_up_${name}_k${k}`] = fl.up;
+                metrics[`${tag}_path_${variant}_flash_spike_${name}_k${k}`] = fl.spike;
+              }
           }
           pathRows.push(`| ${tag} | ${variant} | ${(metrics[`${tag}_path_${variant}_boil_final1`] as number).toFixed(4)} | ${(metrics[`${tag}_path_${variant}_boil_final4`] as number).toFixed(4)} | ${(metrics[`${tag}_path_${variant}_boil_den1`] as number).toFixed(4)} | ${(metrics[`${tag}_path_${variant}_boil_albedo1`] as number).toFixed(4)} | ${(100 * (metrics[`${tag}_path_${variant}_boil_final1_valid`] as number)).toFixed(0)}% | ${errs.join('; ')} |`);
         }

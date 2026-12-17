@@ -50,6 +50,22 @@ describe('BoilMeter', () => {
     for (const f of frames) m.push(f);
     expect(m.result().samples).toBe(0);
   });
+  it('counts a single-frame flash once as up and once as spike, and nothing without one', () => {
+    const quiet = new BoilMeter(1, 1);
+    for (const f of sequence(5, 64, 48, 2, 0)) quiet.push(f);
+    expect(quiet.result().flash['2']).toEqual({ up: 0, spike: 0 });
+    // Frame 2 of a static scene gets one bright pixel (tonemapped 0.95 over a 0.3 background); frames 3 and 4 are quiet again.
+    const frames = sequence(5, 32, 32, 0, 0).map((f) => ({ ...f, luma: new Float32Array(f.luma.length).fill(0.3) }));
+    frames[2]!.luma[5 * 32 + 7] = 0.95;
+    const m = new BoilMeter(1, 1);
+    for (const f of frames) m.push(f);
+    const r = m.result();
+    expect(r.samples).toBe(3 * 32 * 32);
+    for (const k of ['2', '4']) {
+      expect(r.flash[k]!.up * r.samples).toBeCloseTo(1, 6); // frame 2 rises over frame 1
+      expect(r.flash[k]!.spike * r.samples).toBeCloseTo(1, 6); // frame 3 sees frame 2 above both neighbours
+    }
+  });
   it('tonemaps luma', () => {
     const l = tonemappedLuma(new Float32Array([1, 1, 1, 1, 0, 0, 0, 1]), 2, 1);
     expect(l[0]).toBeCloseTo(0.5, 6);

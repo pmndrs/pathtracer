@@ -18,7 +18,9 @@
  *  4. path: a cut to a start pose, a `path`-frame dolly + pan to the reference view (histories reproject along it), then a hold; checkpoints
  *     are frames after arrival (`pathCheckpoints`). The mid-path frame is uploaded too (no reference).
  *
- * Args: res=960x540 (display = 2x)  warm=300  frames=64  checkpoints=1,4,16,64  stableFrom=16  path=48  pathCheckpoints=1,4,16  plainSpp=auto|n
+ * Args: scene=sponza-white|hero-classroom|hero-sponza|<any registered scene: pass refFile= or ref=ours>  dn=k:v;diffuse.k:v (SVGF options, bench/realtime/denoiser-arg.ts)
+ *       seed=<u32> (plain kernel + cache seed; default 0 / 1)  pathBoil=1 (path: boil + flashes per arm, `path_<arm>_boil|flash_*`)  pathUpload=<path frames whose final image is uploaded>
+ *       res=960x540 (display = 2x)  warm=300  frames=64  checkpoints=1,4,16,64  stableFrom=16  path=48  pathCheckpoints=1,4,16  plainSpp=auto|n
  *       network=default|compact  infer=tiled|portable|sgm  precision=f16  steps=4  ref=mitsuba|ours  refFile=<url>  refSpp=4096  flip=1  upload=1  scenarios=static,path
  *       jitter=sampler|upscaler|centre (N11.2: who owns the camera jitter; `upscaler` = the upscaler core's per-frame offset through `integrator.cameraJitter: 'engine'`, tags nothing: run it twice and compare)
  *       sharpness=<0..1>  autoExposure=0|1  maxAccumulation=<n>  (upscaler A/B)
@@ -64,7 +66,10 @@ import { usableOptimizer } from '../nrc/optimizer-state.ts';
 import { terminationArgs } from '../nrc/termination.ts';
 import { hashGridArgs } from '../nrc/hash-grid.ts';
 import { networkArg } from './mlp-common.ts';
-import { readTextureRgba16f, resample, type DenoiserKind, type OidnArmSettings, type OidnQuality, type PipelineStage } from '../realtime/chain.ts';
+import { readTextureR32f, readTextureRgba16f, resample, type DenoiserKind, type OidnArmSettings, type OidnQuality, type PipelineStage } from '../realtime/chain.ts';
+import { parseDenoiserArg } from '../realtime/denoiser-arg.ts';
+import { BoilMeter, tonemappedLuma } from '../realtime/boil.ts';
+import { getScene } from '../scenes/index.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 
@@ -162,8 +167,8 @@ async function renderOwnReference(scene: SceneDesc, spp: number, camera = scene.
 try {
   const args = getArgs();
   const sceneId = args.scene ?? sponzaWhite.name;
-  if (sceneId !== sponzaWhite.name && !isInterior(sceneId)) throw new Error(`Unknown pipeline-study scene: ${sceneId}`);
-  const scene = isInterior(sceneId) ? await loadInterior(sceneId) : sponzaWhite;
+  // Any registered scene (#27: sponza-lamps) works with `refFile=` / `ref=ours`; only sponza-white has a Mitsuba reference here.
+  const scene = isInterior(sceneId) ? await loadInterior(sceneId) : sceneId === sponzaWhite.name ? sponzaWhite : getScene(sceneId);
   const [width, height] = (args.res ?? '960x540').split('x').map(Number) as [number, number];
   const displayWidth = 2 * width;
   const displayHeight = 2 * height;
@@ -225,8 +230,10 @@ try {
     displayHeight,
     infer: args.infer ?? 'tiled',
     precision: args.precision === 'f32' ? 'f32' : 'f16',
-    cache: { stepsPerFrame: steps, ...((scenarios.includes('gate') && parseGateArms(args.gates ?? '0,150').some((a) => a.mode !== 'gate')) || (scenarios.includes('warmcost') && warmModesArg(args).some((m) => m !== 'gate')) ? { warmupKernel: true } : {}), network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
+    cache: { stepsPerFrame: steps, ...(args.seed !== undefined ? { seed: Number(args.seed) } : {}), ...((scenarios.includes('gate') && parseGateArms(args.gates ?? '0,150').some((a) => a.mode !== 'gate')) || (scenarios.includes('warmcost') && warmModesArg(args).some((m) => m !== 'gate')) ? { warmupKernel: true } : {}), network: networkArg(args.network), ...materialArgs(args.factorization, args.materialInputs, args.directionInput), ...terminationArgs(args), ...(args.model === 'hash' ? { model: 'hash' as const, hash: hashGridArgs(args) } : {}) },
     ...denoiserOptions(args),
+    // `dn=k:v;diffuse.k:v`: SVGF options of both arms (bench/realtime/denoiser-arg.ts), as in realtime-pipeline.
+    ...(args.dn ? { denoiser: parseDenoiserArg(args.dn) } : {}),
     ...(args.jitter ? { jitter: jitterArg(args.jitter) } : {}),
     // Upscaler A/B knobs (defaults: the upscaler's own: sharpness 0.8, auto exposure, 24 frames).
     upscaler: {
@@ -236,6 +243,8 @@ try {
     },
   });
   const device = session.device;
+  // `seed=<u32>` (#27 multi-seed A/Bs; pass hashed seeds): the plain kernel's seed and the cache's (network init, trainer, cache render). Default: 0 / 1.
+  if (args.seed !== undefined) session.plain.setSeed(Number(args.seed));
   adapterSummary = session.adapter.gpuContext!.summary;
   deviceErrors = watchDevice(device);
   const refCam = scene.camera as PtLookAtCamera;
@@ -361,6 +370,11 @@ try {
       return { ...refCam, position: lerp(startPos, refCam.position, k), target: lerp(startTarget, refCam.target, k) };
     };
     const hold = Math.max(...pathCheckpoints);
+    // #27: boil and single-frame flashes (bench/realtime/boil.ts) of the moving frames, per arm, final (display) and denoised (render) stage; `pathUpload=f,..`
+    // uploads those path frames' final images. `pathBoil=0` skips the readbacks.
+    const doBoil = numberArg(args, 'pathBoil', 1) === 1;
+    const pathUpload = (args.pathUpload ?? '').split(',').filter(Boolean).map(Number);
+    const meters = { plain: { final1: new BoilMeter(1, 2), den1: new BoilMeter(1, 1) }, nrc: { final1: new BoilMeter(1, 2), den1: new BoilMeter(1, 1) } };
     session.cutNext();
     for (let f = 0; f < pathFrames; f++) {
       await session.frame(camAt(f / (pathFrames - 1)), { train: true });
@@ -368,6 +382,24 @@ try {
         await device.queue.onSubmittedWorkDone();
         for (const arm of ['plain', 'nrc'] as const) for (const stage of ['raw', 'denoised', 'final'] as const) await uploadImage(`path-mid-${arm}-${stage}`, await readTextureRgba16f(device, session.arms[arm].stage(stage)));
       } else await device.queue.onSubmittedWorkDone();
+      if (doBoil || pathUpload.includes(f))
+        for (const arm of ['plain', 'nrc'] as const) {
+          const a = session.arms[arm];
+          const fin = await readTextureRgba16f(device, a.stage('final'));
+          if (pathUpload.includes(f)) await uploadImage(`path-f${f}-${arm}-final`, fin);
+          if (!doBoil) continue;
+          const den = await readTextureRgba16f(device, a.stage('denoised'));
+          const mo = await readTextureRgba16f(device, a.tex.motion);
+          const motion = new Float32Array(width * height * 2);
+          for (let i = 0; i < width * height; i++) {
+            motion[i * 2] = mo.data[i * 4] as number;
+            motion[i * 2 + 1] = mo.data[i * 4 + 1] as number;
+          }
+          const guides = { motion, viewZ: await readTextureR32f(device, a.tex.viewZ), motionZ: await readTextureR32f(device, a.tex.motionZ), mw: width, mh: height };
+          if (f === 0) for (const m of Object.values(meters[arm])) m.restart();
+          meters[arm].final1.push({ luma: tonemappedLuma(fin.data, displayWidth, displayHeight), width: displayWidth, height: displayHeight, ...guides });
+          meters[arm].den1.push({ luma: tonemappedLuma(den.data, width, height), width, height, ...guides });
+        }
       if (f === pathFrames - 1) {
         session.arms.plain.startFlicker();
         session.arms.nrc.startFlicker();
@@ -382,6 +414,17 @@ try {
       else await device.queue.onSubmittedWorkDone();
     }
     await stability('path');
+    if (doBoil)
+      for (const arm of ['plain', 'nrc'] as const)
+        for (const [name, m] of Object.entries(meters[arm])) {
+          const r = m.result();
+          metrics[`path_${arm}_boil_${name}`] = r.boil;
+          metrics[`path_${arm}_boil_${name}_valid`] = r.validFrac;
+          for (const [k, fl] of Object.entries(r.flash)) {
+            metrics[`path_${arm}_flash_up_${name}_k${k}`] = fl.up;
+            metrics[`path_${arm}_flash_spike_${name}_k${k}`] = fl.spike;
+          }
+        }
   }
 
   // 5. Cold start (N11.6): a fresh network trained W frames at the view, then a cut and single frames (the cache keeps training). Plain does not

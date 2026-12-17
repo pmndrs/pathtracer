@@ -34,13 +34,26 @@ export interface BoilResult {
   samples: number;
   /** Share of probed pixels that survived the validity chain. */
   validFrac: number;
+  /**
+   * Flashes (#27 fireflyClamp check), shares of the valid samples, per ratio k in FLASH_RATIOS. With L = t / (1 - t) the linear luma of the tonemapped
+   * value t (Reinhard inverse): `up` = L_t > k L_(t-s) (s = stride, reprojected) and t_t - t_(t-s) > FLASH_MIN_STEP; `spike` = a single-frame flash at t - s:
+   * L_(t-s) > k max(L_t, L_(t-2s)) and t_(t-s) - max(t_t, t_(t-2s)) > FLASH_MIN_STEP (up and down again).
+   */
+  flash: Record<string, { up: number; spike: number }>;
 }
+
+/** Ratios k of the flash counters (`BoilResult.flash`). */
+export const FLASH_RATIOS = [2, 4] as const;
+/** Smallest tonemapped step that counts as a flash: dark-pixel noise has large ratios but no visible step. */
+export const FLASH_MIN_STEP = 0.05;
 
 export class BoilMeter {
   private readonly ring: BoilFrame[] = [];
   private sum = 0;
   private count = 0;
   private probed = 0;
+  private readonly flashUp = FLASH_RATIOS.map(() => 0);
+  private readonly flashSpike = FLASH_RATIOS.map(() => 0);
 
   /** `stride` k (frames per hop group), `grid`: probe every `grid`-th pixel of the image in each direction. */
   readonly stride: number;
@@ -64,7 +77,11 @@ export class BoilMeter {
   }
 
   result(): BoilResult {
-    return { boil: this.count > 0 ? Math.sqrt(this.sum / this.count / 6) : NaN, samples: this.count, validFrac: this.probed > 0 ? this.count / this.probed : 0 };
+    const flash: BoilResult['flash'] = {};
+    FLASH_RATIOS.forEach((k, i) => {
+      flash[String(k)] = { up: this.count > 0 ? (this.flashUp[i] as number) / this.count : NaN, spike: this.count > 0 ? (this.flashSpike[i] as number) / this.count : NaN };
+    });
+    return { boil: this.count > 0 ? Math.sqrt(this.sum / this.count / 6) : NaN, samples: this.count, validFrac: this.probed > 0 ? this.count / this.probed : 0, flash };
   }
 
   private measure(): void {
@@ -108,6 +125,15 @@ export class BoilMeter {
         const d = (lumas[0] as number) - 2 * (lumas[1] as number) + (lumas[2] as number);
         this.sum += d * d;
         this.count++;
+        const [t0, t1, t2] = lumas as [number, number, number];
+        const lin = (t: number) => (t >= 1 ? Infinity : t / (1 - t));
+        const l0 = lin(t0);
+        const l1 = lin(t1);
+        const l2 = lin(t2);
+        FLASH_RATIOS.forEach((r, i) => {
+          if (l0 > r * l1 && t0 - t1 > FLASH_MIN_STEP) this.flashUp[i]!++;
+          if (l1 > r * Math.max(l0, l2) && t1 - Math.max(t0, t2) > FLASH_MIN_STEP) this.flashSpike[i]!++;
+        });
       }
     }
   }
