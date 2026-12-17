@@ -72,6 +72,7 @@ The direct term is `Le * f * cos / (pmf * pdf)` for one light chosen by the ligh
 | `flat` | `'cache'` | What `RT_SHADE_FLAT` returns: `'cache'` (emission + indirect) or `'albedo'` (also the unlit base colour). |
 | `sunVisible` | `false` | `rtShadeMiss` adds the sun's radiance inside its disc. |
 | `minAlpha` | `0.01` | GGX alpha floor of the built-in BSDF. A near-mirror lobe is hard to hit with one light sample. |
+| `occlusion` | `false` | glTF occlusion map: the environment light sample and the indirect term are multiplied by `1 + strength * (texel.r - 1)` at the hit's uv. The sun, area and punctual lights and the emission are never scaled. Needs a scene copy whose materials carry `occlusionTexture` (`loadGltf(url, { occlusion: true })`) and `scene.textures`; anywhere else the factor reads 1. Off, the module has no occlusion code at all. |
 
 ## Hooks
 
@@ -89,13 +90,13 @@ fn rtShadeIndirect(p: RtShadePoint) -> vec3f {
 }
 ```
 
-`RtShadePoint` is `{ position, normal, geometricNormal, wo: vec3f, frontFace: bool, material: RtMaterial, albedo: vec3f }`, all in world space with the normals on the viewer's side. Your hooks bring their own bindings by declaring them in your part of the shader.
+`RtShadePoint` is `{ position, normal, geometricNormal, wo: vec3f, frontFace: bool, material: RtMaterial, albedo: vec3f }`, all in world space with the normals on the viewer's side; with `occlusion: true` it also has `occlusion: f32`, the glTF occlusion factor at the hit (1 without a map). Your hooks bring their own bindings by declaring them in your part of the shader.
 
 ## What it does and does not do
 
 - Emission counts on the authored front face only, unless the material is `emissionTwoSided`. Back faces are otherwise shaded like front faces, with the normals flipped toward the viewer.
 - Shadow rays start and end at offset points (`rtOffsetOrigin`), so they do not hit their own surface or the light.
-- Textures are not sampled: base colour and roughness are the material's constants.
+- Textures are not sampled: base colour and roughness are the material's constants. The one exception is the opt-in occlusion map (`occlusion: true`), which only darkens ambient light; the path tracer ignores it (it traces the occlusion itself).
 - Without `scene.envMap` an environment map counts as its mean radiance (a constant sky). Pass `scene: { ..., envMap: true }` to `rtModuleWgsl` and `rtShade` reads the map: the sky seen by a miss, and the radiance of the environment samples (uniform, cosine or `envSampling: 'importance'`). The map costs about 4 KB of WGSL, so a module with indexed leaves needs `minify`.
 - It needs the full 40-byte hit (material and normal). The batch tracer's compact record does not carry them.
 

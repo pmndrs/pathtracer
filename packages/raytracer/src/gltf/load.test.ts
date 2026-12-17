@@ -117,6 +117,26 @@ describe('loadGltf', () => {
     expect(copy.lights.map((l) => l.kind)).toEqual(['sun', 'point', 'spot']);
   });
 
+  it('maps occlusionTexture + strength only with occlusion: true (issue #52), sharing the linear image with metallic-roughness', async () => {
+    const { json, bin } = triangleGltf();
+    const material = json.materials![0]!;
+    material.pbrMetallicRoughness!.metallicRoughnessTexture = { index: 0 };
+    material.occlusionTexture = { index: 0, strength: 0.6 };
+    const off = await loadGltf(glb(json, bin), { decodeImage });
+    expect(off.materials[0]!.occlusionTexture).toBeUndefined();
+    expect(off.notes.some((n) => n.includes('not mapped') && n.includes('occlusionTexture'))).toBe(true);
+    const on = await loadGltf(glb(json, bin), { decodeImage, occlusion: true });
+    const m = on.materials[0]!;
+    expect(m.occlusionStrength).toBe(0.6);
+    expect(m.occlusionTexture).toBe(m.roughnessMetalTexture); // the ORM image: one linear texture
+    expect(on.textures![m.occlusionTexture!]!.colorSpace).toBe('linear');
+    expect(on.notes.some((n) => n.includes('not mapped') && n.includes('occlusionTexture'))).toBe(false);
+    const copy = buildSceneCopy(on);
+    expect(copy.textureLayout?.occlusion).toBe(true);
+    // Off: the scene copy is the one without the map.
+    expect(buildSceneCopy(off).textureLayout?.occlusion).toBeUndefined();
+  });
+
   it('reads a .gltf with an embedded buffer (data: URI) and keeps going without textures', async () => {
     const { json, bin } = triangleGltf();
     const base64 = Buffer.from(bin).toString('base64');

@@ -69,6 +69,8 @@ export interface LoadGltfOptions {
    * same up to float rounding of the transformed vertices (a ray that grazes an edge may pick the other of two triangles).
    */
   instancing?: 'bake' | 'keep';
+  /** Map `occlusionTexture` + `strength` into `RtMaterial.occlusionTexture` / `occlusionStrength` (issue #52, opt-in; only `rtShade` with `shade.occlusion` reads them). See `GltfSceneOptions.occlusion`. Default false. */
+  occlusion?: boolean;
   /** `fetch` to use (default the global one): add credentials, caching or progress reporting. */
   fetch?: (url: string) => Promise<Response>;
 }
@@ -116,10 +118,10 @@ const SLOT_INFOS = (m: NonNullable<GltfJson['materials']>[number]) => [m.pbrMeta
   m.extensions?.KHR_materials_specular?.specularTexture, m.extensions?.KHR_materials_specular?.specularColorTexture, m.extensions?.KHR_materials_sheen?.sheenColorTexture, m.extensions?.KHR_materials_sheen?.sheenRoughnessTexture];
 
 /** Images that a mapped texture slot uses (the ones worth decoding). */
-function usedImages(json: GltfJson): number[] {
+function usedImages(json: GltfJson, occlusion = false): number[] {
   const out = new Set<number>();
   for (const m of json.materials ?? []) {
-    for (const info of SLOT_INFOS(m)) {
+    for (const info of occlusion ? [...SLOT_INFOS(m), m.occlusionTexture] : SLOT_INFOS(m)) {
       const source = info ? json.textures?.[info.index]?.source : undefined;
       if (source !== undefined) out.add(source);
     }
@@ -191,7 +193,7 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
       if (exactJpeg && !isPng(b) && (isJpeg(b) || m === 'image/jpeg')) return decodeJpeg(b, options.jpeg);
       return other(b, m);
     });
-    await Promise.all(usedImages(json).map(async (i) => {
+    await Promise.all(usedImages(json, options.occlusion ?? false).map(async (i) => {
       try {
         const { bytes: data, mimeType } = await imageBytes(json, buffers, i, resolve);
         images.set(i, await decode(data, mimeType));
@@ -207,6 +209,7 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
     ...(options.uvTransform ? { uvTransform: options.uvTransform } : {}),
     ...(options.uvSets ? { uvSets: options.uvSets } : {}),
     ...(options.instancing ? { instancing: options.instancing } : {}),
+    ...(options.occlusion ? { occlusion: true } : {}),
     tangents,
     imageSize: (i) => {
       const image = images.get(i);
@@ -235,7 +238,12 @@ export function gltfSceneToInput(scene: GltfScene, images: ReadonlyMap<number, G
     return i;
   };
   const entries = [...scene.materials, ...(scene.defaultMaterial ? [scene.defaultMaterial] : [])];
-  const materials = entries.map((m) => openPbrToRtMaterial(m.params, texture));
+  // Issue #52: the occlusion slot (`occlusion: true` only) is not an OpenPBR parameter; it rides next to the converted material.
+  const materials = entries.map((m) => {
+    const material = openPbrToRtMaterial(m.params, texture);
+    const occ = m.slots.occlusionTexture;
+    return occ ? { ...material, occlusionTexture: texture(occ.key), occlusionStrength: m.occlusionStrength ?? 1 } : material;
+  });
   const materialNames = entries.map((m) => m.name ?? (m.index < 0 ? 'glTF default material' : `material${m.index}`));
   const materialOf = (gltfIndex: number): number => (gltfIndex < 0 ? scene.materials.length : gltfIndex);
 
