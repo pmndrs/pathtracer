@@ -6,10 +6,11 @@
  * Arms (`bench/realtime/media-rig.ts`): raw (1 spp frame), raw-acc (mean of the raw frames, static only), svgf-all (chain as is), svgf-split (camera-ray single scattering = emission plane
  * with a temporal history and no spatial filter; SVGF on the rest). References: OUR plain tracer, same estimator and path length, 256x256 (`refSpp`).
  *
- * Args: scenes=fog,cloud (fog = vol-cornell-fog, forced + equiangular; fogmarch = + march 4; cloud = vol-vdb-wdas-cloud, default estimator)  scenarios=identity,ref,static,moving
+ * Args: scenes=fog,cloud (fog = vol-cornell-fog, forced + equiangular; fogmarch = + march 4; cloud = vol-vdb-wdas-cloud, default estimator; lampfog = vol-lamp-fog, smoke = vol-cornell-smoke, both forced + equiangular)  scenarios=identity,ref,static,moving
  *       scenarios=bias (V760: stage-by-stage bias, hashed seeds): biasSeeds=8 biasFrames=128 biasCheckpoints=1,4,16,64,128 auto=1 (every scenario: kernel B on the library default instead of an explicit frameMedia: V760)
  *       res=256 maxDepth=12 seeds=1,2  frames=64 checkpoints=1,2,4,8,16,32,64 stableFrom=32  moveDeg=4 moveFrames=32 moveCheckpoints=1,2,4,8,16,32  refSpp=2048 moveRefSpp=1024
  *       refFile=<scene>@<url>,...  moveRefFiles=<scene>@<pose>@<url>,...  alpha=0.1 clip=0  flip=1 upload=1 uploadFrames=4,16
+ *       dn=k:v;diffuse.k:v (SVGF options, `bench/realtime/denoiser-arg.ts`: a plain key = both signals, `diffuse.` / `specular.` = one)
  *       rest=1 (V890: a third kernel C = B's frames through the rest-plane temporal accumulator, arm `rest-temporal`; `ro=alpha:0.05;blurIterations:3;...` its options, `bk=rest` runs the bias scenario on C instead of B)
  */
 import type { PtLookAtCamera, PtMegakernel } from '@pmndrs/pathtracer';
@@ -24,6 +25,7 @@ import { getScene } from '../scenes/index.ts';
 import type { SceneDesc } from '../scenes/schema.ts';
 import { MediaRig, type MediaArm, type MediaImg } from '../realtime/media-rig.ts';
 import { edgeMask, maskedRelMse, temporalExcess, type MImg } from '../realtime/media-metrics.ts';
+import { parseDenoiserArg } from '../realtime/denoiser-arg.ts';
 
 let adapterSummary: AdapterSummary | null = null;
 let deviceErrors: string[] = [];
@@ -35,6 +37,8 @@ export const MEDIA_SCENES: Record<string, { scene: string; media: Record<string,
   fog: { scene: 'vol-cornell-fog', media: { volumeForcedNee: true, volumeEquiangular: true } },
   fogmarch: { scene: 'vol-cornell-fog', media: { volumeForcedNee: true, volumeEquiangular: true, volumeMarch: 4 } },
   cloud: { scene: 'vol-vdb-wdas-cloud', media: {} },
+  lampfog: { scene: 'vol-lamp-fog', media: { volumeForcedNee: true, volumeEquiangular: true } },
+  smoke: { scene: 'vol-cornell-smoke', media: { volumeForcedNee: true, volumeEquiangular: true } },
 };
 
 type Img = MediaImg | { width: number; height: number; channels: number; data: Float32Array };
@@ -99,6 +103,7 @@ function score(prefix: string, img: Img, ref: Img, mask: Uint8Array, doFlip: boo
   metrics[`${prefix}_relbias`] = m.relBias;
   metrics[`${prefix}_edge`] = maskedRelMse(img as MImg, ref as MImg, mask, true);
   metrics[`${prefix}_flat`] = maskedRelMse(img as MImg, ref as MImg, mask, false);
+  metrics[`${prefix}_firefly_pct`] = m.fireflyPct;
   if (doFlip) metrics[`${prefix}_flip`] = flipLdr(asImage(img), asImage(ref)).mean;
 }
 
@@ -119,7 +124,7 @@ try {
   const moveRefSpp = numberArg(args, 'moveRefSpp', 1024);
   const alpha = numberArg(args, 'alpha', 0.1);
   const clip = numberArg(args, 'clip', 0);
-  const dn = args.dn ? Object.fromEntries(args.dn.split(';').map((kv) => { const [k, v] = kv.split(':') as [string, string]; return [k, Number.isNaN(Number(v)) ? v : Number(v)]; })) : undefined;
+  const dn = parseDenoiserArg(args.dn);
   const ro = args.ro ? Object.fromEntries(args.ro.split(';').map((kv) => { const [k, v] = kv.split(':') as [string, string]; return [k, Number(v)]; })) : undefined;
   const withRest = numberArg(args, 'rest', 0) === 1;
   const biasOnRest = args.bk === 'rest';
