@@ -1334,6 +1334,23 @@ function halfToFloat(h: number): number {
   return s * (1 + f / 1024) * 2 ** (e - 15);
 }
 
+/** Reads an r32float texture (viewZ, motionZ) back into a row-major Float32Array (row 0 = top). Outside any timed region. */
+export async function readTextureR32f(device: GPUDevice, texture: GPUTexture): Promise<Float32Array> {
+  const { width: w, height: h } = texture;
+  const stride = Math.ceil((w * 4) / 256) * 256;
+  const staging = device.createBuffer({ size: stride * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: stride, rowsPerImage: h }, { width: w, height: h });
+  device.queue.submit([enc.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const raw = new Float32Array(staging.getMappedRange().slice(0));
+  staging.unmap();
+  staging.destroy();
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = raw[(y * stride) / 4 + x] as number;
+  return out;
+}
+
 /** An rgba16float texture as linear RGBA f32 (row 0 = top). */
 export async function readTextureRgba16f(device: GPUDevice, texture: GPUTexture): Promise<{ width: number; height: number; channels: 4; data: Float32Array }> {
   const { width: w, height: h } = texture;
