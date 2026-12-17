@@ -29,7 +29,8 @@
  * Args: scheduler=megakernel|wavefront (the kernel of the chain; P4.1b / P4.2a)  scenes=sponza-white,sponza-lamps  restir=off,on,gi,giu (P5: DI + GI, GI unbiased)  scenarios=static,control,path,timing  variants=svgf,none (static)  pathVariants=svgf,svgf-reactive,recurrent,oidn-fast,none
  *       res=960x540 (display 2x; a scene whose film is not 16:9 uses its film as the render size)  frames=64  checkpoints=1,2,4,8,16,32,64  stableFrom=32
  *       pathFrames=64  pathUpload=16,32 (final frames of the path uploaded as PFM; path metrics also count flashes, `_flash_up|spike_final1|den1_k2|k4`, boil.ts)
- *       pathRefs=3  pathRefSpp=512  refSpp=2048  refFile=<url> (static reference of the FIRST scene)  flip=1  upload=1  maxDepth=2
+ *       pathRefs=3  pathRefSpp=512  pathRefFrom=<url dir of an earlier run's pathref PFMs>  pathRefHave=21,42 (the poses that dir has)  refSpp=2048  refFile=<url> (static reference of the FIRST scene)
+ *       flip=1  upload=1  maxDepth=2
  *       jitter=sampler,upscaler,centre (N11.2: who owns the camera jitter, one chain per value, tags get `_j<owner>`; `upscaler` = the upscaler core's per-frame offset through
  *       `integrator.cameraJitter: 'engine'`, megakernel without ReSTIR only; `control` runs for `sampler` only)
  *       emisT=off,on,on:0.1:1,on:0.1:0:0.02 (P4.5c / V925: the emission plane's temporal pass per config: `off` = the plain plane, the upscaler alone accumulates it; `on[:alpha[:clip[:validateDepth]]]` (validateDepth > 0 = history validity test, max relative depth error per tap, normals cos >= 0.9) = reprojected history, V7.4; default: the session default, one config)
@@ -489,11 +490,14 @@ try {
   const emitThreshold = numberArg(args, 'emitThreshold', 0);
   // P4.5c: emission-plane temporal configs; R3: samples per frame and termination policies.
   const emisConfigs = (args.emisT ?? '').split(',').filter(Boolean).map((c) => {
-    const [kind, a, k, v, rg] = c.split(':');
-    if (kind !== 'off' && kind !== 'on') throw new Error(`emisT ${c}: use off | on[:alpha[:clip[:validateDepth]]]`);
-    return { name: kind === 'off' ? 'emisOff' : `emisOn${a ? `_a${a}` : ''}${k ? `_c${k}` : ''}${v ? `_v${v}` : ''}${rg === 'r' ? '_range' : rg === 's' ? '_still' : ''}`, enabled: kind === 'on', alpha: a ? Number(a) : 0.1, clip: k ? Number(k) : 0, validateDepth: v ? Number(v) : 0, validateRange: rg === 'r', validateStill: rg === 's' };
+    const [kind, a, k, v, rg, sp] = c.split(':');
+    if (kind !== 'off' && kind !== 'on') throw new Error(`emisT ${c}: use off | on[:alpha[:clip[:validateDepth[:r|s[:spill]]]]]`);
+    // P4.5e spill flags: t = tonemapped blend + clip, g = no history where this frame's 3x3 emission is zero, n = nearest tap across a lamp edge
+    const spill = [...(sp ?? '')].reduce((m, ch) => m | ({ t: 1, g: 2, n: 4 } as Record<string, number>)[ch]!, 0);
+    if ([...(sp ?? '')].some((ch) => !'tgn'.includes(ch))) throw new Error(`emisT ${c}: spill flags are t, g, n`);
+    return { name: kind === 'off' ? 'emisOff' : `emisOn${a ? `_a${a}` : ''}${k ? `_c${k}` : ''}${v ? `_v${v}` : ''}${rg === 'r' ? '_range' : rg === 's' ? '_still' : ''}${sp ? `_sp${sp}` : ''}`, enabled: kind === 'on', alpha: a ? Number(a) : 0.1, clip: k ? Number(k) : 0, validateDepth: v ? Number(v) : 0, validateRange: rg === 'r', validateStill: rg === 's', spill };
   });
-  const emisList: ({ name: string; enabled: boolean; alpha: number; clip: number; validateDepth: number; validateRange: boolean; validateStill: boolean } | null)[] = emisConfigs.length ? emisConfigs : [null];
+  const emisList: ({ name: string; enabled: boolean; alpha: number; clip: number; validateDepth: number; validateRange: boolean; validateStill: boolean; spill: number } | null)[] = emisConfigs.length ? emisConfigs : [null];
   // V890: rest-plane accumulator off / on in the timing scenario (interleaved per round).
   const restList = (args.restT ?? '').split(',').filter(Boolean);
   for (const r of restList) if (r !== 'off' && r !== 'on') throw new Error(`restT ${r}: use off | on`);
@@ -574,10 +578,15 @@ try {
     if (scenarios.includes('path') && pathRefs > 0) {
       for (const f of poses) {
         const t0 = performance.now();
-        const r = await ownReference(scene, displayWidth, displayHeight, pathRefSpp, pathCamera(baseCam, f / (pathFrames - 1)), maxDepth, 777 + f);
+        // P4.5e: `pathRefFrom=<url dir>` reuses the path references an earlier run uploaded (`pathref-<scene>-f<f>-<pathRefSpp>spp.pfm`)
+        // `pathRefHave=21,42`: only these poses are fetched, the others are rendered (a fetch of a missing file is a console 404, which fails the run)
+        const have = args.pathRefHave === undefined || args.pathRefHave.split(',').map(Number).includes(f);
+        const reused = args.pathRefFrom && have ? await fetchPfmOrNull(`${args.pathRefFrom}/pathref-${sceneName}-f${f}-${pathRefSpp}spp.pfm`) : null;
+        if (args.pathRefFrom && have && !reused) throw new Error(`pathRefFrom ${args.pathRefFrom}: no pathref for pose ${f}`);
+        const r = reused ?? (await ownReference(scene, displayWidth, displayHeight, pathRefSpp, pathCamera(baseCam, f / (pathFrames - 1)), maxDepth, 777 + f));
         pathRefImgs.set(f, r);
         notes[`${sceneName}_pathref_${f}_s`] = (performance.now() - t0) / 1000;
-        if (doUpload) await uploadImage(`pathref-${sceneName}-f${f}-${pathRefSpp}spp`, r as never);
+        if (doUpload && !reused) await uploadImage(`pathref-${sceneName}-f${f}-${pathRefSpp}spp`, r as never);
       }
     }
 
@@ -594,7 +603,7 @@ try {
       notes[`${tag}_adapter`] = JSON.stringify(session.adapter.info.config);
       if (policy) notes[`${tag}_policy`] = `${policy}: maxDepth ${maxDepth}, RR from depth ${pol.rrStartDepth || 'off'}, throughput cutoff ${pol.throughputCutoff || 'off'}`;
       const setEmis = (e: (typeof emisList)[number]): void => {
-        if (e) session.arm.emissionTemporal = { enabled: e.enabled, alpha: e.alpha, clip: e.clip, validateDepth: e.validateDepth, validateRange: e.validateRange, validateStill: e.validateStill };
+        if (e) session.arm.emissionTemporal = { enabled: e.enabled, alpha: e.alpha, clip: e.clip, validateDepth: e.validateDepth, validateRange: e.validateRange, validateStill: e.validateStill, spill: e.spill };
       };
       const setVariant = (name: string) => {
         const v = VARIANTS[name];
@@ -602,6 +611,11 @@ try {
         session.setDenoiser(v.denoise, v.oidn ?? {});
         session.arm.reactiveEnabled = v.reactive;
         if (session.arm.confidence) session.arm.setConfidence(v.conf ?? null);
+      };
+      const uploadEmissionPlanes = async (prefix: string): Promise<void> => {
+        const arm = session.arm as unknown as { tex: Record<string, GPUTexture>; emisHist?: [GPUTexture, GPUTexture]; emisIndex: number };
+        await uploadImage(`${prefix}-emission`, await readTextureRgba16f(device, arm.tex.emission as GPUTexture));
+        if (arm.emisHist) await uploadImage(`${prefix}-emishist`, await readTextureRgba16f(device, arm.emisHist[arm.emisIndex] as GPUTexture));
       };
       const measure = async (prefix: string, upload: boolean, stages: readonly PipelineStage[] = STAGES): Promise<void> => {
         await device.queue.onSubmittedWorkDone();
@@ -636,6 +650,8 @@ try {
           }
           if (upload && doUpload) await uploadImage(`${prefix}-${stage}`, img);
         }
+        // P4.5e: the emission plane and the emission history at the render size, for the spill split (bench/realtime/emission-spill.ts)
+        if (upload && doUpload && emitThreshold > 0) await uploadEmissionPlanes(prefix);
         metrics[`${prefix}_clamp_hits`] = await clampHits(device, [session.arm.tex.diffuse, session.arm.tex.specular, session.arm.tex.raw]);
       };
 
@@ -790,6 +806,10 @@ try {
               }
               errs.push(`f${f}: relMSE ${m.relMse.toExponential(2)}, bias ${(100 * m.relBias).toFixed(1)}%${fl !== null ? `, FLIP ${fl.toFixed(4)}` : ''}`);
               if (doUpload) await uploadImage(`${tag}-path-${variant}-f${f}-final`, fin);
+              if (doUpload && emitThreshold > 0) {
+                await uploadImage(`${tag}-path-${variant}-f${f}-denoised`, den);
+                await uploadEmissionPlanes(`${tag}-path-${variant}-f${f}`);
+              }
             }
           }
           for (const [name, m] of Object.entries(meters)) {

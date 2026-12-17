@@ -90,6 +90,84 @@ Findings:
 5. **Recommendation: keep `emissionTemporal` off by default** (no default changed). The one case where it pays is a still camera with a sub-pixel emitter, and there `still` is the safe setting: it needs the extra pass and two guide copies per frame (a `viewZ` and a `normal` copy; QUIET-PASS cost row), and the upscaler's own accumulation already settles a still frame. If a lamp-heavy real-time scene wants it, enable `validateDepth: 0.02, validateStill: true, clip: 1`. Not tried: a history that stores its own depth (finding 2), motion-gated alpha for slow motion.
 
 
+### P4.5e: where the whole-image error comes from (same scene, SVGF, `emitThreshold=8`, 3 hashed seeds, Windows)
+
+Question: with the validated arm (`still` = `on:0.1:0:0.02:s`), whole-image final relMSE is 2-5x `off`'s while the tonemapped lamp error is better. P4.5c / P4.5d blamed "spill" onto reference-black pixels next to the lamps. Where does the spill come from, and can it be removed without losing the static flicker gain or the ghost removal?
+
+Setup: RTX 3060 Laptop, Chrome 159 / D3D12, 2026-12-17, `--gpu nvidia --no-lock --load-wait 0`. The GPU was shared with another agent's quality pages at 88-96 °C and 210-350 MHz SM (thermal slowdown): quality only, no timing. Denoiser: the `den-f16-int` build (f16 integer rounding fix). The static reference is ours at 2048 spp (as before); the path references are 256 spp (512 on the Mac), so the path numbers are not comparable with P4.5d's except as ratios. Static `off` reproduces the Mac's: final relMSE 0.0599 against 0.0597, tonemapped region error 49.1 against 47.1.
+Runs: `node bench/runner/run.ts --page realtime-pipeline --gpu nvidia --no-lock --load-wait 0 --args scenes=sponza-lamps-visible scenarios=static emitThreshold=8 emisT=off,on:0.1:0:0.02:s,on:0.1:0:0.02:s:t,on:0.1:0:0.02:s:g,on:0.1:0:0.02:s:n,on:0.1:0:0.02:s:tgn variants=svgf refFile=<reference> ad=seed:<s>`. The path runs use the same arms with `scenarios=path pathRefSpp=256 pathRefFrom=<dir>` (`pathRefFrom` / `pathRefHave` are new page args that reuse path references from an earlier run). With `emitThreshold`, the page now also uploads the emission plane (`-emission`) and the emission history (`-emishist`) at the render size, and the denoised stage at every path pose. Metric dumps: `bench/results/realtime-quality/p45e_*.json`. The split: `node bench/realtime/emission-spill.ts <run dirs> --ref <reference> [--pathrefs <dir>]`. Region error: `emission-region-error.ts` (now also takes `--pathrefs`). Every number is the median over the 3 seeds; the static seed spread is below 2%.
+
+**The split.** relMSE (the page's metric: mean over pixels of the rgb mean of (t - r)^2 / (r^2 + 0.01)) is cut into region terms that add up to the image's value. Regions: `lamp` = reference luminance >= 8. `ring ~0` = the 2 px ring around the lamps (1 px at the render size) where the reference luminance is below 0.1, i.e. the spill pixels: 3434 display pixels static, 2864-3224 on the path poses. `ring` = the rest of that ring. `rest` = everything else. Stages:
+- `hist`: the emission history at the render size against the reference resampled to the render size. Only the lamp and ring regions are scored, because the plane has no surfaces.
+- `render`: the denoised stage, i.e. composite = SVGF + emission, at the render size.
+- `upsampled`: `render` bilinearly resampled to the display, i.e. the chain without the upscaler's temporal path.
+- `final`: the upscaler's output.
+
+| static f64 | relMSE | lamp | ring ~0 | ring | rest | mean luma of the ring ~0 pixels |
+|---|---|---|---|---|---|---|
+| off: hist / render / final | 6.2e-3 / 0.083 / **0.0599** | 4.4e-3 / 4.1e-3 / 1.6e-3 | 3.0e-4 / 8.5e-3 / **0.0156** | 1.6e-3 / 1.9e-3 / 2.6e-3 | 0 / 0.069 / 0.040 | 0 / 0.084 / 0.147 |
+| still: hist / render / final | 2.4e-3 / 0.078 / **0.299** | 8.1e-4 / 5.5e-4 / 8.6e-4 | 2.9e-4 / 0.0104 / **0.212** | 1.3e-3 / 3.1e-3 / 0.042 | 0 / 0.063 / 0.043 | 3.7e-4 / 0.086 / **0.744** |
+| (both: upsampled, i.e. bilinear instead of the upscaler) | off 226, still 72 | | off 177, still 57 | | | 13.1, 11.3 |
+
+| path, still (pose 21 / 42 / 63) | relMSE | ring ~0 | mean luma ring ~0 |
+|---|---|---|---|
+| off: hist | 5e-3 / 6e-3 / 5e-3 | 2e-4 / 2e-4 / 3e-4 | 0 / 0 / 0 |
+| still: hist | **1.52** / 0.013 / **0.388** | **0.847** / 7.8e-3 / **0.318** | 0.353 / 0.024 / 0.234 |
+| off: final | 0.0996 / 0.135 / 0.254 | 0.0104 / 0.0232 / 0.103 | 0.19 / 0.26 / 0.29 |
+| still: final | 0.600 / 0.296 / 0.403 | 0.378 / 0.047 / 0.211 | 0.43 / 0.30 / 0.39 |
+
+Findings (mechanism):
+1. **Static camera: the history is right, and the upscaler makes the spill.** At the render size the emission history puts nothing on the spill pixels (`hist` ring ~0 term 2.9e-4 with mean luma 4e-4, the same as `off`'s raw plane). The denoised stage is as good as `off`'s (0.078 vs 0.083). The ring ~0 term only appears after the upscaler (0.0104 -> 0.212; mean luma 0.15 for `off`, 0.74 for `still`), and it is 71% of `still`'s final relMSE.
+   - The cause is the space each side averages in. pmndrs/upscaler stores and accumulates its history as x / (1 + max(r, g, b)) (its `tonemapI`; checked in the 0.6.1 bundle).
+   - With `off` it receives a binary 0 / 480 coverage sample per frame and averages it in that space. A render pixel the lamp covers a fraction c of then settles near T^-1(0.998 c), e.g. 0.33 for c = 0.25. That value is dim, which is also why `off` loses 37% of the lamp energy.
+   - The emission history averages the same samples LINEARLY and hands the upscaler a steady c x 480. The upscaler passes that through and its reconstruction spreads it over the 2x2+ display pixels of the render pixel, most of which are black in the reference. A pixel at 1 against a reference of 0 costs 100 under the 0.01 floor.
+   - So it is neither the bilinear taps (no motion, t = 0) nor the clip (off). A plain bilinear 2x upsample would be far worse (ring ~0 term 57-177 for both arms): the upscaler's tonemapped accumulation is what keeps `off`'s spill small.
+2. **Moving camera: a second source, in the history itself.** On the path the `still` arm's render-size history carries glow on the spill pixels (ring ~0 term 0.85 at pose 21, 0.32 at pose 63; `off` 2e-4). The exact per-tap test passes these taps: they lie on the same wall surface, whose history was mixed with lamp coverage while the lamp's silhouette passed over it. The upscaler then halves that term (0.85 -> 0.38) but cannot remove it.
+
+**Fixes** (P4.5e, `emissionTemporal.spill` bit flags, page `emisT=on:alpha:clip:validateDepth:s:<t|g|n>`; all on top of `still`, no clip):
+- `t`: blend, clip and bilinear taps in the upscaler's own space x / (1 + max(rgb)) (Karis' resolve). The history then stores T^-1(the mean of T(x)).
+- `g`: no history where this frame's 3x3 emission is all zero. The current sample (0) is written and the count restarts, so no glow persists where no lamp is.
+- `n`: nearest history tap where the 4 taps span a lamp edge (max > 4 min + 0.5).
+- `tgn`: all three.
+
+| metric (median of 3 seeds) | off | still (P4.5d) | still + t | still + g | still + n | **still + tgn** |
+|---|---|---|---|---|---|---|
+| static f64 final relMSE | 0.0599 | 0.299 | 0.0568 | 0.236 | 0.273 | **0.0557** |
+| static f64 final relMSE ring ~0 term | 0.0156 | 0.212 | 0.0099 | 0.173 | 0.196 | 0.0101 |
+| static f64 final FLIP | 0.126 | 0.127 | 0.126 | 0.127 | 0.127 | 0.126 |
+| static f64 final relBias (whole / lamps) | -24% / -37% | -16% / -25% | -24% / -37% | -16% / -25% | -16% / -25% | -24% / -37% |
+| static tonemapped region error x 1e-3 / energy ratio | 49.1 / 0.63 | **38.4 / 0.75** | 43.3 / 0.63 | 39.5 / 0.75 | 37.9 / 0.75 | 45.5 / 0.63 |
+| static final flicker emit (ref-norm) | 0.0395 | 0.059 | **0.0137** | 0.060 | 0.059 | 0.0158 |
+| static final absflicker emit | 0.868 | 0.475 | **0.378** | 0.477 | 0.414 | 0.379 |
+| static denoised absflicker emit | 12.5 | 1.26 | **0.31** | 2.06 | 1.26 | 0.32 |
+| path final relMSE pose 21 / 42 / 63 | 0.0996 / 0.135 / 0.254 | 0.600 / 0.296 / 0.403 | 0.099 / 0.128 / 0.238 | 0.103 / 0.138 / 0.218 | 0.132 / 0.166 / 0.271 | **0.100 / 0.122 / 0.185** |
+| path tonemapped region error x 1e-3, pose 21 / 42 / 63 | 82.2 / 85.6 / 64.8 | 83.3 / 87.7 / 65.8 | 80.7 / 87.1 / 64.3 | 81.7 / 84.6 / 65.2 | 81.8 / 85.1 / 64.4 | 81.0 / 84.8 / 64.9 |
+| path final FLIP pose 21 / 42 / 63 | 0.176 / 0.160 / 0.140 | 0.177 / 0.161 / 0.140 | 0.176 / 0.158 / 0.139 | 0.177 / 0.158 / 0.139 | 0.176 / 0.160 / 0.139 | 0.175 / 0.159 / 0.140 |
+| path final firefly % pose 21 / 42 / 63 | 0.097 / 0.197 / 0.159 | 0.135 / 0.204 / 0.174 | 0.099 / 0.196 / 0.166 | 0.103 / 0.209 / 0.164 | 0.109 / 0.199 / 0.165 | 0.100 / 0.189 / 0.160 |
+| path boil k1 / k4 final | 0.00529 / 0.00837 | 0.00530 / 0.00840 | 0.00523 / 0.00829 | 0.00528 / 0.00838 | 0.00530 / 0.00841 | 0.00525 / 0.00831 |
+
+Findings (fixes):
+3. **`t` removes the static spill at its source**, by averaging where the upscaler averages:
+   - Final relMSE 0.299 -> 0.0568, below `off`'s 0.0599; the ring ~0 term 0.212 -> 0.0099, below `off`'s 0.0156.
+   - It keeps, and improves, the flicker gain: the reference-normalised emitter flicker is 2.9x below `off`'s (0.0137 against 0.0395; `still` was 1.5x ABOVE `off` on this metric), the absolute flicker is 2.3x lower, and the denoised stage is 40x steadier.
+   - The tonemapped lamp error is 12% below `off`'s (43.3 vs 49.1), though not as low as `still`'s 38.4.
+   - The price is the lamp energy that linear averaging had won: the energy ratio is back at `off`'s 0.63 (relBias_emit -37%), because a mean in tonemapped space of a binary coverage underestimates the linear mean. That loss comes from the upscaler / tonemapped-resolve convention, not from the plane.
+   - On the path it also removes the history glow (pose 21 `hist` ring ~0 term 0.85 -> 2e-4), because a partly covered history in that space is dim.
+4. **`g` kills the moving-camera history glow but not the static spill.** On a still camera almost every spill pixel has the lamp in its 3x3 (render size), so it only trims the spill (0.299 -> 0.236, still 4x `off`). On the path the render-size history is clean (pose 21 ring ~0 term 0.85 -> 3e-4), and the final relMSE is at or below `off` on 2 of 3 poses.
+5. **`n` barely matters.** Static t = 0, and on the path the history's own taps are not the glow source.
+6. **`tgn` is the best arm.**
+   - Static: relMSE 0.0557 (-7% vs `off`), flicker as `t`, tonemapped region error -7%.
+   - Path: relMSE -10% / -27% at poses 42 / 63, +0.5% at pose 21 (inside its 0.092..0.103 seed range). Tonemapped region error, FLIP, fireflies and boil are equal to `off` within 1-2%, so the V925 ghost removal holds.
+
+**Verdict.**
+- The whole-image rise has two parts. The bigger one, on a still camera, is a mismatch of averaging spaces: a linear history fed to an upscaler that accumulates in x / (1 + max). The second, while moving, is coverage glow kept in the validated history.
+- Blending the emission history in the upscaler's space (`t`, plus `g` for motion) removes both. With them, **`emissionTemporal` beats `off` on whole-image relMSE AND on the tonemapped lamp error on the still camera** (0.0557 vs 0.0599; 45.5 vs 49.1), **ties or wins on the path** (relMSE -10..-27% on 2 poses, equal on 1; region error +-1%), and has a 2.5-2.9x lower lamp flicker.
+- What it gives up against `still` is the +12 points of lamp energy (0.75 -> 0.63) and 15% of tonemapped lamp error (38.4 -> 45.5). That is a real trade between energy and spill, decided by the metric.
+- **No default changed**: `emissionTemporal` stays off. If it is enabled for a lamp-heavy scene, use `validateDepth: 0.02, validateStill: true, spill: 7` (`tgn`); `spill: 0` runs the P4.5d arithmetic unchanged. The shader text did change, so a compiler could contract differently; that was not checked bit for bit, and only sessions with `emissionTemporal` build this pass (media sessions with `frameMedia` do by default, V7.5).
+- It still costs the extra pass and the two guide copies (QUIET-PASS row).
+- Open: a "linear energy, tonemapped footprint" variant (e.g. keep the linear mean, but hand the upscaler the tonemapped one only on partly covered pixels) might keep the 0.75 energy without the spill; and an equal check on a second lamp scene.
+
+
 ## R3: termination at equal spp after the denoiser
 
 Kernel `mode: 'realtime'`, maxDepth 4 (the reference is our tracer at depth 4, no RR), SVGF -> upscaler, `spp` samples per frame averaged. Policies: `cap` = depth cap only (the real-time default); `rr1` / `rr2` = Russian roulette from depth 1 / 2; `thr0.05` / `thr0.2` = `integrator.throughputCutoff` (biased). Columns: `den` = denoised stage against the render-size reference, `final` = after the upscaler; relMSE / relBias / LDR-FLIP (mean and max) at the last static frame; fire% = pixels above 10x the reference's own 99.9th-percentile luminance as the page defines it; flicker = the page's final-stage flicker; path = 2 poses of a camera orbit (relMSE mean, relBias mean) and boil k=1. Last column: the policy's ratio to `cap` of the denoised / final relMSE. Means over the seeds named.

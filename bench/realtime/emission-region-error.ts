@@ -2,7 +2,7 @@
  * Offline region error of the emission-plane A/B (issue #58, P4.5c / V925): tonemapped (x / (1 + x)) squared error over the lamps' pixels dilated by 2, the energy of that
  * region against the reference, and the energy in the 2 px ring (not lamp) over the lamps' own. Reads the PFMs the `realtime-pipeline` page uploads (`upload=1`, the default).
  *
- *   node bench/realtime/emission-region-error.ts <incoming-run-dir>... [--threshold 8] [--scene sponza-lamps-visible] [--ref <static reference.pfm>]
+ *   node bench/realtime/emission-region-error.ts <incoming-run-dir>... [--threshold 8] [--scene sponza-lamps-visible] [--ref <static reference.pfm>] [--pathrefs <dir>]
  *
  * Several run directories (one per seed) are averaged per case. Prints a markdown table (mean of the seeds); `--json` prints the raw numbers.
  */
@@ -16,12 +16,14 @@ let threshold = 8;
 let scene = 'sponza-lamps-visible';
 let asJson = false;
 let refPath = '';
+let pathRefDir = '';
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i] as string;
   if (a === '--threshold') threshold = Number(argv[++i]);
   else if (a === '--scene') scene = argv[++i] as string;
   else if (a === '--json') asJson = true;
   else if (a === '--ref') refPath = argv[++i] as string; // the static reference when the run reused one (`refFile=`)
+  else if (a === '--pathrefs') pathRefDir = argv[++i] as string; // path references a run reused (`pathRefFrom=`, P4.5e)
   else dirs.push(a);
 }
 if (!dirs.length) throw new Error('usage: emission-region-error.ts <incoming-run-dir>... [--threshold 8] [--scene name] [--json]');
@@ -82,20 +84,22 @@ for (const dir of dirs) {
   const files = readdirSync(run).filter((f) => f.endsWith('.pfm'));
   const load = (f: string): Img => readPFM(readFileSync(join(run, f))) as unknown as Img;
   const staticRef = files.find((f) => f.startsWith(`reference-${scene}-`));
-  if (!staticRef && !refPath) throw new Error(`${run}: no reference-${scene}-*.pfm (pass --ref <file>)`);
-  const sref = staticRef ? load(staticRef) : (readPFM(readFileSync(refPath)) as unknown as Img);
+  if (!staticRef && !refPath && !pathRefDir) throw new Error(`${run}: no reference-${scene}-*.pfm (pass --ref <file>)`);
+  const sref = staticRef ? load(staticRef) : refPath ? (readPFM(readFileSync(refPath)) as unknown as Img) : null;
   const cache = new Map<string, Img>();
   for (const f of files) {
     let m = new RegExp(`^${scene}_nee_static_(.+)_f(\\d+)-final\\.pfm$`).exec(f);
     let ref: Img | undefined;
     let key = '';
     if (m) {
-      ref = sref;
+      ref = sref ?? undefined;
       key = `static f${m[2]} | ${m[1]}`;
     } else if ((m = new RegExp(`^${scene}_nee-path-(.+)-f(\\d+)-final\\.pfm$`).exec(f))) {
-      const prf = files.find((g) => g.startsWith(`pathref-${scene}-f${m![2]}-`));
+      const local = files.find((g) => g.startsWith(`pathref-${scene}-f${m![2]}-`));
+      const ext = !local && pathRefDir ? readdirSync(pathRefDir).find((g) => g.startsWith(`pathref-${scene}-f${m![2]}-`)) : undefined;
+      const prf = local ?? (ext ? join(pathRefDir, ext) : undefined);
       if (!prf) continue;
-      if (!cache.has(prf)) cache.set(prf, load(prf));
+      if (!cache.has(prf)) cache.set(prf, local ? load(local) : (readPFM(readFileSync(prf)) as unknown as Img));
       ref = cache.get(prf);
       key = `path pose${m[2]} | ${m[1]}`;
     }
