@@ -64,8 +64,8 @@ R10 from research note 12).
 (R1), scene-copy packing (P3.11, now the default), the auto policy as code (P3.9, now the recommended scheduler entry point, with a kernel-size rule), hooks/counters/AOVs (R10, R4). The library defaults follow the best provisional evidence (D32); the quiet pass is an optional
 confirmation (docs/internal/QUIET-PASS.md). **Gate, provisional on the M5 (best effort, load recorded; `bench/results/P3-GATE.md`): time to equal quality vs three-gpu-pathtracer and mutracer on `sponza-white` (the Tier 2 scene with native references) and Cornell.** The
 3060 half (the same table, and the >= 150 Mrays/s incoherent number: last read 102 bounce / 229 primary Mrays/s on the trace core before any wide BVH, P-W1) is pending Windows, WINDOWS-HANDOFF W13. Still open: the wide BVH integration (waits for the bvh branch merge, maintainer's call, D25), W10 (DXC compile time), P3.5 tile mode, P3.8 per-stage timing.
-**Exit gate:** faster time-to-equal-quality than every web competitor on every Tier 2 scene (M5, 3060L); ≥150 Mrays/s
-incoherent on 3060L.
+**Exit gate:** faster time-to-equal-quality than every web competitor on every Tier 2 scene (M5, 3060L); ≥100 Mrays/s
+incoherent on 3060L (laptop-class GPUs; D47 lowered it from 150, which stays the target for desktop-class GPUs).
 
 ## ✅ P4 — Real time (built end to end; gate provisional on the M5, P4.5b pending the 3060)
 

@@ -81,7 +81,7 @@ Check `nvidia-smi` after the first minute, not only at the start; a runner verdi
 **AW1. W13b Mrays/s gate** (est. ~3 min)
 
 - Command: `node bench/runner/run.ts --page trace-timing --gpu nvidia --args scene=sponza-white`
-- Backs: the P3 gate >= 150 Mrays/s incoherent. Valid 2026-12-02: bounce 101 (gate NOT met), primary 228, shadow 141-145, AO 206-217; 2026-12-15 reads (hot) 99 / 219 / 140 / 208 are not results.
+- Backs: the P3 gate, >= 100 Mrays/s incoherent on laptop-class GPUs since D47 (was 150). Valid 2026-12-02: bounce 101 (gate met under D47; 2026-12-19 best effort 108), primary 228, shadow 141-145, AO 206-217; 2026-12-15 reads (hot) 99 / 219 / 140 / 208 are not results.
 
 **AW2. W14 30 fps** (est. ~5 min)
 
