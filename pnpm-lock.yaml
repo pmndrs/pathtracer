@@ -42,8 +42,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/mlp
       '@pmndrs/bvh':
-        specifier: ^0.1.4
-        version: 0.1.4(three@0.187.0)
+        specifier: ^0.1.5
+        version: 0.1.5(three@0.187.0)
       '@pmndrs/downsampler':
         specifier: ^0.1.0
         version: 0.1.0(three@0.187.0)
@@ -100,8 +100,8 @@ importers:
   examples:
     dependencies:
       '@pmndrs/bvh':
-        specifier: ^0.1.4
-        version: 0.1.4(three@0.187.0)
+        specifier: ^0.1.5
+        version: 0.1.5(three@0.187.0)
       '@pmndrs/pathtracer':
         specifier: workspace:*
         version: link:../packages/pathtracer
@@ -149,8 +149,8 @@ importers:
   packages/raytracer:
     dependencies:
       '@pmndrs/bvh':
-        specifier: ^0.1.4
-        version: 0.1.4(three@0.187.0)
+        specifier: ^0.1.5
+        version: 0.1.5(three@0.187.0)
       '@pmndrs/downsampler':
         specifier: ^0.1.0
         version: 0.1.0(three@0.187.0)
@@ -404,8 +404,8 @@ packages:
   '@petamoriken/float16@3.9.3':
     resolution: {integrity: sha512-8awtpHXCx/bNpFt4mt2xdkgtgVvKqty8VbjHI/WWWQuEw+KLzFot3f4+LkQY9YmOtq7A5GdOnqoIC8Pdygjk2g==}
 
-  '@pmndrs/bvh@0.1.4':
-    resolution: {integrity: sha512-GNpB69dgt017HFpWjLcWqEMtSREZHmZzBebkPPL2Qxs6RxMkjQPx8eIs/n0pOwHKVGqtBgFrvrtrvJyK66TsWQ==}
+  '@pmndrs/bvh@0.1.5':
+    resolution: {integrity: sha512-eHCfwODznBdfBSotZKwkt+Zd7612gRvtEoqWvpAkgy2ZQWHbdKbWj2qIfmFyGSVvpwE4nsOhKq2zk5tjyNZMCg==}
     peerDependencies:
       '@babylonjs/core': '>=9.35.0 <10.0.0'
       three: '>=0.187.0 <0.188.0'
@@ -1498,7 +1498,7 @@ snapshots:
 
   '@petamoriken/float16@3.9.3': {}
 
-  '@pmndrs/bvh@0.1.4(three@0.187.0)':
+  '@pmndrs/bvh@0.1.5(three@0.187.0)':
     optionalDependencies:
       three: 0.187.0
 
