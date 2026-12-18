@@ -75,8 +75,7 @@ Gates and published claims only. Order is by value; the first three fit one 40 m
 
 Pre-flight: no other headless Chrome (`Get-CimInstance Win32_Process -Filter "Name='chrome.exe'"`: no `--headless` command lines from another session), card under
 ~55 C idle (`nvidia-smi`; the queue waits for <= 60 C), plugged in, a propped-up chassis with the fan on turbo, GPU apps closed (ChatGPT/Codex, Cursor, Camera Hub, Discord, Loom each hold a GPU context).
-The two best-effort passes (2026-12-02, 2026-12-15) throttled to 94-99 C within a minute: only a cool, valid run settles these three gates.
-Check `nvidia-smi` after the first minute, not only at the start; a runner verdict of INVALID thermal means rerun later, not a result. Wrap timed runs in the ddgi `bench-lock.ts` when its agents are active.
+Throttling is part of this machine (D48): the 3060 Laptop reaches its thermal limit within ~30 s of load whatever is done (0.9-1.5 GHz under load on 2026-12-19, from 51-56 C starts). Its runs are the result, labelled "sustained (throttled)"; the runner's thermal INVALID verdict is recorded, not a reason to rerun. Start each run cool (the gi lock waits for it) and pair A/B arms at matched clocks. Wrap timed runs in the ddgi `bench-lock.ts` when its agents are active.
 
 **AW1. W13b Mrays/s gate** (est. ~3 min)
 
@@ -86,11 +85,13 @@ Check `nvidia-smi` after the first minute, not only at the start; a runner verdi
 **AW2. W14 30 fps** (est. ~5 min)
 
 - Command: `node bench/runner/run.ts --page realtime-pipeline --gpu nvidia --timeout 1800000 --args scenes=sponza-white,sponza-lamps restir=off,on scenarios=timing upload=0` (needs `node bench/adapters/export-scenes.ts sponza-lamps`, done on the 3060)
+- Result 2026-12-19 (sustained, D48): sponza-white 36.5 fps NEE / 29.7 ReSTIR, sponza-lamps 24.9 / 18.3: the 30 fps gate holds on sponza-white NEE only.
 - Backs: the P4.5b / P4 gate. Valid 2026-12-02: sponza-white 31.7 fps NEE, 27.3 ReSTIR, sponza-lamps 29.6 / 25.5; 2026-12-15 (hot) 25.2 / 15.8 / 15.5 / 12.5 fps is not a result.
 
 **AW3. N11 the chain on the 3060** (est. ~8 min)
 
 - Command: `node bench/runner/run.ts --page nrc-pipeline-study --headed --gpu nvidia --timeout 3600000 --args scenarios=static frames=8 checkpoints=8 refFile=<ours or Mitsuba> flip=0 upload=0` (the `time_*` metrics; `--headed` uses the runner's own Chrome stable pinned to the NVIDIA GPU; the app browser pane would run the Intel iGPU; `refFile` = our own 4096 spp render, `reference-ours-4096spp.pfm`, as the Mac PFMs are not here). Provisional (3060 headless, load 16): plain 55, cache 50, denoise 2.5, upscale 4.8 ms.
+- Result 2026-12-19 (sustained, D48): plain arm 56 ms, NRC arm 68 ms per frame at 960x540: the chain does not fit 16.7 ms on the 3060.
 - Backs: whether the chain fits 16.7 ms on the 3060 (nrc-pipeline.md section 5).
 
 **AW4. W13a competitors (long tail, optional in the session)** (est. ~1-2 h)
