@@ -1,4 +1,4 @@
-# Emitters in Capsaicin vs ours (P0.31, issue #49), 2026-12-18
+# Emitters in Capsaicin vs ours (P0.31, issue #49), 2026-12-18 (corrected the same day, P0.31b)
 
 What anyone exporting a scene with lights to AMD Capsaicin v1.3 (`914b915`) needs to know, the GI tools included. It comes from the P0.31 runs on the RTX 3060 laptop:
 `bench/references/capsaicin.ts`, `capsaicin-compare.ts` and `bench/results/capsaicin-p0.31.md`. DIVERGES V971 (emitters) and V972 (units).
@@ -7,38 +7,39 @@ What anyone exporting a scene with lights to AMD Capsaicin v1.3 (`914b915`) need
 
 | what | ours (pathtracer, `bench/scenes/schema.ts`) | Capsaicin / gfx | what the driver does |
 |---|---|---|---|
-| emissive mesh sides | one-sided (front face, along the stored normal) unless `twoSided` | both faces always emit | nothing (see "black twin" below); checks mask the emitter |
+| emissive mesh sides | one-sided (front face, along the stored normal) unless `twoSided` | both faces always emit | a black twin 5e-5 m behind every one-sided emitter (`CAPSAICIN_TWIN` overrides, `0` = off) |
 | emitted quantity | radiance `L` (W sr⁻¹ m⁻²), glTF `emissiveFactor` x `KHR_materials_emissive_strength` | the same radiance | none needed: closed forms match |
 | directional light | irradiance `E` (W/m²) = glTF `intensity`, 1:1 | glTF `intensity` read as lux, divided by 683 | intensity x 683 |
 | point / spot | not exported | intensity x 4 pi / 683 | the driver throws (unmapped) |
 | environment | constant radiance / PFM map | RGBE `.hdr` only, resampled to a cubemap | constant 64 x 32 RGBE map; RGBE quantises 2.3 to 2.296875 |
 | dim emitters | every emitter is a light | `low_emission_area_lights_disable` drops lights under `low_emission_threshold` (luminance) | defaults kept; our scenes' lamps are far above it |
 
-## Measurements
+## Measurements (P0.31b, quad-light, `capsaicin-lambert`, 1024 spp, maxDepth 1)
 
-With the Hammon-free Lambert patch (`capsaicin-lambert`, V970), 4096 spp, maxDepth 1:
+A black twin behind a one-sided emitter works in Capsaicin, exactly as it does in tgpt. Plane against the closed form (plain mask: only pixels that see the plane):
 
-| quad-light variant | plane mean vs closed form (emitter mask +2 px) |
-|---|---|
-| emitter as exported (two-sided in Capsaicin) | **-0.04%** (mean pixel -0.03%, max 3.2%) |
-| + black twin 1 mm behind the emitter | -49.7% (plain mask, no +2 px) |
-| + black twin 1 cm behind | -48.4% (1024 spp, plain mask) |
-| + black twin 5 m away (nowhere near the light) | -47.1% (1024 spp, plain mask) |
+| variant | all strategies | NEE only | BSDF only (no NEE) |
+|---|---|---|---|
+| no twin (both faces emit; mask dilated 2 px, else the glowing back face counts) | -0.04% | -0.05% | -0.04% |
+| twin 1 mm behind | -0.04% | -0.04% | -0.04% |
+| twin 1 mm behind, node first in the scene | -0.04% | | |
+| twin 5 m away (nowhere near the light) | -0.04% | | |
 
-- The emitter's back face lights nothing on quad-light and Cornell (its back faces empty space / the ceiling 0.1 mm away), so two-sided emission changes only the pixels that SEE the back of the lamp. Those are masked.
-- Cornell's lamp: the whole image matches our render to +0.1%. The two 64 px blocks around the lamp read +6%, because edge pixels mix in the lamp and the ceiling gap.
-- Sponza-white's sun (x 683) and RGBE sky give the image mean 0.2459 / 0.2401 / 0.2394. pbrt gives 0.24590 / 0.24024 / 0.23939 and ours 0.2461 / 0.2405 / 0.2396.
+The back face matters only where something sees it: without the twin, 3006 pixels that see the lamp's back glow (up to 78x the plane), and a plain-mask check of the plane reads +0.5%. With the twin both are gone.
 
-## Why the black twin breaks Capsaicin (hypothesis, from its MIT source; GPU test pending, TASKS P0.31b)
+After the switch to the twin at 4096 spp:
 
-The light builder fills `lightInstancePrimitiveOffset` indexed by the gfx scene OBJECT INDEX `i` (`src/core/src/components/light_builder/light_builder.cpp` ~275-288). The GPU reads that table by instance id: `primitiveIndex + g_LightInstanceBuffer[instanceIndex]` (`light_builder.hlsl:123`, `gather_area_lights.comp:163`). There the id is `capsaicin.getInstanceIdData()[i]` = `gfxSceneGetObjectHandle<GfxInstance>(scene, i)` (`capsaicin_internal_scene.cpp:1460`, `light_builder.cpp:359`), a HANDLE.
+- quad-light (Lambert): whole-image mean 0.20590, against pbrt's and Mitsuba's 0.20588.
+- Cornell (Lambert): matches our render to rel bias +1.5e-4 and relMSE 2.9e-5, below our own 1024 spp noise floor; the mean equals Mitsuba's to 4 digits. Without the twin, the lamp's back lit the 0.1 mm gap to the ceiling (+0.1% overall, +6% around the lamp).
+- Sponza-white's sun (x 683) and RGBE sky: image mean 0.2459 / 0.2401 / 0.2394, against pbrt's 0.24590 / 0.24024 / 0.23939 and ours 0.2461 / 0.2405 / 0.2396.
 
-When handles equal indices (the plain two-mesh scene), the table and the lookup agree. Any extra mesh that makes them differ would send the emitter's light-id lookup to the wrong entry. That would break the BSDF-hit side of MIS, or the gathered light records, and leave about half of the light (one of the two strategies). That the result does not depend on where the extra mesh sits fits this.
+## Correction
 
-The check to run: the twin scene with `reference_pt_disable_nee=true` and with `reference_pt_nee_only=true`. If one strategy alone reads the closed form, the lookup is the fault.
+The first version of this note (commit `7a06007`) said that any extra mesh halves Capsaicin's direct light (-47..-50%), and blamed a light-table index / handle mismatch in its light builder. Both claims were wrong. The driver read the twin's vertices with `new Float32Array(buf.slice(a, b).buffer)` on a Node `Buffer`: `Buffer.slice` is a view, and its `.buffer` is Node's shared 8 KB pool. So the "twin" was garbage triangles that shadowed the plane wherever it was placed. The light-table hypothesis is withdrawn: the twin-first run above, which would have exposed it, reads like the rest.
 
 ## For an exporter
 
-- Do not add geometry next to emitters to fake one-sidedness. Mask, or accept the back face.
+- Make one-sided emitters one-sided with a black twin just behind them (closer than any gap to other geometry: Cornell's lamp is 0.1 mm under the ceiling).
 - Multiply a glTF directional intensity by 683. Check any light type against a closed form (quad-light) before trusting a render.
+- Check one vertex of any glb you write by hand: a broken buffer copy shows up as plausible-looking light loss, not as an error.
 - Compare image means against pbrt / Mitsuba (`bench/references/agreement.md`) with the Lambert patch. Stock Capsaicin is +3-7.5% from its material model alone (V970), which hides emitter errors of that size.

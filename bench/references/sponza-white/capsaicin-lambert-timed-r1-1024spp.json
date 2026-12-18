@@ -1,0 +1,159 @@
+{
+  "scene": "sponza-white",
+  "renderer": "capsaicin-lambert-timed-r1",
+  "version": "Capsaicin v1.3 914b915",
+  "spp": 1024,
+  "frames": 64,
+  "seconds": 10.26,
+  "command": "SceneViewer.exe --width 1280 --height 720 --load-external-scene <work>\\scene.yaml --start-camera-index 1 --start-renderer-index 1 --benchmark-mode --benchmark-frames 64 --benchmark-first-frame 16 --benchmark-capture-frames true --benchmark-capture-timings true --benchmark-suffix capsaicin-lambert-timed-r1 --dump-folder <work>\\dump-capsaicin-lambert-timed-r1 --render-options reference_pt_bounce_count=8 reference_pt_min_rr_bounces=4 reference_pt_sample_count=16 reference_pt_disable_specular_materials=true",
+  "settings": {
+    "renderer": "Reference Path Tracer",
+    "maxDepth": 8,
+    "rrStartDepth": 4,
+    "samplesPerFrame": 16,
+    "film": {
+      "width": 1280,
+      "height": 720,
+      "filter": "box"
+    },
+    "sampler": "Capsaicin stratified (frame index x spf + sample)",
+    "filter": "box 0.5 (uniform jitter in the pixel)",
+    "output": "exr-f16 (Color AOV)",
+    "options": [
+      "reference_pt_bounce_count=8",
+      "reference_pt_min_rr_bounces=4",
+      "reference_pt_sample_count=16",
+      "reference_pt_disable_specular_materials=true"
+    ],
+    "envDecoded": [
+      2,
+      2.296875,
+      3
+    ]
+  },
+  "timings": {
+    "passes": {
+      "LightBuilder": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "BrdfLut": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "RandomNumberGenerator": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "LightSamplerSwitcher": {
+        "avg": 0.025,
+        "min": 0.007,
+        "max": 0.037
+      },
+      "LightSamplerSwitcher / BuildLightSampler": {
+        "avg": 0.025,
+        "min": 0.006,
+        "max": 0.036
+      },
+      "StratifiedSampler": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "BlueNoiseSampler": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "Reference Path Tracer": {
+        "avg": 96.278,
+        "min": 52.369,
+        "max": 135.329
+      },
+      "Reference Path Tracer / ReferencePT": {
+        "avg": 96.278,
+        "min": 52.369,
+        "max": 135.329
+      },
+      "Image Metrics": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "Auto Exposure": {
+        "avg": 0.035,
+        "min": 0.023,
+        "max": 0.044
+      },
+      "Auto Exposure / BuildHistogram": {
+        "avg": 0.028,
+        "min": 0.018,
+        "max": 0.036
+      },
+      "Auto Exposure / AutoExposure": {
+        "avg": 0.003,
+        "min": 0.002,
+        "max": 0.004
+      },
+      "Auto Exposure / AutoExposureCopyBack": {
+        "avg": 0.003,
+        "min": 0.002,
+        "max": 0.004
+      },
+      "Tone mapping": {
+        "avg": 0.076,
+        "min": 0.045,
+        "max": 0.102
+      },
+      "Tone mapping / ToneMap": {
+        "avg": 0.075,
+        "min": 0.045,
+        "max": 0.101
+      },
+      "Variance Estimate": {
+        "avg": 0.083,
+        "min": 0.048,
+        "max": 0.111
+      },
+      "Variance Estimate / ComputeMean": {
+        "avg": 0.038,
+        "min": 0.022,
+        "max": 0.051
+      },
+      "Variance Estimate / ComputeDistance": {
+        "avg": 0.04,
+        "min": 0.023,
+        "max": 0.054
+      },
+      "Variance Estimate / ComputeDeviation": {
+        "avg": 0.002,
+        "min": 0.001,
+        "max": 0.003
+      }
+    },
+    "captured": 48
+  },
+  "approximations": [
+    "diffuse: baseColor = reflectance, metallic 0, roughness 1, KHR_materials_specular specularFactor 0 to remove the default 4% dielectric lobe (a viewer without that extension adds a weak specular lobe).",
+    "directional light: irradiance mapped to KHR_lights_punctual intensity (lux) 1:1; angularRadius dropped (delta light).",
+    "environment (uniform) is not representable in glTF: stored in asset.extras / scene extras only; the web adapter must set it up (uniform colour or HDRI file) separately.",
+    "camera: yfov/aspect map exactly; film size, box filter, maxDepth and spp are renderer settings carried only in extras.",
+    "capsaicin: directional intensity x683 (gfx reads glTF lux and divides by 683; our export writes W/m2 1:1).",
+    "capsaicin: uniform sky stored as RGBE 2, 2.296875, 3 (requested 2, 2.3, 3; rel 0.00e+0, -1.36e-3, 0.00e+0).",
+    "capsaicin: the environment is resampled into a cubemap sized to the render (constant here, so exact)."
+  ],
+  "host": {
+    "hostname": "ZEPH-3060",
+    "platform": "win32 10.0.26300",
+    "gpuBefore": {
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 59, 210 MHz, 405 MHz, 12.35 W"
+    },
+    "gpuAfter": {
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 88, 772 MHz, 7151 MHz, 76.79 W"
+    }
+  },
+  "date": "2026-12-17T23:51:39.159Z"
+}

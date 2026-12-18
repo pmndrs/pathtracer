@@ -1,0 +1,153 @@
+{
+  "scene": "quad-light",
+  "renderer": "cl-base",
+  "version": "Capsaicin v1.3 914b915",
+  "spp": 1024,
+  "frames": 64,
+  "seconds": 2.24,
+  "command": "SceneViewer.exe --width 256 --height 256 --load-external-scene <work>\\scene.yaml --start-camera-index 1 --start-environment-map-index 0 --start-renderer-index 1 --benchmark-mode --benchmark-frames 64 --benchmark-capture-frames true --benchmark-capture-timings true --benchmark-suffix cl-base --dump-folder <work>\\dump-cl-base --render-options reference_pt_bounce_count=1 reference_pt_min_rr_bounces=1 reference_pt_sample_count=16 reference_pt_disable_specular_materials=true",
+  "settings": {
+    "renderer": "Reference Path Tracer",
+    "maxDepth": 1,
+    "rrStartDepth": null,
+    "samplesPerFrame": 16,
+    "film": {
+      "width": 256,
+      "height": 256,
+      "filter": "box"
+    },
+    "sampler": "Capsaicin stratified (frame index x spf + sample)",
+    "filter": "box 0.5 (uniform jitter in the pixel)",
+    "output": "exr-f16 (Color AOV)",
+    "options": [
+      "reference_pt_bounce_count=1",
+      "reference_pt_min_rr_bounces=1",
+      "reference_pt_sample_count=16",
+      "reference_pt_disable_specular_materials=true"
+    ],
+    "envDecoded": null
+  },
+  "timings": {
+    "passes": {
+      "LightBuilder": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "BrdfLut": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "RandomNumberGenerator": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "LightSamplerSwitcher": {
+        "avg": 0.034,
+        "min": 0.034,
+        "max": 0.034
+      },
+      "LightSamplerSwitcher / BuildLightSampler": {
+        "avg": 0.034,
+        "min": 0.034,
+        "max": 0.034
+      },
+      "StratifiedSampler": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "BlueNoiseSampler": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "Reference Path Tracer": {
+        "avg": 4.6,
+        "min": 4.6,
+        "max": 4.6
+      },
+      "Reference Path Tracer / ReferencePT": {
+        "avg": 4.599,
+        "min": 4.599,
+        "max": 4.599
+      },
+      "Image Metrics": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "Auto Exposure": {
+        "avg": 0.035,
+        "min": 0.035,
+        "max": 0.035
+      },
+      "Auto Exposure / BuildHistogram": {
+        "avg": 0.018,
+        "min": 0.018,
+        "max": 0.018
+      },
+      "Auto Exposure / AutoExposure": {
+        "avg": 0.012,
+        "min": 0.012,
+        "max": 0.012
+      },
+      "Auto Exposure / AutoExposureCopyBack": {
+        "avg": 0.004,
+        "min": 0.004,
+        "max": 0.004
+      },
+      "Tone mapping": {
+        "avg": 0.041,
+        "min": 0.041,
+        "max": 0.041
+      },
+      "Tone mapping / ToneMap": {
+        "avg": 0.04,
+        "min": 0.04,
+        "max": 0.04
+      },
+      "Variance Estimate": {
+        "avg": 0.074,
+        "min": 0.074,
+        "max": 0.074
+      },
+      "Variance Estimate / ComputeMean": {
+        "avg": 0.032,
+        "min": 0.032,
+        "max": 0.032
+      },
+      "Variance Estimate / ComputeDistance": {
+        "avg": 0.032,
+        "min": 0.032,
+        "max": 0.032
+      },
+      "Variance Estimate / ComputeDeviation": {
+        "avg": 0.007,
+        "min": 0.007,
+        "max": 0.007
+      }
+    },
+    "captured": 1
+  },
+  "approximations": [
+    "diffuse: baseColor = reflectance, metallic 0, roughness 1, KHR_materials_specular specularFactor 0 to remove the default 4% dielectric lobe (a viewer without that extension adds a weak specular lobe).",
+    "emission: emissiveFactor × KHR_materials_emissive_strength; glTF has no one-sided emitter, so emission faces are decided by the consumer (typically both sides of a doubleSided material). Radiance units are taken as W·sr⁻¹·m⁻² = glTF emissive nits scale.",
+    "emission: one-sided emitters (default) become emissive on both faces of a doubleSided material where the consumer does not cull by facing.",
+    "camera: yfov/aspect map exactly; film size, box filter, maxDepth and spp are renderer settings carried only in extras.",
+    "capsaicin: one-sided emitter(s) light emit from both faces (no twin: see capsaicin.ts); pixels that see the back are excluded from closed-form checks."
+  ],
+  "host": {
+    "hostname": "ZEPH-3060",
+    "platform": "win32 10.0.26300",
+    "gpuBefore": {
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 98, 307 MHz, 7151 MHz, 52.79 W"
+    },
+    "gpuAfter": {
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 97, 307 MHz, 7151 MHz, 40.64 W"
+    }
+  },
+  "date": "2026-12-18T03:09:56.418Z"
+}
