@@ -49,20 +49,31 @@ Reading:
 
 `--start-renderer-index 0`, benchmark of 400 frames after 100 warm-up frames, on Capsaicin's own camera path and TAA. The image is `bench/references/sponza-white/capsaicin-gi1-1spp.pfm` (git-ignored). It is an inexact peer of our real-time chain (V974, D20), so there is no relMSE row.
 
-## Timing: invalid this session (throttled)
+## Timing (best effort, 2026-12-18 08:49-09:00)
 
-Every run on 2026-12-18 had the RTX 3060 at 89-97 °C with the SM clock pinned at 307 MHz (software thermal slowdown; a cool card runs at 1.5-2.0 GHz). The card was already at 100% utilisation before our runs: another project's Blender bake and several headless Chromes. Only the sidecars' `host.gpuBefore` / `gpuAfter` are recorded. The table is kept to show the shape (per-frame GPU time from Capsaicin's own timestamp CSV), NOT as a speed result:
+RTX 3060 Laptop, driver 592.00. The card started at 51 °C and 0% load, with only the maintainer's own browser on it; it was cooled below 65 °C before every run. Two interleaved rounds (`capsaicin-timing/run.sh`), each round Capsaicin stock, Capsaicin Lambert, then ours per scene. Capsaicin's numbers are the mean of its own per-frame GPU timestamps after the first 32 frames (16 on Sponza). Ours is `pt-megakernel` `ms_per_spp` from `matrix.ts` (wall time of the timed render, in Chrome / D3D12). Both renderers run the scene's `maxDepth` without Russian roulette (Cornell 32; Sponza 8 with roulette from about depth 4 in both (Capsaicin rolls when bounce > `reference_pt_min_rr_bounces`, so the start may differ by one vertex)).
 
-| scene | renderer | film | samples / frame | GPU ms / frame (throttled) | ms / spp (throttled) |
+Caveat: this run did NOT hold the shared bench lock (`gi/tools/reference/bench-lock.ts`), and the gi session reported the card at 89 °C and 600-900 MHz during our Sponza runs. The after-run clocks agree: 247-1612 MHz on Sponza, 1942-2040 MHz on Cornell. So Cornell is a usable best-effort row; the Sponza rows are thermally limited and not a ratio to quote.
+
+| scene | renderer | film | ms / spp, round 1 | ms / spp, round 2 | ours ÷ Capsaicin (Lambert) |
 |---|---|---|---|---|---|
-| cornell | ref PT stock | 512² | 16 | 245.7 | 15.4 |
-| cornell | ref PT lambert | 512² | 16 | 163.0 | 10.2 |
-| sponza-white | ref PT stock | 1280×720 | 16 | 672.7 | 42.0 |
-| sponza-white | ref PT lambert | 1280×720 | 16 | 1164.2 | 72.8 |
-| sponza-white | GI-1.2 total pass | 1280×720 | 1 | 24.1 (min 12.3, max 35.1) | |
-| sponza-white | visibility buffer | 1280×720 | 1 | 6.6 | |
+| cornell | Capsaicin ref PT, Lambert | 512² | 2.26 (frames 1.95-2.46) | 2.40 (1.99-2.73) | |
+| cornell | Capsaicin ref PT, stock | 512² | 3.23 | 3.19 | |
+| cornell | ours, pt-megakernel | 512² | 16.4 | 22.2 | **7.3x / 9.3x** |
+| sponza-white | Capsaicin ref PT, Lambert | 1280×720 | 6.0 (fastest frame 3.3) | 7.5 (3.3) | thermally limited |
+| sponza-white | Capsaicin ref PT, stock | 1280×720 | 6.5 (3.5) | 8.7 (3.9) | thermally limited |
+| sponza-white | ours, pt-megakernel | 1280×720 | 109 | 144 | ~18-19x, thermally limited |
 
-These are single captured frames, except the GI-1.2 rows, which average 400 frames. Two of them run against the expected direction (Sponza Lambert slower than stock, Cornell stock slower than Lambert), and those rows were taken minutes apart at different temperatures. This is the clock wandering, not the integrator. Equal-time numbers against ours wait for the quiet pass (TASKS P0.31a): a cool card, no foreign GPU processes, paired runs on one boot, `bench-lock.ts` around both.
+| GI-1.2, sponza-white 1280×720, 500 frames after 100 warm-up | round 1 | round 2 |
+|---|---|---|
+| GI-1.2 passes (ms / frame, min-max) | 3.94 (3.40-4.75) | 3.99 (3.37-4.76) |
+| visibility buffer | 1.05 | 1.07 |
+
+Reading: on Cornell, Capsaicin's hardware ray tracing (DXR) runs the same Lambert integrator 7-9x faster per sample than our WebGPU software-BVH megakernel on the same GPU. The two rounds of ours differ by 35%: the card heats within a run, so quote the range, not a single value.
+
+Still open (TASKS P0.31a): a quiet pass with every run under the shared bench lock, a cool card per run, and one repeat per round. Sponza needs a shorter render (or a pause between frames), so the clock stays up for both renderers.
+
+The first attempt (2026-12-17, 307 MHz at 89-97 °C, other projects' jobs on the card) read 5-20x slower than these; its numbers are dropped.
 
 ## Not done
 
