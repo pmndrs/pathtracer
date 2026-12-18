@@ -33,22 +33,6 @@ function meanRGB(img: Image): number[] {
   return m;
 }
 
-/**
- * Grow the NaN (no closed form: the camera sees the emitter) region of an expected image by `r` pixels: Capsaicin's
- * emitter is two-sided, and the box-filtered silhouette pixels mix plane and emitter.
- */
-export function dilateNaN(e: Float32Array, w: number, h: number, r: number): Float32Array {
-  const out = e.slice();
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (!Number.isNaN(e[(y * w + x) * 3 + 1]!)) continue;
-    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      const xx = x + dx, yy = y + dy;
-      if (xx >= 0 && yy >= 0 && xx < w && yy < h) out.fill(NaN, (yy * w + xx) * 3, (yy * w + xx) * 3 + 3);
-    }
-  }
-  return out;
-}
-
 export function main(argv: string[]): string {
   const arg = (k: string) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   const scenes = (arg('--scenes') ?? 'quad-light,furnace-diffuse,furnace-conductor,cornell,sponza-white').split(',');
@@ -80,8 +64,8 @@ export function main(argv: string[]): string {
         analytic = `expect ${e[0]}: mean ${u.mean.map((v) => f(v, 5)).join(' ')} (${f(u.mean[1]! / e[1]! - 1, 3)}), max px dev ${f(u.maxDeviation, 3)}`;
       } else if (name === 'quad-light') {
         const raw = quadLightAnalyticImage(scene);
-        const r = checkMaskedImage(img, dilateNaN(raw, img.width, img.height, 2), 0.005);
-        analytic = `closed form (emitter mask +2 px): mean ${f(r.meanTest, 5)} vs ${f(r.meanExpected, 5)} (${f(r.meanTest / r.meanExpected - 1, 3)}), mean px dev ${f(r.meanRelDev, 3)}, max ${f(r.maxRelDev, 3)}`;
+        const r = checkMaskedImage(img, raw, 0.005);
+        analytic = `closed form: mean ${f(r.meanTest, 5)} vs ${f(r.meanExpected, 5)} (${f(r.meanTest / r.meanExpected - 1, 3)}), mean px dev ${f(r.meanRelDev, 3)}, max ${f(r.maxRelDev, 3)}`;
       }
       if (refImg && ref && ref.id !== id) {
         const m = compareImages(img, refImg);

@@ -1,0 +1,374 @@
+{
+  "scene": "sponza-white",
+  "renderer": "capsaicin-gi1-timed-r1",
+  "version": "Capsaicin v1.3 914b915",
+  "spp": null,
+  "frames": 600,
+  "seconds": 6.91,
+  "command": "SceneViewer.exe --width 1280 --height 720 --load-external-scene <work>\\scene.yaml --start-camera-index 1 --start-renderer-index 0 --benchmark-mode --benchmark-frames 600 --benchmark-first-frame 100 --benchmark-capture-frames true --benchmark-capture-timings true --benchmark-suffix capsaicin-gi1-timed-r1 --dump-folder <work>\\dump-capsaicin-gi1-timed-r1",
+  "settings": {
+    "renderer": "GI-1.2",
+    "maxDepth": 8,
+    "rrStartDepth": 4,
+    "samplesPerFrame": 16,
+    "film": {
+      "width": 1280,
+      "height": 720,
+      "filter": "box"
+    },
+    "sampler": "Capsaicin stratified (frame index x spf + sample)",
+    "filter": "box 0.5 (uniform jitter in the pixel)",
+    "output": "exr-f16 (Color AOV)",
+    "options": [],
+    "envDecoded": [
+      2,
+      2.296875,
+      3
+    ]
+  },
+  "timings": {
+    "passes": {
+      "LightBuilder": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "BlueNoiseSampler": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "StratifiedSampler": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "BrdfLut": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "PrefilterIBL": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "RandomNumberGenerator": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "LightSamplerGridStream": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "Visibility buffer": {
+        "avg": 1.053,
+        "min": 0.822,
+        "max": 1.383
+      },
+      "Visibility buffer / VisibilityBufferPass1": {
+        "avg": 0.945,
+        "min": 0.731,
+        "max": 1.251
+      },
+      "SSGI": {
+        "avg": 0.318,
+        "min": 0.264,
+        "max": 0.403
+      },
+      "SSGI / Main": {
+        "avg": 0.318,
+        "min": 0.264,
+        "max": 0.403
+      },
+      "GI-1.2": {
+        "avg": 3.943,
+        "min": 3.4,
+        "max": 4.751
+      },
+      "GI-1.2 / PurgeRadianceCache": {
+        "avg": 0.023,
+        "min": 0.02,
+        "max": 0.025
+      },
+      "GI-1.2 / ReprojectScreenProbes": {
+        "avg": 0.211,
+        "min": 0.173,
+        "max": 0.269
+      },
+      "GI-1.2 / LookupScreenProbes": {
+        "avg": 0.035,
+        "min": 0.029,
+        "max": 0.042
+      },
+      "GI-1.2 / SpawnScreenProbes": {
+        "avg": 0.025,
+        "min": 0.021,
+        "max": 0.031
+      },
+      "GI-1.2 / PatchScreenProbes": {
+        "avg": 0.01,
+        "min": 0.003,
+        "max": 0.012
+      },
+      "GI-1.2 / SampleScreenProbes": {
+        "avg": 0.299,
+        "min": 0.222,
+        "max": 0.399
+      },
+      "GI-1.2 / PopulateScreenProbesCells": {
+        "avg": 0.24,
+        "min": 0.194,
+        "max": 0.308
+      },
+      "GI-1.2 / PopulateMultibounceCells": {
+        "avg": 0.224,
+        "min": 0.191,
+        "max": 0.272
+      },
+      "GI-1.2 / CalculateLightSamplerBounds": {
+        "avg": 0.028,
+        "min": 0.024,
+        "max": 0.032
+      },
+      "GI-1.2 / CalculateLightSamplerConfiguration": {
+        "avg": 0.016,
+        "min": 0.014,
+        "max": 0.019
+      },
+      "GI-1.2 / BuildLightSampler": {
+        "avg": 0.009,
+        "min": 0.007,
+        "max": 0.01
+      },
+      "GI-1.2 / GenerateReservoirs": {
+        "avg": 0.126,
+        "min": 0.116,
+        "max": 0.138
+      },
+      "GI-1.2 / GenerateMultibounceReservoirs": {
+        "avg": 0.073,
+        "min": 0.066,
+        "max": 0.081
+      },
+      "GI-1.2 / PopulateRadianceCache": {
+        "avg": 0.284,
+        "min": 0.257,
+        "max": 0.324
+      },
+      "GI-1.2 / UpdateRadianceCache": {
+        "avg": 0.553,
+        "min": 0.546,
+        "max": 0.556
+      },
+      "GI-1.2 / UpdateMultibounceCells": {
+        "avg": 0.089,
+        "min": 0.07,
+        "max": 0.116
+      },
+      "GI-1.2 / ResolveCells": {
+        "avg": 0.169,
+        "min": 0.132,
+        "max": 0.225
+      },
+      "GI-1.2 / BlendScreenProbes": {
+        "avg": 0.11,
+        "min": 0.099,
+        "max": 0.124
+      },
+      "GI-1.2 / ReorderScreenProbes": {
+        "avg": 0.024,
+        "min": 0.02,
+        "max": 0.029
+      },
+      "GI-1.2 / FilterProbeMask": {
+        "avg": 0.028,
+        "min": 0.024,
+        "max": 0.035
+      },
+      "GI-1.2 / FilterScreenProbes": {
+        "avg": 0.205,
+        "min": 0.163,
+        "max": 0.266
+      },
+      "GI-1.2 / ProjectScreenProbes": {
+        "avg": 0.053,
+        "min": 0.041,
+        "max": 0.065
+      },
+      "GI-1.2 / InterpolateScreenProbes": {
+        "avg": 0.412,
+        "min": 0.316,
+        "max": 0.55
+      },
+      "GI-1.2 / TraceReflections": {
+        "avg": 0.005,
+        "min": 0.004,
+        "max": 0.005
+      },
+      "GI-1.2 / MarkFireflies": {
+        "avg": 0.014,
+        "min": 0.014,
+        "max": 0.015
+      },
+      "GI-1.2 / CleanupFireflies": {
+        "avg": 0.015,
+        "min": 0.013,
+        "max": 0.018
+      },
+      "GI-1.2 / ResolveReflections Atrous First": {
+        "avg": 0.026,
+        "min": 0.026,
+        "max": 0.029
+      },
+      "GI-1.2 / ResolveReflections Atrous 1": {
+        "avg": 0.033,
+        "min": 0.031,
+        "max": 0.035
+      },
+      "GI-1.2 / ResolveReflections Atrous 2": {
+        "avg": 0.032,
+        "min": 0.03,
+        "max": 0.034
+      },
+      "GI-1.2 / ResolveReflections Atrous Last": {
+        "avg": 0.031,
+        "min": 0.026,
+        "max": 0.038
+      },
+      "GI-1.2 / ReprojectReflections": {
+        "avg": 0.044,
+        "min": 0.036,
+        "max": 0.05
+      },
+      "GI-1.2 / ReprojectGI": {
+        "avg": 0.245,
+        "min": 0.199,
+        "max": 0.312
+      },
+      "GI-1.2 / FilterGI": {
+        "avg": 0.141,
+        "min": 0.121,
+        "max": 0.17
+      },
+      "GI-1.2 / ResolveGI1": {
+        "avg": 0.106,
+        "min": 0.102,
+        "max": 0.116
+      },
+      "Atmosphere": {
+        "avg": 0,
+        "min": 0,
+        "max": 0
+      },
+      "Skybox": {
+        "avg": 0.003,
+        "min": 0.002,
+        "max": 0.004
+      },
+      "Skybox / DrawSkybox": {
+        "avg": 0.003,
+        "min": 0.002,
+        "max": 0.004
+      },
+      "Combine": {
+        "avg": 0.044,
+        "min": 0.041,
+        "max": 0.054
+      },
+      "FSR": {
+        "avg": 0.864,
+        "min": 0.707,
+        "max": 1.093
+      },
+      "FSR / Update Exposure": {
+        "avg": 0.003,
+        "min": 0.003,
+        "max": 0.004
+      },
+      "FSR / FSR": {
+        "avg": 0.86,
+        "min": 0.704,
+        "max": 1.089
+      },
+      "Auto Exposure": {
+        "avg": 0.04,
+        "min": 0.033,
+        "max": 0.048
+      },
+      "Auto Exposure / BuildHistogram": {
+        "avg": 0.032,
+        "min": 0.026,
+        "max": 0.039
+      },
+      "Auto Exposure / AutoExposure": {
+        "avg": 0.004,
+        "min": 0.003,
+        "max": 0.005
+      },
+      "Auto Exposure / AutoExposureCopyBack": {
+        "avg": 0.003,
+        "min": 0.002,
+        "max": 0.004
+      },
+      "Bloom": {
+        "avg": 0.07,
+        "min": 0.059,
+        "max": 0.086
+      },
+      "Bloom / Bloom Blur": {
+        "avg": 0.037,
+        "min": 0.03,
+        "max": 0.046
+      },
+      "Bloom / Bloom Combine": {
+        "avg": 0.032,
+        "min": 0.028,
+        "max": 0.039
+      },
+      "Tone mapping": {
+        "avg": 0.085,
+        "min": 0.069,
+        "max": 0.108
+      },
+      "Tone mapping / ToneMap": {
+        "avg": 0.085,
+        "min": 0.069,
+        "max": 0.108
+      },
+      "Lens": {
+        "avg": 0.031,
+        "min": 0.027,
+        "max": 0.037
+      },
+      "Lens / Lens": {
+        "avg": 0.031,
+        "min": 0.027,
+        "max": 0.036
+      }
+    },
+    "captured": 500
+  },
+  "approximations": [
+    "diffuse: baseColor = reflectance, metallic 0, roughness 1, KHR_materials_specular specularFactor 0 to remove the default 4% dielectric lobe (a viewer without that extension adds a weak specular lobe).",
+    "directional light: irradiance mapped to KHR_lights_punctual intensity (lux) 1:1; angularRadius dropped (delta light).",
+    "environment (uniform) is not representable in glTF: stored in asset.extras / scene extras only; the web adapter must set it up (uniform colour or HDRI file) separately.",
+    "camera: yfov/aspect map exactly; film size, box filter, maxDepth and spp are renderer settings carried only in extras.",
+    "capsaicin: directional intensity x683 (gfx reads glTF lux and divides by 683; our export writes W/m2 1:1).",
+    "capsaicin: uniform sky stored as RGBE 2, 2.296875, 3 (requested 2, 2.3, 3; rel 0.00e+0, -1.36e-3, 0.00e+0).",
+    "capsaicin: the environment is resampled into a cubemap sized to the render (constant here, so exact)."
+  ],
+  "host": {
+    "hostname": "ZEPH-3060",
+    "platform": "win32 10.0.26300",
+    "gpuBefore": {
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 63, 210 MHz, 405 MHz, 12.93 W"
+    },
+    "gpuAfter": {
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 87, 900 MHz, 7151 MHz, 75.30 W"
+    }
+  },
+  "date": "2026-12-17T23:54:39.850Z"
+}

@@ -95,19 +95,85 @@ export function writeGlb(g: Glb): Uint8Array {
 }
 
 /**
- * One-sided emitters: Capsaicin emits from both faces, and the usual fix (a black twin just behind the emitter, as for
- * tgpt) does not work here: with ANY extra non-emissive mesh in the quad-light glb (even 5 m away) Capsaicin v1.3's
- * area-light NEE read about half the closed form (2026-12-18). So the back face stays emissive and comparisons mask
- * the pixels that see the emitter (capsaicin-compare.ts dilates the closed-form mask by 2 px).
+ * One-sided emitters (V971): Capsaicin emits from both faces of an emissive mesh, ours from the front only. Like the tgpt
+ * adapter, the driver adds a black twin of every one-sided emitter `TWIN_OFFSET` metres behind it (positions moved along
+ * -normal, own accessors). Default 5e-5 m: inside Cornell's 1e-4 m lamp-ceiling gap. `CAPSAICIN_TWIN=<m>` overrides it
+ * (`0` = no twin) and `CAPSAICIN_TWIN_FIRST=1` puts the twin's node first in the scene; an override prepares into its own
+ * work directory (`<scene>-twin<m>[-first]`). Checked on quad-light (P0.31b): with or without the twin, NEE-only,
+ * BSDF-only and twin-first all read the closed form to -0.04%; the twin removes the glowing back face.
  */
-function oneSidedNote(scene: SceneDesc): string[] {
+export const TWIN_DEFAULT = 5e-5;
+export const TWIN_OFFSET = process.env.CAPSAICIN_TWIN !== undefined ? Number(process.env.CAPSAICIN_TWIN) : TWIN_DEFAULT;
+export const TWIN_FIRST = process.env.CAPSAICIN_TWIN_FIRST === '1';
+export function twinSuffix(): string {
+  return process.env.CAPSAICIN_TWIN !== undefined || TWIN_FIRST ? `-twin${TWIN_OFFSET}${TWIN_FIRST ? '-first' : ''}` : '';
+}
+
+function addEmitterTwins(g: Glb, scene: SceneDesc, offset: number, first: boolean): string[] {
   const oneSided = scene.meshes.filter((m) => m.emission && !m.twoSided).map((m) => m.name);
-  return oneSided.length ? [`capsaicin: one-sided emitter(s) ${oneSided.join(', ')} emit from both faces (no twin: see capsaicin.ts); pixels that see the back are excluded from closed-form checks.`] : [];
+  if (oneSided.length === 0 || !g.bin) return [];
+  const j = g.json;
+  const chunks: Uint8Array[] = [g.bin];
+  let size = g.bin.length;
+  const view = (acc: number, bytesPer: number): Uint8Array => {
+    const a = j.accessors[acc];
+    const bv = j.bufferViews[a.bufferView];
+    if (bv.byteStride && bv.byteStride !== bytesPer * (a.type === 'VEC3' ? 3 : 1)) throw new Error('capsaicin twin: strided accessor');
+    const off = (bv.byteOffset ?? 0) + (a.byteOffset ?? 0);
+    // Copy: g.bin may be a Node Buffer, whose slice() is a VIEW into a shared pool (its .buffer is the whole pool).
+    return Uint8Array.prototype.slice.call(g.bin!, off, off + a.count * bytesPer * (a.type === 'VEC3' ? 3 : 1));
+  };
+  const add = (bytes: Uint8Array, accessor: Record<string, unknown>): number => {
+    const padded = new Uint8Array((bytes.length + 3) & ~3); padded.set(bytes);
+    j.bufferViews.push({ buffer: 0, byteOffset: size, byteLength: bytes.length });
+    chunks.push(padded); size += padded.length;
+    j.accessors.push({ ...accessor, bufferView: j.bufferViews.length - 1, byteOffset: 0 });
+    return j.accessors.length - 1;
+  };
+  j.materials.push({ name: 'capsaicin-emitter-back', pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 }, doubleSided: true });
+  const black = j.materials.length - 1;
+  for (const name of oneSided) {
+    const mi = (j.meshes as { name: string }[]).findIndex((m) => m.name === name);
+    if (mi < 0) throw new Error(`capsaicin twin: no glb mesh named ${name}`);
+    const prims = j.meshes[mi].primitives.map((pr: { attributes: { POSITION: number; NORMAL: number }; indices: number }) => {
+      const pos = new Float32Array(view(pr.attributes.POSITION, 4).buffer);
+      const nrm = new Float32Array(view(pr.attributes.NORMAL, 4).buffer);
+      const out = new Float32Array(pos.length);
+      const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < pos.length; i++) {
+        out[i] = pos[i]! - nrm[i]! * offset;
+        min[i % 3] = Math.min(min[i % 3]!, out[i]!); max[i % 3] = Math.max(max[i % 3]!, out[i]!);
+      }
+      const ia = j.accessors[pr.indices];
+      const isz = ia.componentType === 5125 ? 4 : ia.componentType === 5123 ? 2 : 1;
+      return {
+        attributes: {
+          POSITION: add(new Uint8Array(out.buffer), { componentType: 5126, count: out.length / 3, type: 'VEC3', min, max }),
+          NORMAL: add(new Uint8Array(nrm.buffer), { componentType: 5126, count: nrm.length / 3, type: 'VEC3' }),
+        },
+        indices: add(view(pr.indices, isz), { componentType: ia.componentType, count: ia.count, type: 'SCALAR' }),
+        material: black,
+      };
+    });
+    j.meshes.push({ name: `${name}-capsaicin-back`, primitives: prims });
+    const node = (j.nodes as { mesh?: number; matrix?: number[] }[]).find((n) => n.mesh === mi)!;
+    j.nodes.push({ name: `${name}-capsaicin-back`, mesh: j.meshes.length - 1, ...(node.matrix ? { matrix: node.matrix } : {}) });
+    const roots = j.scenes[j.scene ?? 0].nodes as number[];
+    if (first) roots.unshift(j.nodes.length - 1); else roots.push(j.nodes.length - 1);
+  }
+  const bin = new Uint8Array(size);
+  let o = 0;
+  for (const c of chunks) { bin.set(c, o); o += c.length; }
+  g.bin = bin;
+  j.buffers[0].byteLength = size;
+  return [`capsaicin: one-sided emitter(s) ${oneSided.join(', ')} get a black twin ${offset} m behind${first ? ' (node first)' : ''} (Capsaicin emits from both faces; V971).`];
 }
 
 /** Changes our web export needs before Capsaicin reads it; each returns the approximation note it implies. */
 export function patchForCapsaicin(g: Glb, scene: SceneDesc): string[] {
-  const notes: string[] = oneSidedNote(scene);
+  const oneSided = scene.meshes.filter((m) => m.emission && !m.twoSided).map((m) => m.name);
+  const notes: string[] = TWIN_OFFSET > 0 ? addEmitterTwins(g, scene, TWIN_OFFSET, TWIN_FIRST)
+    : oneSided.length ? [`capsaicin: one-sided emitter(s) ${oneSided.join(', ')} emit from both faces (CAPSAICIN_TWIN=0).`] : [];
   const lights = g.json.extensions?.KHR_lights_punctual?.lights as { type: string; intensity: number }[] | undefined;
   for (const l of lights ?? []) {
     if (l.type === 'directional') {
@@ -161,7 +227,7 @@ function webGlb(scene: string): string {
 export function prepare(name: string): Prepared {
   const scene = allScenes.find((s) => s.name === name);
   if (!scene) throw new Error(`unknown scene ${name}`);
-  const dir = join(WORK, name);
+  const dir = join(WORK, name + twinSuffix());
   mkdirSync(dir, { recursive: true });
   const g = readGlb(readFileSync(webGlb(name)));
   const notes = patchForCapsaicin(g, scene);

@@ -4,7 +4,7 @@
   "version": "Capsaicin v1.3 914b915",
   "spp": 4096,
   "frames": 256,
-  "seconds": 52.58,
+  "seconds": 58.1,
   "command": "SceneViewer.exe --width 512 --height 512 --load-external-scene <work>\\scene.yaml --start-camera-index 1 --start-environment-map-index 0 --start-renderer-index 1 --benchmark-mode --benchmark-frames 256 --benchmark-capture-frames true --benchmark-capture-timings true --benchmark-suffix capsaicin-lambert --dump-folder <work>\\dump-capsaicin-lambert --render-options reference_pt_bounce_count=32 reference_pt_min_rr_bounces=32 reference_pt_sample_count=16 reference_pt_disable_specular_materials=true",
   "settings": {
     "renderer": "Reference Path Tracer",
@@ -45,14 +45,14 @@
         "max": 0
       },
       "LightSamplerSwitcher": {
-        "avg": 0.046,
-        "min": 0.046,
-        "max": 0.046
+        "avg": 0.064,
+        "min": 0.064,
+        "max": 0.064
       },
       "LightSamplerSwitcher / BuildLightSampler": {
-        "avg": 0.046,
-        "min": 0.046,
-        "max": 0.046
+        "avg": 0.064,
+        "min": 0.064,
+        "max": 0.064
       },
       "StratifiedSampler": {
         "avg": 0,
@@ -65,14 +65,14 @@
         "max": 0
       },
       "Reference Path Tracer": {
-        "avg": 163.044,
-        "min": 163.044,
-        "max": 163.044
+        "avg": 257.537,
+        "min": 257.537,
+        "max": 257.537
       },
       "Reference Path Tracer / ReferencePT": {
-        "avg": 163.044,
-        "min": 163.044,
-        "max": 163.044
+        "avg": 257.536,
+        "min": 257.536,
+        "max": 257.536
       },
       "Image Metrics": {
         "avg": 0.001,
@@ -80,19 +80,19 @@
         "max": 0.001
       },
       "Auto Exposure": {
+        "avg": 0.05,
+        "min": 0.05,
+        "max": 0.05
+      },
+      "Auto Exposure / BuildHistogram": {
         "avg": 0.026,
         "min": 0.026,
         "max": 0.026
       },
-      "Auto Exposure / BuildHistogram": {
-        "avg": 0.017,
-        "min": 0.017,
-        "max": 0.017
-      },
       "Auto Exposure / AutoExposure": {
-        "avg": 0.005,
-        "min": 0.005,
-        "max": 0.005
+        "avg": 0.007,
+        "min": 0.007,
+        "max": 0.007
       },
       "Auto Exposure / AutoExposureCopyBack": {
         "avg": 0.003,
@@ -100,34 +100,34 @@
         "max": 0.003
       },
       "Tone mapping": {
-        "avg": 0.047,
-        "min": 0.047,
-        "max": 0.047
+        "avg": 0.076,
+        "min": 0.076,
+        "max": 0.076
       },
       "Tone mapping / ToneMap": {
-        "avg": 0.046,
-        "min": 0.046,
-        "max": 0.046
+        "avg": 0.075,
+        "min": 0.075,
+        "max": 0.075
       },
       "Variance Estimate": {
-        "avg": 0.085,
-        "min": 0.085,
-        "max": 0.085
+        "avg": 0.084,
+        "min": 0.084,
+        "max": 0.084
       },
       "Variance Estimate / ComputeMean": {
-        "avg": 0.023,
-        "min": 0.023,
-        "max": 0.023
+        "avg": 0.036,
+        "min": 0.036,
+        "max": 0.036
       },
       "Variance Estimate / ComputeDistance": {
-        "avg": 0.025,
-        "min": 0.025,
-        "max": 0.025
+        "avg": 0.039,
+        "min": 0.039,
+        "max": 0.039
       },
       "Variance Estimate / ComputeDeviation": {
-        "avg": 0.003,
-        "min": 0.003,
-        "max": 0.003
+        "avg": 0.005,
+        "min": 0.005,
+        "max": 0.005
       }
     },
     "captured": 1
@@ -137,17 +137,17 @@
     "emission: emissiveFactor × KHR_materials_emissive_strength; glTF has no one-sided emitter, so emission faces are decided by the consumer (typically both sides of a doubleSided material). Radiance units are taken as W·sr⁻¹·m⁻² = glTF emissive nits scale.",
     "emission: one-sided emitters (default) become emissive on both faces of a doubleSided material where the consumer does not cull by facing.",
     "camera: yfov/aspect map exactly; film size, box filter, maxDepth and spp are renderer settings carried only in extras.",
-    "capsaicin: one-sided emitter(s) light emit from both faces (no twin: see capsaicin.ts); pixels that see the back are excluded from closed-form checks."
+    "capsaicin: one-sided emitter(s) light get a black twin 0.00005 m behind (Capsaicin emits from both faces; V971)."
   ],
   "host": {
     "hostname": "ZEPH-3060",
     "platform": "win32 10.0.26300",
     "gpuBefore": {
-      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 94, 307 MHz, 7151 MHz, 56.44 W"
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 87, 1882 MHz, 7151 MHz, 44.76 W"
     },
     "gpuAfter": {
-      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 89, 645 MHz, 7151 MHz, 43.50 W"
+      "nvidiaSmi": "NVIDIA GeForce RTX 3060 Laptop GPU, 592.00, 88, 307 MHz, 7151 MHz, 36.67 W"
     }
   },
-  "date": "2026-12-17T21:03:36.304Z"
+  "date": "2026-12-18T03:30:22.888Z"
 }
