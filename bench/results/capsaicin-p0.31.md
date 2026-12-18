@@ -72,7 +72,17 @@ Caveat: this run did NOT hold the shared bench lock (`gi/tools/reference/bench-l
 
 Reading: on Cornell, Capsaicin's hardware ray tracing (DXR) runs the same Lambert integrator 7-9x faster per sample than our WebGPU software-BVH megakernel on the same GPU. The two rounds of ours differ by 35%: the card heats within a run, so quote the range, not a single value.
 
-Still open (TASKS P0.31a): a quiet pass with every run under the shared bench lock, a cool card per run, and one repeat per round. Sponza needs a shorter render (or a pause between frames), so the clock stays up for both renderers.
+### Sponza second pass (2026-12-18 12:42-12:49, under the bench lock)
+
+Three rounds with rotating order, each run in its own `bench-lock.ts` hold. Every run started at 67-69 °C (the lock's < 70 °C gate). Renders were short: Capsaicin 256 spp = 16 frames, mean of frames 4-16, about 1 s of GPU; ours 128 spp, about 20 s. The lock marked all nine runs INVALID: 67-97% of loaded samples were thermally throttled, with a median SM clock under load of 440-860 MHz for Capsaicin and 360-490 MHz for ours (a cool card runs about 2 GHz). This laptop does not hold its clock on Sponza at the temperatures it idles at here; waiting for a colder start was tried and dropped (it takes hours and would change little).
+
+| round | Capsaicin Lambert ms / spp | Capsaicin stock ms / spp | ours ms / spp | ours ÷ Capsaicin Lambert |
+|---|---|---|---|---|
+| 1 | 3.09 | 3.15 | 146 | 47x |
+| 2 | 3.02 | 3.25 | 172 | 57x |
+| 3 | 3.02 | 3.63 | 180 | 60x |
+
+**Best-effort reading for Sponza-white:** ours is about 18-60x slower per sample than Capsaicin's DXR path tracer on this GPU. Capsaicin's short renders ran at higher clocks than our 20 s ones (it heats less in 1 s), so the 47-60x of the second pass overstates the gap. The ~18x of the first pass compares longer, equally hot renders. Neither is a quiet number. Cornell (7-9x, clocks near 2 GHz) is the trustworthy ratio. Sponza's larger gap is plausible: a scene of 262k triangles needs a deeper software BVH walk, where Capsaicin's hardware traversal gains most.
 
 The first attempt (2026-12-17, 307 MHz at 89-97 °C, other projects' jobs on the card) read 5-20x slower than these; its numbers are dropped.
 
