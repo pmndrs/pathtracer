@@ -68,3 +68,36 @@ SM clock median 1430 MHz. The chain is 3.4-4x over 16.7 ms; throttling explains 
 
 - AW4 (competitors): needs the Mac's `bench/references/**` PFMs.
 - Capsaicin timing (P0.31a): optional since #203.
+
+## AW4: W13a competitors, scored against Capsaicin (afternoon)
+
+Reference: Capsaicin v1.3 reference path tracer with the Lambert patch (`capsaicin-lambert`, #197 / #202: matches pbrt and Mitsuba),
+4096 spp on both scenes (Cornell from the Capsaicin worktree, Sponza rendered here in 84 s). The Mac's pbrt / Mitsuba PFMs are not on this
+machine. With one reference renderer there is no reference-noise floor (`floor 0`, "floor-corrected" columns empty); the Capsaicin images carry
+their own 4096 spp noise. Command as in QUIET-PASS AW4 (`--name p3-gate-3060-caps`, `--load-wait 30`), each scene under the gi lock;
+`node bench/adapters/baseline.ts --report p3-gate-3060-caps --ref capsaicin-lambert` (full table: `aw4-baseline.md`; its column header says
+"Mitsuba" for whatever `--ref` is).
+
+The card throttled much harder than in the morning: SM median under load 472 MHz on Cornell and 390 MHz on Sponza (D48: these are the results,
+but they are 3-5x slower than this morning's clocks, so compare renderers with each other, not with earlier tables).
+
+| scene | renderer | ms/spp | time to relMSE 1e-2 | time to relMSE 1e-3 | mean vs Capsaicin |
+|---|---|---|---|---|---|
+| cornell | tgpt-wavefront | 46.9 | 304 ms | 5.5 s | 1.0000 |
+| cornell | tgpt-megakernel | 34.8 | 583 ms | 4.8 s | 0.9999 |
+| cornell | mutracer | 13.1 | 216 ms | **1.1 s** | 0.9994 |
+| cornell | pt-auto | 34.3 | 561 ms | 1.8 s | 0.9999 |
+| cornell | pt-megakernel | 56.0 | 464 ms | 1.9 s | 0.9999 |
+| sponza-white | tgpt-wavefront (1 of 3 runs) | 602 | 5.0 min | ~47.5 min (extrap.) | 1.0003 |
+| sponza-white | tgpt-megakernel | - | all 3 runs hit the 600 s page timeout | - | - |
+| sponza-white | mutracer | 337 | ~5.9 min | ~106 min (extrap.) | 1.0001 |
+| sponza-white | pt-auto | 215 | **~2.8 min** | **~41 min** (extrap.) | 1.0008 |
+| sponza-white | pt-megakernel | 246 | ~3.4 min | ~53 min (extrap.) | 1.0008 |
+
+- **Sponza: ours is first.** `pt-auto` reaches relMSE 1e-2 2.1x sooner than mutracer and 1.8x sooner than tgpt-wavefront, and 1e-3 (extrapolated)
+  2.6x / 1.15x sooner. tgpt-megakernel did not finish a single run inside the runner's 10 min page limit at 390 MHz.
+- **Cornell: mutracer is first** at 1e-3 (1.1 s vs ours 1.8 s), as on 2026-12-15. Ours runs WITHOUT Russian roulette on Tier 0 (32 bounces, mean
+  path 5.7 vertices) while mutracer always uses it (CLAUDE.md trap, P0.31 timing); that per-sample cost difference is most of the gap. Ours has
+  the lowest error per sample (relMSE 7.1e-5 at 1024 spp vs 1.4e-4 for mutracer and tgpt). The P3 gate ("faster time-to-equal-quality than every
+  web competitor on every Tier 2 scene") is about Sponza, where it holds on the 3060.
+- Every renderer's mean agrees with Capsaicin to 0.1% (Sponza block means within 2.6-4.8%: reference noise), so the reference is fit to score.
