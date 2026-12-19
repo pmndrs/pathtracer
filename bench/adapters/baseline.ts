@@ -319,7 +319,8 @@ export function toMarkdown(cells: readonly CellAnalysis[], targets: readonly num
   const head = ['scene', 'renderer', 'ms/spp (min..max)', 'fit k', ...targets.map((t) => `time to relMSE ${sci(t)}`), ...targets.map((t) => `floor-corrected ${sci(t)}`), 'relMSE@final (Mitsuba / pbrt)', 'corrected@final (Mitsuba / pbrt)'];
   out.push(`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`);
   for (const c of cells) {
-    const last = c.rows[c.rows.length - 1]!;
+    const last = c.rows[c.rows.length - 1];
+    if (!last) { out.push(`| ${c.scene} | ${c.renderer} | no snapshots (every run of the cell failed) |`); continue; }
     out.push(
       `| ${c.scene} | ${c.renderer}${c.emitters !== 'default' ? ` (${c.emitters})` : ''} | ${c.msPerSpp.median.toFixed(c.msPerSpp.median < 10 ? 2 : 1)} (${c.msPerSpp.min.toFixed(1)}..${c.msPerSpp.max.toFixed(1)}) | ${c.fitMitsuba ? c.fitMitsuba.k.toFixed(2) : '-'} | ${c.targetsMitsuba.map(fmtTarget).join(' | ')} | ${(c.targetsMitsubaCorr.length ? c.targetsMitsubaCorr : targets.map(() => ({ target: 0, kind: 'not-reached' as const }))).map(fmtTarget).join(' | ')} | ${sci(last.relMseMitsuba)} / ${sci(last.relMsePbrt)} @${last.spp} spp | ${sci(last.relMseMitsubaCorr)} / ${sci(last.relMsePbrtCorr)} |`,
     );
