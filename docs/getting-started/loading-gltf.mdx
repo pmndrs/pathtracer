@@ -49,6 +49,10 @@ const input = await loadGltf(url, {
 
 Pass only what the files you load need. A file that **requires** an extension without its decoder is refused with an error that names the option; a file that merely lists it (`extensionsUsed`) is read from its uncompressed fallback data, and `notes` says so. Decoded geometry is rewritten to plain glTF before the loader reads it, so everything below applies unchanged. KTX2 images are transcoded to RGBA8 (level 0): Basis is lossy, so the texels differ from the PNG a model also ships by 33-52 dB PSNR on the Khronos CarConcept.
 
+`EXT_texture_avif` needs no decoder in a browser: AVIF images go to the default decoder (`createImageBitmap`). Pass `decoders.avif` (any `(bytes) => { width, height, data }` RGBA8 decoder) to decode them yourself; outside a browser you must, or load with `textures: false`. A file that requires AVIF and finds nothing to decode it throws instead of loading untextured.
+
+`EXT_mesh_gpu_instancing` (a node that places one mesh many times through `TRANSLATION` / `ROTATION` / `SCALE` accessors) is read as it stands: every copy is written out by default, and becomes an instance with `instancing: 'keep'`. Keep it for foliage and other meshes with thousands of copies; a building with a few hundred overlapping copies usually traces faster baked.
+
 ## What it returns
 
 A complete input for `buildSceneCopy` / `buildGpuScene`, plus:
