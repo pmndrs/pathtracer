@@ -167,3 +167,105 @@ describe('glTF instancing (S8)', () => {
     expect(copy.bounds.min.map((v) => +v.toFixed(4))).toEqual(baked.bounds.min.map((v) => +v.toFixed(4)));
   });
 });
+
+/** Appends an accessor (float32, or int16 normalised for `quantised`) to a scene's buffer and returns its index. */
+function addAccessor(scene: { json: GltfJson; bin: Uint8Array }, values: number[], type: 'VEC3' | 'VEC4', quantised = false): number {
+  const data = quantised ? new Uint8Array(Int16Array.from(values.map((v) => Math.round(v * 32767))).buffer) : new Uint8Array(new Float32Array(values).buffer);
+  const offset = (scene.bin.byteLength + 3) & ~3;
+  const grown = new Uint8Array(offset + data.byteLength);
+  grown.set(scene.bin);
+  grown.set(data, offset);
+  scene.bin = grown;
+  scene.json.buffers![0]!.byteLength = grown.byteLength;
+  scene.json.bufferViews!.push({ buffer: 0, byteOffset: offset, byteLength: data.byteLength });
+  scene.json.accessors!.push({ bufferView: scene.json.bufferViews!.length - 1, componentType: quantised ? 5122 : 5126, count: values.length / (type === 'VEC3' ? 3 : 4), type, ...(quantised ? { normalized: true } : {}) });
+  return scene.json.accessors!.length - 1;
+}
+
+describe('EXT_mesh_gpu_instancing', () => {
+  // Three copies under a rotated, translated parent: plain, rotated + non-uniformly scaled, and mirrored.
+  const T = [[0, 0, 0], [2, 0, 1], [-3, 4, 0]], R = [[0, 0, 0, 1], [0, s2, 0, s2], [s2, 0, 0, s2]], S = [[1, 1, 1], [1, 2, 0.5], [-1, 1, 1]];
+  const PARENT = { translation: [1, 2, 3], rotation: [0, 0, s2, s2] };
+  /** The same placement written as plain child nodes: what the extension must be equal to. */
+  const explicit = sceneJson([{ ...PARENT, children: [1, 2, 3] }, ...T.map((t, i) => ({ mesh: 0, translation: t, rotation: R[i]!, scale: S[i]! })), { mesh: 1, translation: [9, 9, 9] }]);
+  function gpuScene(quantisedRotation = false, attributes: ('TRANSLATION' | 'ROTATION' | 'SCALE')[] = ['TRANSLATION', 'ROTATION', 'SCALE']): { json: GltfJson; bin: Uint8Array } {
+    const scene = sceneJson([{ ...PARENT, mesh: 0 }, { mesh: 1, translation: [9, 9, 9] }]);
+    const a: Record<string, number> = {};
+    if (attributes.includes('TRANSLATION')) a['TRANSLATION'] = addAccessor(scene, T.flat(), 'VEC3');
+    if (attributes.includes('ROTATION')) a['ROTATION'] = addAccessor(scene, R.flat(), 'VEC4', quantisedRotation);
+    if (attributes.includes('SCALE')) a['SCALE'] = addAccessor(scene, S.flat(), 'VEC3');
+    scene.json.nodes![0]!.extensions = { EXT_mesh_gpu_instancing: { attributes: a } };
+    scene.json.extensionsUsed = ['EXT_mesh_gpu_instancing'];
+    scene.json.extensionsRequired = ['EXT_mesh_gpu_instancing'];
+    return scene;
+  }
+  const allRows = (s: ReturnType<typeof gltfSceneFromJson>): Row[] => [
+    ...s.groups.flatMap((g) => rows(g.mesh)),
+    ...s.instanced.flatMap((i) => i.instances.flatMap((n) => rows(i.geometry, n.objectToWorld))),
+  ].sort();
+
+  it('bake writes every copy out: the same vertices as the placement written as plain nodes', () => {
+    const { json, bin } = gpuScene();
+    const got = gltfSceneFromJson(json, [bin], { normals: 'shading', tangents: true });
+    const want = gltfSceneFromJson(explicit.json, [explicit.bin], { normals: 'shading', tangents: true });
+    expect(got.instanced).toEqual([]);
+    expect(got.stats.triangles).toBe(2 * 2 * 3 + 2);
+    expect(got.stats).toEqual(want.stats);
+    expect(allRows(got)).toEqual(allRows(want));
+    expect(got.notes.join('\n')).toMatch(/EXT_mesh_gpu_instancing: 3 copies baked/);
+    expect(got.notes.join('\n')).not.toMatch(/extensions not read/);
+  });
+
+  it('keep stores the mesh once per primitive and handedness, with one instance per copy and the matrices of the plain-node scene', () => {
+    const { json, bin } = gpuScene();
+    const got = gltfSceneFromJson(json, [bin], { normals: 'shading', tangents: true, instancing: 'keep' });
+    const want = gltfSceneFromJson(explicit.json, [explicit.bin], { normals: 'shading', tangents: true, instancing: 'keep' });
+    // 2 primitives x {2 plain copies, 1 mirrored copy}.
+    expect(got.instanced.map((i) => [i.primitive, i.mirrored, i.instances.length])).toEqual([[0, false, 2], [0, true, 1], [1, false, 2], [1, true, 1]]);
+    expect(got.stats.instancedTriangles).toBe(2 * 4);
+    expect(got.stats).toEqual(want.stats);
+    expect(got.instanced.map((i) => i.instances.map((n) => n.objectToWorld.map((v) => +v.toFixed(12) + 0)))).toEqual(want.instanced.map((i) => i.instances.map((n) => n.objectToWorld.map((v) => +v.toFixed(12) + 0))));
+    expect(allRows(got)).toEqual(allRows(want));
+    expect(got.instanced[0]!.instances.map((n) => n.node)).toEqual(['node0[0]', 'node0[1]']);
+    expect(got.notes.join('\n')).not.toMatch(/EXT_mesh_gpu_instancing/);
+  });
+
+  it('a quantised (normalised int16) rotation is normalised; a missing attribute is the identity', () => {
+    const q = gpuScene(true);
+    const want = gltfSceneFromJson(explicit.json, [explicit.bin], { normals: 'shading', tangents: true });
+    expect(allRows(gltfSceneFromJson(q.json, [q.bin], { normals: 'shading', tangents: true }))).toEqual(allRows(want));
+    const onlyT = gpuScene(false, ['TRANSLATION']);
+    const plain = sceneJson([{ ...PARENT, children: [1, 2, 3] }, ...T.map((t) => ({ mesh: 0, translation: t })), { mesh: 1, translation: [9, 9, 9] }]);
+    expect(allRows(gltfSceneFromJson(onlyT.json, [onlyT.bin], { normals: 'shading', tangents: true }))).toEqual(allRows(gltfSceneFromJson(plain.json, [plain.bin], { normals: 'shading', tangents: true })));
+  });
+
+  it('one copy is not an instance; attributes of different lengths are refused', () => {
+    const one = sceneJson([{ mesh: 1 }]);
+    one.json.nodes![0]!.extensions = { EXT_mesh_gpu_instancing: { attributes: { TRANSLATION: addAccessor(one, [4, 5, 6], 'VEC3') } } };
+    const s = gltfSceneFromJson(one.json, [one.bin], { instancing: 'keep' });
+    expect(s.instanced).toEqual([]);
+    expect(s.stats.bounds.min).toEqual([4, 5, 6]);
+    const bad = gpuScene();
+    bad.json.nodes![0]!.extensions = { EXT_mesh_gpu_instancing: { attributes: { TRANSLATION: addAccessor(bad, T.flat(), 'VEC3'), SCALE: addAccessor(bad, [1, 1, 1], 'VEC3') } } };
+    expect(() => gltfSceneFromJson(bad.json, [bad.bin])).toThrow(/different counts \(3, 1\)/);
+  });
+
+  it('loadGltf: keep gives one mesh per primitive and handedness and an instance per copy; bake gives one mesh per material', async () => {
+    const { json, bin } = gpuScene();
+    const text = new TextEncoder().encode(JSON.stringify(json));
+    const pad = (n: number) => (n + 3) & ~3;
+    const file = new Uint8Array(12 + 8 + pad(text.byteLength) + 8 + pad(bin.byteLength));
+    const v = new DataView(file.buffer);
+    v.setUint32(0, 0x46546c67, true); v.setUint32(4, 2, true); v.setUint32(8, file.byteLength, true);
+    v.setUint32(12, pad(text.byteLength), true); v.setUint32(16, 0x4e4f534a, true); file.fill(0x20, 20, 20 + pad(text.byteLength)); file.set(text, 20);
+    v.setUint32(20 + pad(text.byteLength), pad(bin.byteLength), true); v.setUint32(24 + pad(text.byteLength), 0x004e4942, true); file.set(bin, 28 + pad(text.byteLength));
+    const baked = await loadGltf(file, { normals: 'geometric' });
+    const kept = await loadGltf(file, { normals: 'geometric', instancing: 'keep' });
+    expect([baked.meshes.length, baked.instances.length]).toEqual([2, 2]);
+    expect([kept.meshes.length, kept.instances.length]).toEqual([1 + 4, 1 + 6]);
+    expect(kept.bounds).toEqual(baked.bounds);
+    const tris = (g: typeof kept) => g.instances.reduce((n, i) => n + g.meshes[i.meshIndex]!.indices!.length / 3, 0);
+    expect(tris(kept)).toBe(tris(baked));
+    expect(() => buildSceneCopy({ meshes: kept.meshes, instances: kept.instances, materials: kept.materials, sun: null, environment: null })).not.toThrow();
+  });
+});

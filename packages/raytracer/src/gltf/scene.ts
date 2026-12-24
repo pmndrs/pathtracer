@@ -60,6 +60,10 @@ export interface GltfSceneOptions {
    * only one node uses is still baked. An instance whose matrix mirrors (negative determinant) is paired with a MIRROR TWIN of the mesh (winding flipped,
    * tangent handedness negated, normals as authored) so front faces, glass and normal-map handedness come out as in the baked scene: the kernel does not
    * read the matrix's sign. A singular matrix (determinant 0) drops its instance. Non-uniform scale needs nothing extra: normals use the inverse transpose.
+   *
+   * `EXT_mesh_gpu_instancing` follows the same switch: a node that carries it places its mesh once per entry of the TRANSLATION / ROTATION / SCALE
+   * accessors (each under the node's own world matrix), so `keep` gives one mesh and that many instances and `bake` writes every copy's triangles out.
+   * Custom instance attributes (`_ID`, ...) are not read.
    */
   instancing?: 'bake' | 'keep';
   /**
@@ -463,17 +467,53 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
   const keepInstances = opts.instancing === 'keep';
   const meshUses = new Map<number, number>();
   const instancedUses = new Map<number, { world: number[]; nodeName: string }[]>();
+  /**
+   * `EXT_mesh_gpu_instancing` on a node: how many copies its accessors hold (null without the extension), and their world matrices
+   * (node world x T R S of each copy; a missing attribute is the identity part, a quantised rotation is normalised).
+   */
+  const gpuInstanceAttributes = (node: (typeof nodes)[number]): { count: number; attributes: Record<string, number> } | null => {
+    const ext = node.extensions?.['EXT_mesh_gpu_instancing'] as { attributes?: Record<string, number> } | undefined;
+    if (!ext || node.mesh === undefined) return null;
+    const attributes = ext.attributes ?? {};
+    const counts = (['TRANSLATION', 'ROTATION', 'SCALE'] as const).filter((k) => attributes[k] !== undefined).map((k) => {
+      const a = json.accessors?.[attributes[k]!];
+      if (!a) throw new Error(`EXT_mesh_gpu_instancing: accessor ${attributes[k]} (${k}) missing`);
+      return a.count;
+    });
+    if (!counts.length) return { count: 0, attributes };
+    if (counts.some((c) => c !== counts[0])) throw new Error(`EXT_mesh_gpu_instancing: instance attributes have different counts (${counts.join(', ')})`);
+    return { count: counts[0]!, attributes };
+  };
+  const gpuInstanceMatrices = (world: readonly number[], gpu: { count: number; attributes: Record<string, number> }): number[][] => {
+    const t = gpu.attributes['TRANSLATION'] !== undefined ? read(gpu.attributes['TRANSLATION']) : undefined;
+    const r = gpu.attributes['ROTATION'] !== undefined ? read(gpu.attributes['ROTATION']) : undefined;
+    const s = gpu.attributes['SCALE'] !== undefined ? read(gpu.attributes['SCALE']) : undefined;
+    const out: number[][] = [];
+    for (let i = 0; i < gpu.count; i++) {
+      let rotation: number[] | undefined;
+      if (r) {
+        const q = [r[i * 4]!, r[i * 4 + 1]!, r[i * 4 + 2]!, r[i * 4 + 3]!], l = Math.hypot(q[0]!, q[1]!, q[2]!, q[3]!);
+        rotation = l > 0 ? q.map((v) => v / l) : [0, 0, 0, 1];
+      }
+      out.push(multiply(world, localMatrix({
+        ...(t ? { translation: [t[i * 3]!, t[i * 3 + 1]!, t[i * 3 + 2]!] } : {}), ...(rotation ? { rotation } : {}), ...(s ? { scale: [s[i * 3]!, s[i * 3 + 1]!, s[i * 3 + 2]!] } : {}),
+      })));
+    }
+    return out;
+  };
+
   if (keepInstances) {
     const count = (ni: number, depth: number): void => {
       if (depth > 64) throw new Error('glTF node hierarchy too deep (cycle?)');
       const n = nodes[ni];
       if (!n) throw new Error(`node ${ni} missing`);
-      if (n.mesh !== undefined) meshUses.set(n.mesh, (meshUses.get(n.mesh) ?? 0) + 1);
+      if (n.mesh !== undefined) meshUses.set(n.mesh, (meshUses.get(n.mesh) ?? 0) + (gpuInstanceAttributes(n)?.count ?? 1));
       for (const c of n.children ?? []) count(c, depth + 1);
     };
     for (const r of rootNodes(json)) count(r, 0);
   }
 
+  let gpuInstanceCopies = 0;
   const visit = (ni: number, parent: readonly number[], depth: number): void => {
     if (depth > 64) throw new Error('glTF node hierarchy too deep (cycle?)');
     const node = nodes[ni];
@@ -514,15 +554,21 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
       } else unsupportedLights.push(`${l?.type ?? 'unknown'} ${l?.name ?? nodeName}`);
     }
     if (node.mesh !== undefined) {
+      // One placement per node, or one per copy of an EXT_mesh_gpu_instancing node.
+      const gpu = gpuInstanceAttributes(node);
+      const placements = gpu ? gpuInstanceMatrices(world, gpu).map((m, i) => ({ world: m, nodeName: `${nodeName}[${i}]` })) : [{ world, nodeName }];
+      if (gpu) gpuInstanceCopies += gpu.count;
       if (keepInstances && (meshUses.get(node.mesh) ?? 0) >= 2) {
-        // Kept for instancing: the node's world matrix is recorded, the geometry is emitted once after the walk.
+        // Kept for instancing: the world matrices are recorded, the geometry is emitted once after the walk.
         const list = instancedUses.get(node.mesh) ?? [];
         instancedUses.set(node.mesh, list);
-        list.push({ world, nodeName });
+        list.push(...placements);
       } else {
-        for (const prim of meshes[node.mesh]!.primitives) {
-          primitives++;
-          emitPrimitive(prim, world, nodeName, group(prim.material ?? -1), false);
+        for (const p of placements) {
+          for (const prim of meshes[node.mesh]!.primitives) {
+            primitives++;
+            emitPrimitive(prim, p.world, p.nodeName, group(prim.material ?? -1), false);
+          }
         }
       }
     }
@@ -574,6 +620,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
       }
     });
   }
+  if (gpuInstanceCopies && !keepInstances) notes.push(`EXT_mesh_gpu_instancing: ${gpuInstanceCopies} copies baked into the material groups (instancing: 'keep' stores each mesh once)`);
   if (droppedSingular) notes.push(`${droppedSingular} instance${droppedSingular === 1 ? '' : 's'} with a singular matrix (determinant 0) dropped`);
 
   const out: GltfMaterialGroup[] = [...groups.entries()]
@@ -592,7 +639,7 @@ export function gltfSceneFromJson(json: GltfJson, buffers: readonly Uint8Array[]
 
   for (const m of materials) for (const n of m.notes) if (/not mapped|different uv/.test(n)) notes.push(`material ${m.index}${m.name ? ` '${m.name}'` : ''}: ${n}`);
   const usedDefault = groups.has(-1) || usedInstancedMaterial.has(-1);
-  const unsupportedExt = (json.extensionsUsed ?? []).filter((e) => !/^KHR_(materials_(ior|specular|transmission|volume|clearcoat|sheen|iridescence|anisotropy|emissive_strength|dispersion|diffuse_transmission|unlit)|lights_punctual|texture_transform)$|^KHR_mesh_quantization$/.test(e));
+  const unsupportedExt = (json.extensionsUsed ?? []).filter((e) => !/^KHR_(materials_(ior|specular|transmission|volume|clearcoat|sheen|iridescence|anisotropy|emissive_strength|dispersion|diffuse_transmission|unlit)|lights_punctual|texture_transform)$|^KHR_mesh_quantization$|^EXT_mesh_gpu_instancing$/.test(e));
   if (unsupportedExt.length) notes.push(`extensions not read: ${unsupportedExt.join(', ')}`);
   return {
     materials, ...(usedDefault ? { defaultMaterial } : {}), groups: out, instanced, textures, cameras, lights, punctual, unsupportedLights, extensionsUsed: json.extensionsUsed ?? [], notes,
