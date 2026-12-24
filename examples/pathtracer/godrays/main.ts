@@ -1,8 +1,10 @@
 /**
  * Sponza god rays (experimental): sun shafts through the atrium's roof opening and arcades, in thin homogeneous fog, denoised with OIDN.
  *
- * Khronos' Sponza (streamed from glTF-Sample-Assets at a pinned commit, textured) with one closed box of fog filling the atrium (a medium-boundary material,
- * the same construction as the Fog example). A low sun comes in over the open roof: the fog it crosses scatters light towards the camera, so the shafts show.
+ * Intel's 2022 Sponza in pmndrs' web build (`@pmndrs/sponza`: the ultra-light building and its curtains, 16.3 MB from jsDelivr at a pinned version, textured) with one
+ * closed box of fog filling the building (a medium-boundary material, the same construction as the Fog example). The sun comes in over the open courtyard: the fog it
+ * crosses scatters light towards the camera, so the shafts show. `?sponza=khronos` loads the scene this example had before (Crytek's Sponza from Khronos'
+ * glTF-Sample-Assets, 52.7 MB) with its own fog box, camera, sun and lamp, for comparison.
  * The camera starts INSIDE the fog box, so `volumes.cameraMedium` names the medium its rays start in (nothing else tells the kernel).
  *
  * The view is split like the Fog example: each half has its own estimator at the same sample count. In thin fog most rays never collide, so the plain
@@ -10,7 +12,9 @@
  * "OIDN" runs Intel's denoiser (`denoiser` package, colour only: the volume kernels write no albedo / normal AOVs, `volumes` refuses `aovs`) on each half's
  * accumulated mean once it reaches the chosen sample count, and shows the result in place of the noisy mean; a camera or setting change drops it again.
  *
- * Alpha-masked cards (the plants, the chains) are left out: a volume kernel does not support alpha MASK yet (CLAUDE.md, Traps).
+ * Alpha geometry is left out (Intel's blended dirt decals; Crytek's masked plants and chains): a volume kernel does not support alpha MASK yet (CLAUDE.md, Traps).
+ *
+ * Intel Sponza (2022), Intel Corporation, CC BY 4.0. Optimised for the web by pmndrs.
  */
 import { buildGpuScene, loadGltf, type GltfSceneInput, type GpuScene, type RtMaterialInput } from '@pmndrs/raytracer';
 import { ptMediumFrom, type PtIntegratorOptions } from '@pmndrs/pathtracer';
@@ -18,6 +22,7 @@ import { box, mesh } from '../../shared/cornell.ts';
 import { canvasLabels } from '../../shared/canvas-labels.ts';
 import { defineExample, type ExampleContext } from '../../shared/example.ts';
 import { ASSETS, sunFrom } from '../../shared/models.ts';
+import { dropAlphaMeshes, loadSponza, SPONZA_CREDIT } from '../../shared/sponza.ts';
 import { OrbitCamera } from '../../shared/orbit.ts';
 import { ProgressiveRenderer } from '../../shared/progressive.ts';
 import { Oidn } from './oidn.ts';
@@ -28,29 +33,70 @@ const isEstimator = (e: string | null): e is Estimator => e === 'plain' || e ===
 const NAMES: Record<Estimator, string> = { plain: 'Plain (collisions only)', forced: 'Forced in-scatter NEE', equiangular: 'Forced + equiangular lamp' };
 const NOTE = 'Both halves have the same sample count. The plain half samples the sun only at real collisions in the fog; the forced half samples it along every free-flight segment. With OIDN on, each half is denoised once it has reached the chosen sample count.';
 
-const SPONZA = `${ASSETS}Sponza/glTF/Sponza.gltf`;
 const query = new URLSearchParams(location.search);
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
-/** The atrium's inside, from the loaded model's bounds of the walls: x -11.4..10.4, z -5.2..4.6, floor at y 0, the roof edge at about 10.2 m. The fog box is inset by 5 cm. */
-const FOG_MIN: V3 = [-11.35, 0.02, -5.1];
-const FOG_MAX: V3 = [10.35, 10.15, 4.5];
-
-/** The model with its alpha-masked / blended materials' meshes left out (a volume kernel has no alpha MASK), meshes and instances renumbered. */
-async function loadAtrium(): Promise<GltfSceneInput> {
-  const g = await loadGltf(SPONZA);
-  const solid = g.instances.filter((i) => !g.materials[i.material as number]!.alphaMode);
-  const remap = new Map<number, number>();
-  const meshes = solid.map((i) => {
-    if (!remap.has(i.meshIndex)) remap.set(i.meshIndex, remap.size);
-    return g.meshes[i.meshIndex]!;
-  });
-  const used = [...new Set(meshes)];
-  const instances = solid.map((i, k) => ({ ...i, meshIndex: used.indexOf(meshes[k]!), instanceIndex: k }));
-  // The dropped materials stay in the table (the instances index it) but are no longer masks: the scene copy would otherwise say `alphaMask` and the volume kernel refuses it.
-  const materials = g.materials.map((m) => (m.alphaMode ? { ...m, alphaMode: 0 } : m));
-  return { ...g, meshes: used, instances, materials };
+/** Everything that depends on which building is loaded. Both models are in metres, +y up, with the long axis along x. */
+interface Setup {
+  name: string;
+  /** The attribution the model's licence asks for (shown in the stats box). */
+  credit: string;
+  /** The model without alpha geometry (a volume kernel has no alpha MASK), as one scene-copy input. */
+  load(): Promise<GltfSceneInput>;
+  /** The closed box of fog. */
+  fogMin: V3;
+  fogMax: V3;
+  camera: { position: V3; target: V3; yFovDeg: number };
+  sunElevation: number;
+  sunAzimuth: number;
+  sun: number;
+  sky: number;
+  density: number;
+  exposure: number;
+  /** Centre of the hanging lamp (a square facing down, `lampSize` on a side). */
+  lamp: V3;
+  lampSize: number;
+  lampPower: number;
+  /** Length of the fog along the building's long axis, for the optical-depth readout. */
+  length: number;
 }
+
+const SETUPS: Record<'intel' | 'khronos', Setup> = {
+  /**
+   * Intel's Sponza: the roofed building is x -17..11, z -8.5..8 and 16 to 18 m high; the open courtyard in its middle is a slot x -8..8.5, z -2.6..2.1
+   * with a two-storey arcade around it. The fog box is the building's whole inside up to 13 m (its faces sit in the outer walls, never seen).
+   * The courtyard is a well 4.7 m wide and 16 m deep, so no sun reaches its floor from the side; this one comes in diagonally (towards +x and -z) and lights the
+   * far wall down to the upper gallery, and the camera stands on the courtyard floor in the shade looking up through the sheet of lit fog, 50 degrees off the sun
+   * (straight into it the forward-scattering fog whites out the frame).
+   */
+  intel: {
+    name: query.get('curtains') === '0' ? 'Intel Sponza (ultra-light)' : 'Intel Sponza (ultra-light) + curtains',
+    credit: SPONZA_CREDIT,
+    // `?curtains=0` leaves the add-on out (the building alone: 0.70 M triangles instead of 1.22 M).
+    load: async () => dropAlphaMeshes(await loadSponza(query.get('curtains') === '0' ? ['ultra-light'] : ['ultra-light', 'curtains'], { instancing: query.get('instancing') === 'keep' ? 'keep' : 'bake' })),
+    fogMin: [-16.0, 0.02, -8.2],
+    fogMax: [10.3, 13.0, 7.8],
+    camera: { position: [6, 1.7, 0], target: [-6, 6, -1.5], yFovDeg: 62 },
+    sunElevation: 62, sunAzimuth: -40, sun: 45, sky: 0.3, density: 0.04, exposure: 2.5,
+    lamp: [-0.5, 3.0, 0.9], lampSize: 0.3, lampPower: 60,
+    length: 26.3,
+  },
+  /** Crytek's Sponza (Khronos glTF-Sample-Assets): the atrium's inside is x -11.4..10.4, z -5.2..4.6, floor at y 0, the roof edge at about 10.2 m. The fog box is inset by 5 cm. */
+  khronos: {
+    name: 'Crytek Sponza (Khronos glTF-Sample-Assets)',
+    credit: 'Sponza by Crytek (2016), via Khronos glTF-Sample-Assets.',
+    load: async () => dropAlphaMeshes(await loadGltf(`${ASSETS}Sponza/glTF/Sponza.gltf`)),
+    fogMin: [-11.35, 0.02, -5.1],
+    fogMax: [10.35, 10.15, 4.5],
+    camera: { position: [-6.5, 1.7, 0.3], target: [8, 3.2, 0], yFovDeg: 62 },
+    sunElevation: 40, sunAzimuth: 60, sun: 60, sky: 0.25, density: 0.04, exposure: 2.5,
+    lamp: [-1.0, 3.0, 1.2], lampSize: 0.3, lampPower: 60,
+    length: 21.7,
+  },
+};
+/** `?sponza=khronos` keeps the old scene selectable; anything else is Intel's. */
+const SETUP = SETUPS[query.get('sponza') === 'khronos' ? 'khronos' : 'intel'];
+const num = (key: string, fallback: number): number => (query.get(key) === null ? fallback : Number(query.get(key)));
 
 defineExample(async (ctx) => {
   const { device, pane, canvas } = ctx;
@@ -58,20 +104,27 @@ defineExample(async (ctx) => {
   if (scale > 0) ctx.setRenderScale(scale);
   const est = query.get('estimator');
   const params = {
-    density: Number(query.get('density') ?? 0.04), g: 0.7, albedo: 0.9, sunElevation: Number(query.get('el') ?? 40), sunAzimuth: Number(query.get('az') ?? 60), sun: Number(query.get('sun') ?? 60), sky: 0.25, exposure: 2.5,
-    lamp: true, lampPower: 60, left: (isEstimator(est) ? est : 'plain') as Estimator, right: (isEstimator(est) ? est : 'equiangular') as Estimator,
+    density: num('density', SETUP.density), g: 0.7, albedo: 0.9, sunElevation: num('el', SETUP.sunElevation), sunAzimuth: num('az', SETUP.sunAzimuth), sun: num('sun', SETUP.sun), sky: num('sky', SETUP.sky), exposure: num('exposure', SETUP.exposure),
+    lamp: query.get('lamp') !== '0', lampPower: SETUP.lampPower, left: (isEstimator(est) ? est : 'plain') as Estimator, right: (isEstimator(est) ? est : 'equiangular') as Estimator,
     /** Where the split is, as a fraction of the width (1 = only the left estimator). */
     split: isEstimator(est) ? 1 : 0.5,
     maxDepth: 5,
     oidn: query.get('oidn') !== '0', oidnSamples: Number(query.get('oidnSpp') ?? 32),
   };
 
-  ctx.progress('Loading Sponza…');
-  const atrium = await loadAtrium();
-  const orbit = new OrbitCamera(canvas, { position: [Number(query.get('cx') ?? -6.5), 1.7, Number(query.get('cz') ?? 0.3)], target: [Number(query.get('tx') ?? 8), 3.2, Number(query.get('tz') ?? 0)], up: [0, 1, 0], yFovDeg: 62 });
+  ctx.progress(`Loading ${SETUP.name}…`);
+  const loadStart = performance.now();
+  const atrium = await SETUP.load();
+  const loadMs = performance.now() - loadStart;
+  ctx.stats.set('model', SETUP.credit);
+  const cam = SETUP.camera, FOG_MIN = SETUP.fogMin, FOG_MAX = SETUP.fogMax;
+  const orbit = new OrbitCamera(canvas, {
+    position: [num('cx', cam.position[0]), num('cy', cam.position[1]), num('cz', cam.position[2])], target: [num('tx', cam.target[0]), num('ty', cam.target[1]), num('tz', cam.target[2])], up: [0, 1, 0], yFovDeg: num('fov', cam.yFovDeg),
+  });
   const fogMesh = mesh(box([(FOG_MIN[0] + FOG_MAX[0]) / 2, (FOG_MIN[1] + FOG_MAX[1]) / 2, (FOG_MIN[2] + FOG_MAX[2]) / 2], [(FOG_MAX[0] - FOG_MIN[0]) / 2, (FOG_MAX[1] - FOG_MIN[1]) / 2, (FOG_MAX[2] - FOG_MIN[2]) / 2], 0));
-  // A small lamp hanging over the nave, facing down (it emits from its front face).
-  const lampMesh = mesh([[[-1.15, 3.0, 1.05], [-0.85, 3.0, 1.05], [-0.85, 3.0, 1.35], [-1.15, 3.0, 1.35]]]);
+  // A small lamp hanging in the building, facing down (it emits from its front face).
+  const [lx, ly, lz] = [num('lx', SETUP.lamp[0]), num('ly', SETUP.lamp[1]), num('lz', SETUP.lamp[2])], lh = SETUP.lampSize / 2;
+  const lampMesh = mesh([[[lx - lh, ly, lz - lh], [lx + lh, ly, lz - lh], [lx + lh, ly, lz + lh], [lx - lh, ly, lz + lh]]]);
   const fogMaterial = atrium.materials.length;
   const lampMaterial = fogMaterial + 1;
   const input = (): GltfSceneInput => {
@@ -110,7 +163,8 @@ defineExample(async (ctx) => {
   let denoisedEpoch = -1;
   let denoising = false;
   let restartedAt = performance.now();
-  const timing = { restartedAt: 0, samplesAtDenoise: 0, secondsToOidn: 0, oidnMs: 0 };
+  /** `loadMs`: fetch + decode of the model; `treesMs`: the first `buildGpuScene` (BVH build + uploads); `compileMs`: both kernels. Wall clock, for before / after tables. */
+  const timing = { restartedAt: 0, samplesAtDenoise: 0, secondsToOidn: 0, oidnMs: 0, loadMs, treesMs: 0, compileMs: 0, triangles: atrium.instances.reduce((n, i) => n + (atrium.meshes[i.meshIndex]!.indices?.length ?? atrium.meshes[i.meshIndex]!.positions.length / 3) / 3, 0), instances: atrium.instances.length, textures: atrium.textures?.length ?? 0 };
   /** Any change of image (camera, light, medium, estimator, size): the denoised copies are stale and the clock restarts. */
   const invalidate = () => {
     epoch++;
@@ -145,7 +199,7 @@ defineExample(async (ctx) => {
   const updateLabels = () => {
     const tag = (e: Estimator) => NAMES[e] + (showing() ? ' + OIDN' : '');
     labels.set(params.split < 0.95 ? [{ text: tag(params.left), side: 'left' }, { text: tag(params.right), side: 'right' }] : [{ text: tag(params.left) }], { split: params.split });
-    ctx.stats.set('optical depth along the nave', (params.density * 21.7).toFixed(2));
+    ctx.stats.set('optical depth along the building', (params.density * SETUP.length).toFixed(2));
   };
   let presentDirty = true;
 
@@ -153,14 +207,21 @@ defineExample(async (ctx) => {
   const rebuild = async () => {
     ctx.progress('Building the trees…');
     try {
-      gpuScene ??= await buildGpuScene(device, input(), { label: 'godrays' });
+      if (!gpuScene) {
+        const t = performance.now();
+        gpuScene = await buildGpuScene(device, input(), { label: 'godrays' });
+        await device.queue.onSubmittedWorkDone();
+        timing.treesMs = performance.now() - t;
+      }
       ctx.progress('Compiling…');
+      const compileStart = performance.now();
       const make = async (e: Estimator) => {
         const r = await ProgressiveRenderer.create(hidden, gpuScene!, orbit.camera, { integrator: { volumes: volumes(e), sunVisible: false } });
         r.settings.maxDepth = params.maxDepth;
         return r;
       };
       const [a, b] = [await make(params.left), await make(params.right)];
+      timing.compileMs = performance.now() - compileStart;
       const old = [A, B];
       A = a;
       B = b;
