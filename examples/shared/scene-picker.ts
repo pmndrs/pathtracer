@@ -36,6 +36,9 @@ export async function scenePicker(ctx: ExampleContext, folder: FolderApi, initia
       const old = current;
       current = { scene, loaded };
       orbit.set(loaded.camera, false, loaded.bounds);
+      // A licence that asks for attribution (CC BY) gets its line in the stats box while the model is shown.
+      if (loaded.credit) ctx.stats.set('model', loaded.credit);
+      else ctx.stats.delete('model');
       await onScene(scene, loaded);
       onCamera();
       ctx.progress(null);

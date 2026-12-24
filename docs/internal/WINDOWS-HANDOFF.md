@@ -162,7 +162,7 @@ warm, per-repeat list) for both sets, the step 4 ratios with `max_rel_pixel`, an
 
 **Why.** The V6 gate wants three catalog examples (`cloud`, `fog`, `godrays`) that converge in seconds with OIDN on the M5 and also run on an RTX 3060 and an Intel iGPU. The Mac half is done
 (godrays built, 2026-12-11; M5 numbers below); this is the Windows half. Do it in the same session as W18: the volume kernels are 45-59 KB of minified WGSL and the compile time on DXC is the open question there too.
-`godrays` streams Sponza (28 MB with textures) and the OIDN weights from jsDelivr, so the machine needs network.
+`godrays` streams Intel's Sponza (`@pmndrs/sponza` ultra-light + curtains, 16 MB, since 2026-12-24; `?sponza=khronos` is the old 53 MB Khronos scene, pass it with `--query sponza=khronos` and time both) and the OIDN weights from jsDelivr, so the machine needs network; `__godrays.timing` also has `loadMs`, `treesMs` and `compileMs`.
 
 **Run, once per GPU** (real Chrome, not the app's browser pane; the default Chrome window and the pane both pick the Intel iGPU, so pin the 3060 in Windows Graphics settings -> Chrome -> High performance, or launch Chrome with the NVIDIA adapter chosen, and confirm on `chrome://gpu` which adapter is "Dawn D3D12"):
 1. `node scripts/examples-smoke.mjs --gpu --port <free> --only cloud,fog,godrays --timeout 900` with `CHROME_PATH=<chrome.exe>` and `PLAYWRIGHT_MODULE=<a node_modules/playwright>` (this repo has none). It passes an example when the image reaches its sample count with no NaN and no console error. Playwright's bundled Chromium fails every volume example (`enable subgroups`).

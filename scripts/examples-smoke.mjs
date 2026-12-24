@@ -10,7 +10,8 @@
  *   node scripts/examples-smoke.mjs --url http://localhost:5310/   # an already running server
  *
  * Pages open on their DEFAULT scene (a check on the Cornell box alone missed a bug that only textured models hit), so most stream a Khronos model.
- * Options: --url, --assets <dir> (local model mirror), --only, --skip, --thumbs, --gpu (no SwiftShader flags), --no-network (skip examples that stream models), --timeout <s>
+ *   node scripts/examples-smoke.mjs --gpu --only godrays --query sponza=khronos   # the same example on its other model
+ * Options: --url, --assets <dir> (local model mirror), --query <k=v&...> (added to every page's query), --only, --skip, --thumbs, --gpu (no SwiftShader flags), --no-network (skip examples that stream models), --timeout <s>
  * per example (default 240), --port (default 5320). Playwright: `playwright` from node_modules, else PLAYWRIGHT_MODULE (a path to the package).
  * Checks pass on SwiftShader; it is slow (minutes for a path tracer at a few samples) and never a timing.
  */
@@ -35,6 +36,7 @@ const only = list('--only');
 const skip = list('--skip');
 const thumbs = flag('--thumbs');
 const timeoutMs = Number(value('--timeout', '240')) * 1000;
+const extraQuery = value('--query', '');
 
 async function playwright() {
   try {
@@ -46,14 +48,14 @@ async function playwright() {
 }
 
 /**
- * `--assets <dir>` (or SMOKE_ASSETS): serves a local mirror of the Khronos models (`node scripts/mirror-assets.mjs <Model>`, its `Models/` folder) on a free
+ * `--assets <dir>` (or SMOKE_ASSETS): serves a local mirror of the Khronos models and of `@pmndrs/sponza` (`node scripts/mirror-assets.mjs <Model> sponza:<model>`, its `Models/` folder) on a free
  * localhost port, and the pages read it through `?assets=` instead of streaming raw.githubusercontent.com (Sponza's 28 MB failed with ERR_HTTP2_PROTOCOL_ERROR on a weak network).
  */
 async function startAssetServer(dir) {
   if (!dir) return null;
   const base = resolve(dir);
   if (!existsSync(base)) throw new Error(`--assets ${dir}: no such directory`);
-  const types = { '.gltf': 'model/gltf+json', '.glb': 'model/gltf-binary', '.bin': 'application/octet-stream', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ktx2': 'image/ktx2', '.webp': 'image/webp' };
+  const types = { '.gltf': 'model/gltf+json', '.glb': 'model/gltf-binary', '.bin': 'application/octet-stream', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ktx2': 'image/ktx2', '.webp': 'image/webp', '.avif': 'image/avif', '.json': 'application/json' };
   const httpServer = createServer((req, res) => {
     const path = normalize(join(base, decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)));
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -199,7 +201,7 @@ try {
     const check = entry.check ?? {};
     const query = (thumbs ? (check.thumbQuery ?? check.query) : check.query) ?? '';
     const target = thumbs ? (check.thumbSamples ?? Math.max(64, check.samples ?? 0)) : (check.samples ?? 4);
-    const url = `${server.url}${entry.path}?offscreen=1${query ? `&${query.replace(/^[?&]/, '')}` : ''}${assets ? `&assets=${encodeURIComponent(assets.url)}` : ''}`;
+    const url = `${server.url}${entry.path}?offscreen=1${query ? `&${query.replace(/^[?&]/, '')}` : ''}${extraQuery ? `&${extraQuery.replace(/^[?&]/, '')}` : ''}${assets ? `&assets=${encodeURIComponent(assets.url)}` : ''}`;
     const page = await browser.newPage({ viewport: thumbs ? { width: 960, height: 540 } : { width: 480, height: 270 } });
     const consoleErrors = [];
     page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text().slice(0, 400)));

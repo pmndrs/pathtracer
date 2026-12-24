@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSceneCopy } from '../scene/scene-copy.ts';
 import { ALPHA_MODE } from '../scene/material.ts';
 import { isGlb, parseGlb } from './glb.ts';
+import { gltfCompression, gltfDecompress, isAvif } from './decompress.ts';
 import { loadGltf } from './load.ts';
 import type { GltfJson } from './read.ts';
 
@@ -153,6 +154,82 @@ describe('loadGltf', () => {
     const input = await loadGltf(glb(json, bin), { decodeImage: async () => { throw new Error('bad png'); } });
     expect(input.textures).toBeUndefined();
     expect(input.notes[0]).toBe('image 0: bad png');
+  });
+
+  describe('EXT_texture_avif', () => {
+    /** The first bytes of an AVIF file: an `ftyp` box with major brand `avif` (enough for the magic test; the stand-in decoders never parse it). */
+    const AVIF_BYTES = new Uint8Array([0, 0, 0, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0, 0, 0, 0, 0x61, 0x76, 0x69, 0x66, 0x6d, 0x69, 0x66, 0x31, 0x6d, 0x69, 0x61, 0x66]);
+    /** The triangle with its one image replaced by AVIF bytes and its texture carrying only the extension's source. */
+    function avifGltf(required: boolean): Uint8Array {
+      const { json, bin } = triangleGltf();
+      const view = json.bufferViews![3]!;
+      const grown = new Uint8Array(view.byteOffset! + AVIF_BYTES.byteLength);
+      grown.set(bin.subarray(0, view.byteOffset!));
+      grown.set(AVIF_BYTES, view.byteOffset!);
+      view.byteLength = AVIF_BYTES.byteLength;
+      json.buffers![0]!.byteLength = grown.byteLength;
+      json.images = [{ bufferView: 3, mimeType: 'image/avif' }];
+      json.textures = [{ extensions: { EXT_texture_avif: { source: 0 } } }];
+      json.extensionsUsed = ['EXT_texture_avif'];
+      if (required) json.extensionsRequired = ['EXT_texture_avif'];
+      return glb(json, grown);
+    }
+    const solid = { width: 4, height: 2, data: new Uint8Array(32).fill(90) };
+
+    it('recognises AVIF by its ftyp brand (major or compatible), not PNG / WebP / a short buffer', () => {
+      expect(isAvif(AVIF_BYTES)).toBe(true);
+      const heic = AVIF_BYTES.slice();
+      heic.set([0x6d, 0x69, 0x66, 0x31], 8); // major brand mif1, `avif` still among the compatible brands
+      expect(isAvif(heic)).toBe(true);
+      heic.set([0x68, 0x65, 0x69, 0x63], 16); // ... and without it
+      expect(isAvif(heic)).toBe(false);
+      expect(isAvif(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe(false);
+      expect(isAvif(AVIF_BYTES.subarray(0, 10))).toBe(false);
+    });
+
+    it('the extension\'s image becomes the texture source and the name leaves extensionsUsed / extensionsRequired', () => {
+      const { json, bin } = parseGlb(avifGltf(true));
+      expect(gltfCompression(json)).toMatchObject({ avif: true, required: ['EXT_texture_avif'] });
+      const out = gltfDecompress(json, [bin!]);
+      expect(out.json).not.toBe(json);
+      expect(out.json.textures![0]!.source).toBe(0);
+      expect(out.json.extensionsUsed).toEqual([]);
+      expect(out.json.extensionsRequired).toEqual([]);
+      expect(json.textures![0]!.source).toBeUndefined(); // the input is not modified
+    });
+
+    it('loads through decoders.avif, which sees the AVIF bytes; nothing is noted as unread', async () => {
+      const seen: number[] = [];
+      const input = await loadGltf(avifGltf(true), { decoders: { avif: (bytes, mime) => { seen.push(bytes.length); expect(mime).toBe('image/avif'); return solid; } } });
+      expect(seen).toEqual([AVIF_BYTES.byteLength]);
+      expect(input.textures).toHaveLength(1);
+      expect([input.textures![0]!.width, input.textures![0]!.height]).toEqual([4, 2]);
+      expect(input.materials[0]!.baseColorTexture).toBe(0);
+      expect(input.notes.join('\n')).not.toMatch(/avif|no image source/i);
+    });
+
+    it('without decoders.avif the bytes go to the default image decoder (the browser path: here a custom decodeImage stands in for the canvas)', async () => {
+      const seen: (string | undefined)[] = [];
+      const input = await loadGltf(avifGltf(true), { decodeImage: async (bytes, mime) => { seen.push(mime); expect(isAvif(bytes)).toBe(true); return solid; } });
+      expect(seen).toEqual(['image/avif']);
+      expect(input.textures).toHaveLength(1);
+    });
+
+    it('a file that requires it with nothing to decode it throws and names the option (Node has no createImageBitmap), instead of loading untextured', async () => {
+      expect(typeof createImageBitmap).toBe('undefined');
+      await expect(loadGltf(avifGltf(true))).rejects.toThrow(/requires EXT_texture_avif.*options\.decoders\.avif/);
+      // With textures off there is nothing to decode.
+      const plain = await loadGltf(avifGltf(true), { textures: false });
+      expect(plain.textures).toBeUndefined();
+    });
+
+    it('a required AVIF image that fails to decode fails the load; an optional one is only noted', async () => {
+      const bad = { decoders: { avif: () => { throw new Error('truncated'); } } };
+      await expect(loadGltf(avifGltf(true), bad)).rejects.toThrow(/image 0: the file requires EXT_texture_avif.*truncated.*options\.decoders\.avif/);
+      const optional = await loadGltf(avifGltf(false), bad);
+      expect(optional.textures).toBeUndefined();
+      expect(optional.notes).toContain('image 0: truncated');
+    });
   });
 
   it('refuses compressed geometry it cannot decode', async () => {

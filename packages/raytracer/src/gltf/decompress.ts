@@ -1,6 +1,6 @@
 /**
  * Opt-in decoders for compressed glTF content: `KHR_draco_mesh_compression`, `EXT_meshopt_compression` / `KHR_meshopt_compression`
- * (geometry) and `KHR_texture_basisu` (KTX2) / `EXT_texture_webp` (images). Nothing here is a dependency of the package: the caller hands
+ * (geometry) and `KHR_texture_basisu` (KTX2) / `EXT_texture_webp` / `EXT_texture_avif` (images). Nothing here is a dependency of the package: the caller hands
  * in already initialised decoder modules (`LoadGltfOptions.decoders`, the way three's GLTFLoader takes a DRACOLoader / MeshoptDecoder /
  * KTX2Loader), and `gltfDecompress` is a SYNCHRONOUS pure function over them, so Node scripts that read glTF synchronously (the bench) can use it
  * after one `await` at start-up.
@@ -55,12 +55,18 @@ export interface GltfDecoders {
   ktx2?: GltfImageDecoderSync;
   /** WebP -> RGBA8. */
   webp?: GltfImageDecoderSync;
+  /**
+   * AVIF -> RGBA8 (`EXT_texture_avif`). Optional in a browser: without it AVIF bytes go to the default image decoder (`createImageBitmap`, which
+   * Chrome, Firefox and Safari 16.4+ decode). Needed where that does not exist (Node), or to decode off the browser's colour management.
+   */
+  avif?: GltfImageDecoderSync;
 }
 
 const DRACO = 'KHR_draco_mesh_compression';
 const MESHOPT_NAMES = ['EXT_meshopt_compression', 'KHR_meshopt_compression'] as const;
 const BASISU = 'KHR_texture_basisu';
 const WEBP = 'EXT_texture_webp';
+const AVIF = 'EXT_texture_avif';
 
 /** Waits for every decoder that has a `ready` promise (meshopt). Call once before `gltfDecompress`. */
 export async function gltfDecodersReady(decoders: GltfDecoders | undefined): Promise<void> {
@@ -68,27 +74,37 @@ export async function gltfDecodersReady(decoders: GltfDecoders | undefined): Pro
 }
 
 /** The compression extensions a file lists in `extensionsUsed` / `extensionsRequired`. */
-export function gltfCompression(json: GltfJson): { draco: boolean; meshopt: boolean; ktx2: boolean; webp: boolean; required: string[] } {
+export function gltfCompression(json: GltfJson): { draco: boolean; meshopt: boolean; ktx2: boolean; webp: boolean; avif: boolean; required: string[] } {
   const used = new Set([...(json.extensionsUsed ?? []), ...(json.extensionsRequired ?? [])]);
   return {
-    draco: used.has(DRACO), meshopt: MESHOPT_NAMES.some((n) => used.has(n)), ktx2: used.has(BASISU), webp: used.has(WEBP),
-    required: (json.extensionsRequired ?? []).filter((e) => e === DRACO || (MESHOPT_NAMES as readonly string[]).includes(e) || e === BASISU || e === WEBP),
+    draco: used.has(DRACO), meshopt: MESHOPT_NAMES.some((n) => used.has(n)), ktx2: used.has(BASISU), webp: used.has(WEBP), avif: used.has(AVIF),
+    required: (json.extensionsRequired ?? []).filter((e) => e === DRACO || (MESHOPT_NAMES as readonly string[]).includes(e) || e === BASISU || e === WEBP || e === AVIF),
   };
 }
 
 /** Does `gltfDecompress` have anything to do for this file? (Texture-only extensions count: they rewrite `texture.source`.) */
 export function gltfNeedsDecompress(json: GltfJson): boolean {
   const c = gltfCompression(json);
-  return c.draco || c.meshopt || c.ktx2 || c.webp;
+  return c.draco || c.meshopt || c.ktx2 || c.webp || c.avif;
 }
 
 const KTX2_MAGIC = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
 export const isKtx2 = (b: Uint8Array): boolean => b.length >= 12 && KTX2_MAGIC.every((v, i) => b[i] === v);
 export const isWebp = (b: Uint8Array): boolean => b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;
+/** An ISO BMFF file whose `ftyp` box names the `avif` (still) or `avis` (sequence) brand, as the major brand or among the compatible ones. */
+export function isAvif(b: Uint8Array): boolean {
+  if (b.length < 16 || b[4] !== 0x66 || b[5] !== 0x74 || b[6] !== 0x79 || b[7] !== 0x70) return false;
+  const size = Math.min(((b[0]! << 24) | (b[1]! << 16) | (b[2]! << 8) | b[3]!) >>> 0, b.length);
+  const brand = (o: number): boolean => b[o] === 0x61 && b[o + 1] === 0x76 && b[o + 2] === 0x69 && (b[o + 3] === 0x66 || b[o + 3] === 0x73);
+  if (brand(8)) return true;
+  for (let o = 16; o + 4 <= size; o += 4) if (brand(o)) return true;
+  return false;
+}
 
 /**
- * An image decoder that sends KTX2 and WebP bytes (by magic, then by mime type) to `decoders.ktx2` / `decoders.webp` and everything else to
- * `fallback`. Without the matching decoder the error names the option to pass.
+ * An image decoder that sends KTX2, WebP and AVIF bytes (by magic, then by mime type) to `decoders.ktx2` / `decoders.webp` / `decoders.avif` and
+ * everything else to `fallback`. Without the matching decoder the error names the option to pass; AVIF is the exception: without `decoders.avif`
+ * it goes to `fallback` (a browser decodes it), and `loadGltf` refuses a file that requires AVIF where nothing can decode it.
  */
 export function gltfImageDecoder(decoders: GltfDecoders | undefined, fallback: GltfImageDecoder): GltfImageDecoder {
   return async (bytes, mimeType) => {
@@ -100,6 +116,7 @@ export function gltfImageDecoder(decoders: GltfDecoders | undefined, fallback: G
       if (!decoders?.webp) throw new Error('WebP image: pass options.decoders.webp');
       return decoders.webp(bytes, mimeType);
     }
+    if (decoders?.avif && (isAvif(bytes) || mimeType === 'image/avif')) return decoders.avif(bytes, mimeType);
     return fallback(bytes, mimeType);
   };
 }
@@ -201,7 +218,7 @@ export interface GltfDecompressed { json: GltfJson; buffers: readonly Uint8Array
  */
 export function gltfDecompress(input: GltfJson, inputBuffers: readonly Uint8Array[], decoders: GltfDecoders = {}): GltfDecompressed {
   const c = gltfCompression(input);
-  if (!(c.draco || c.meshopt || c.ktx2 || c.webp)) return { json: input, buffers: inputBuffers, notes: [] };
+  if (!(c.draco || c.meshopt || c.ktx2 || c.webp || c.avif)) return { json: input, buffers: inputBuffers, notes: [] };
   const json = structuredClone(input);
   const notes: string[] = [];
   const required = new Set(json.extensionsRequired ?? []);
@@ -260,7 +277,7 @@ export function gltfDecompress(input: GltfJson, inputBuffers: readonly Uint8Arra
   if (wrote) json.buffers!.push({ byteLength: out.length });
 
   // Textures: the extension's image becomes the source when the texture has no plain one.
-  for (const [name, flag] of [[BASISU, c.ktx2], [WEBP, c.webp]] as const) {
+  for (const [name, flag] of [[BASISU, c.ktx2], [WEBP, c.webp], [AVIF, c.avif]] as const) {
     if (!flag) continue;
     let any = false;
     for (const t of json.textures ?? []) {

@@ -18,7 +18,7 @@ import type { PunctualLightInput, SunInput } from '../scene/lights.ts';
 import type { RtMaterialInput } from '../scene/material.ts';
 import type { SceneCopyInput, SceneCopyInstance, SceneCopyMesh } from '../scene/scene-copy.ts';
 import type { TextureInput } from '../scene/texture.ts';
-import { gltfDecodersReady, gltfDecompress, gltfImageDecoder } from './decompress.ts';
+import { gltfDecodersReady, gltfDecompress, gltfImageDecoder, isAvif } from './decompress.ts';
 import type { GltfDecoders } from './decompress.ts';
 import { isGlb, parseGlb } from './glb.ts';
 import { openPbrToRtMaterial } from './material.ts';
@@ -53,8 +53,9 @@ export interface LoadGltfOptions {
   /**
    * Opt-in decoders for compressed files (none is a dependency of this package): `draco` (draco3d's decoder module, `KHR_draco_mesh_compression`),
    * `meshopt` (meshoptimizer's `MeshoptDecoder`, `EXT_meshopt_compression` / `KHR_meshopt_compression`), `ktx2` (`createBasisKtx2Decoder(basis)`,
-   * `KHR_texture_basisu`) and `webp` (`EXT_texture_webp`). A file that REQUIRES an extension without its decoder throws and names the option;
-   * one that merely lists it falls back to its uncompressed data when it has any.
+   * `KHR_texture_basisu`), `webp` (`EXT_texture_webp`) and `avif` (`EXT_texture_avif`). A file that REQUIRES an extension without its decoder throws and names the option;
+   * one that merely lists it falls back to its uncompressed data when it has any. AVIF needs no decoder in a browser (the default image decoder reads it);
+   * a file that requires it where nothing can decode it (Node without `decoders.avif` or `decodeImage`) throws, as does an AVIF image that fails to decode.
    */
   decoders?: GltfDecoders;
   /** Base URL of relative `uri`s when `source` is bytes. Default: the source URL, else the page location. */
@@ -179,6 +180,11 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
     return resolve(b.uri);
   }));
   await gltfDecodersReady(options.decoders);
+  const avifRequired = (json.extensionsRequired ?? []).includes('EXT_texture_avif');
+  const AVIF_HELP = 'pass options.decoders.avif (an AVIF -> RGBA8 decoder), or textures: false';
+  if (avifRequired && (options.textures ?? true) && !options.decoders?.avif && !options.decodeImage && (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function')) {
+    throw new Error(`loadGltf: the file requires EXT_texture_avif and nothing here decodes AVIF (no createImageBitmap / OffscreenCanvas); ${AVIF_HELP}`);
+  }
   const decompressed = gltfDecompress(json, rawBuffers, options.decoders);
   json = decompressed.json;
   const buffers = decompressed.buffers;
@@ -194,10 +200,14 @@ export async function loadGltf(source: string | URL | ArrayBuffer | Uint8Array, 
       return other(b, m);
     });
     await Promise.all(usedImages(json, options.occlusion ?? false).map(async (i) => {
+      let avif = false;
       try {
         const { bytes: data, mimeType } = await imageBytes(json, buffers, i, resolve);
+        avif = isAvif(data) || mimeType === 'image/avif';
         images.set(i, await decode(data, mimeType));
       } catch (error) {
+        // A file that REQUIRES AVIF has no other image to fall back to: untextured would be a silently wrong scene.
+        if (avif && avifRequired) throw new Error(`loadGltf: image ${i}: the file requires EXT_texture_avif and this AVIF image could not be decoded (${(error as Error).message}); ${AVIF_HELP}`);
         notes.push(`image ${i}: ${(error as Error).message}`);
       }
     }));

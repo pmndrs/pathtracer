@@ -5,28 +5,13 @@
  */
 import type { PtLookAtCamera } from '@pmndrs/pathtracer';
 import { loadGltf, type SceneCopyInput, type SunInput } from '@pmndrs/raytracer';
+import { ASSETS } from './assets.ts';
 import { cornellBox, CORNELL_CAMERA } from './cornell.ts';
+import { loadSponza, SPONZA_CREDIT } from './sponza.ts';
 
-const PINNED_ASSETS = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/';
-/**
- * Where the Khronos models come from. `?assets=<base>` swaps in a local mirror of the same pinned files (`node scripts/mirror-assets.mjs`; the smoke
- * script's `--assets <dir>` serves one), so headless checks do not depend on a network that drops large streams. Only a localhost base is accepted.
- */
-function assetsBase(): string {
-  if (typeof location === 'undefined') return PINNED_ASSETS;
-  const asked = new URLSearchParams(location.search).get('assets');
-  if (!asked) return PINNED_ASSETS;
-  try {
-    const url = new URL(asked);
-    if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return url.href.endsWith('/') ? url.href : `${url.href}/`;
-  } catch {
-    /* not a URL: ignore */
-  }
-  return PINNED_ASSETS;
-}
-export const ASSETS = assetsBase();
+export { ASSETS };
 
-/** Label -> source: `cornell` or a model URL. */
+/** Label -> source: `cornell`, a model URL, or `sponza:<parts>` (Intel's Sponza from `@pmndrs/sponza`, see sponza.ts). */
 export const SCENES: Record<string, string> = {
   'Cornell box': 'cornell',
   'Damaged Helmet': `${ASSETS}DamagedHelmet/glTF-Binary/DamagedHelmet.glb`,
@@ -35,6 +20,7 @@ export const SCENES: Record<string, string> = {
   'Clear Coat Test': `${ASSETS}ClearCoatTest/glTF-Binary/ClearCoatTest.glb`,
   'Metal Rough Spheres': `${ASSETS}MetalRoughSpheres/glTF-Binary/MetalRoughSpheres.glb`,
   'Dragon Attenuation': `${ASSETS}DragonAttenuation/glTF-Binary/DragonAttenuation.glb`,
+  'Sponza (Intel, ultra-light)': 'sponza:ultra-light',
 };
 
 export interface LoadedScene {
@@ -43,6 +29,8 @@ export interface LoadedScene {
   /** World bounds, for framing. */
   bounds: { min: number[]; max: number[] };
   name: string;
+  /** The attribution the model's licence asks for (shown by the scene picker). */
+  credit?: string;
 }
 
 /** A sun from elevation / azimuth in degrees. `direction` is the way the light travels (down). */
@@ -60,10 +48,22 @@ export function frameBounds(bounds: { min: readonly number[]; max: readonly numb
 }
 
 /** Loads a scene from `SCENES`. Models get a uniform sky and a sun; the Cornell box keeps its own ceiling light. */
-export async function loadScene(source: string | ArrayBuffer, name: string, light: { sky: number; sun: SunInput | null } = { sky: 1, sun: sunFrom(50, 30, 3) }): Promise<LoadedScene> {
+export async function loadScene(source: string | ArrayBuffer, name: string, lightOverride?: { sky: number; sun: SunInput | null }): Promise<LoadedScene> {
+  const light = lightOverride ?? { sky: 1, sun: sunFrom(50, 30, 3) };
   if (source === 'cornell') {
     const input = cornellBox();
     return { input, camera: CORNELL_CAMERA, bounds: { min: [-1, 0, -1], max: [1, 2, 1] }, name };
+  }
+  if (typeof source === 'string' && source.startsWith('sponza:')) {
+    const input = await loadSponza(source.slice(7).split('+') as Parameters<typeof loadSponza>[0]);
+    // The courtyard is a 17 m long, 5 m wide slot under an open roof 16 m up: only a sun along it reaches the floor (Intel's own sun direction), and it needs more of it. The arcades see the sky only through
+    // that slot, so the sky is brighter than the other scenes' too.
+    const lit = lightOverride ?? { sky: 4, sun: sunFrom(56, -101, 16) };
+    input.environment = { radiance: [0.8 * lit.sky, 0.9 * lit.sky, lit.sky] };
+    input.sun = lit.sun;
+    if (input.notes.length) console.info(`glTF notes for ${name}:\n${input.notes.join('\n')}`);
+    // Intel's first camera stands in the courtyard at eye height.
+    return { input, camera: input.cameras[0]?.camera ?? frameBounds(input.bounds), bounds: input.bounds, name, credit: SPONZA_CREDIT };
   }
   const input = await loadGltf(source);
   input.environment = { radiance: [0.8 * light.sky, 0.9 * light.sky, light.sky] };
