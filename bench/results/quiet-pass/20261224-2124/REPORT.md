@@ -14,7 +14,7 @@ changed.** Ratios are medians of interleaved pairs unless noted; below 1 means f
   Two are worth a second look: **CWBVH8 beats the BVH4 default on this Mac** by 10-24% per sample, and **D32's packed scene copy costs 1-5%** on the megakernel.
 - **The neural-cache chain does not fit 60 fps at 960x540** (21.9 ms per frame against 16.7), but is 28% faster than the plain chain and fits at 640x360 (11.4 ms).
 - **One default looks wrong: roulette in `preview` (D46)** costs 0-46% more time to equal noise at that mode's own depth, on six scenes.
-- **The other settings can stay** (wavefront scheduling, exact cutouts, moving-camera caps, probes in reflections). For ReSTIR, 16 candidates look slightly better than 8.
+- **The other settings can stay** (wavefront scheduling, exact cutouts, moving-camera caps, probes in reflections). For ReSTIR, 16 candidates and a history cap of 8 look slightly better than today's 8 and 20.
 - **Fog in the real-time chain:** the new accumulator removes most of the bias and is cheaper, but leaves visible blotches, so it is not ready to be the default.
 - **Timing on this Mac needs two locks.** Another project's GPU jobs overlapped our first runs without the runner noticing and moved results by up to 2x.
 
@@ -211,7 +211,19 @@ Final image at frame 16 after denoising and upscaling, mean of 4 hashed seeds; t
 - **ReSTIR halves the error with 64 lights** and takes 11-20% off elsewhere, for 0.15-0.2 ms on the small scenes and 2.1 ms on Sponza.
 - **16 candidates are the best value:** the lowest FLIP on every scene (.0495 against .0527, .0392 / .0416, .0125 / .0135, .2323 / .2337) for 0.01-0.15 ms.
 - **The unbiased form is the better one:** `biased` has the same relMSE, is darker by 1.2-3.1 points on three of four scenes, and saves no time (frame 1.19 / 0.83 / 1.08 / 22.05 ms against 1.14 / 0.85 / 1.07 / 20.63).
-- 4 spatial samples gain about as much as 16 candidates, for more time. `historyCap` was not swept.
+- 4 spatial samples gain about as much as 16 candidates, for more time.
+
+**History cap** (`historyCap`, mean of 3 seeds, 8 candidates, 2 spatial samples, unbiased). Still = frame 64, moving = mean of three poses on a camera path.
+
+| scene | still FLIP, cap 8 / 20 / 40 | moving FLIP | still relMSE | moving relMSE |
+|---|---|---|---|---|
+| many-lights-64 | **.0387** / .0411 / .0442 | **.0508** / .0531 / .0549 | .0026 / .0028 / .0030 | .0044 / .0046 / .0047 |
+| many-lights-256 | **.0327** / .0348 / .0379 | **.0427** / .0443 / .0464 | .0171 / .0172 / .0176 | .0244 / .0246 / .0247 |
+| lights-mix-lamps | **.0092** / .0107 / .0128 | **.0151** / .0152 / .0168 | .0025 / .0025 / .0026 | .0054 / .0054 / .0058 |
+| sponza-lamps | .1591 / .1598 / .1610 | .2031 / .2037 / .2043 | .0964 / .0790 / **.0737** | **.198** / .264 / .318 |
+
+**A cap of 8 is better than the default 20** on every scene by FLIP, and by a quarter in relMSE on Sponza in motion. The one exception is Sponza's relMSE with a still camera (.096 against .079).
+Flicker does not depend on the cap. 16 candidates and a cap of 8 were not run together.
 
 ### D4. Other opt-in features
 
@@ -328,7 +340,7 @@ Seconds from start to the denoised image (32 samples, warm runs): 960x540 2.0 (K
 1. **CWBVH8 as the default on Apple?** Suggestion: yes, chosen per platform, once it has been checked on Bistro-sized scenes. For: 10-24% faster per sample here, 21% on shadow rays.
    Against: two formats to support, and on the 3060 it is only level with binary. The setting exists.
 2. **Roulette in `preview` (D46).** Suggestion: turn it off. For: it loses 0-46% of time to equal noise on six scenes at preview's depth (D9). Against: single frames get 3-27% cheaper, if frame rate matters more than noise.
-3. **ReSTIR in the real-time chain (P4.2d, P4.2g).** Suggestion: 16 candidates instead of 8, 2 spatial samples, unbiased, and switch it on for scenes with many lights. For: lowest FLIP on all four scenes for at most 0.15 ms. Against: small gains over 8.
+3. **ReSTIR in the real-time chain (P4.2d, P4.2g).** Suggestion: `historyCap` 8 instead of 20 and 16 candidates instead of 8; keep 2 spatial samples and unbiased; switch ReSTIR on for scenes with many lights. For: each change gives the lowest FLIP on all four scenes; the cap is free, the candidates cost at most 0.15 ms. Against: the gains are small, and the two were not run together.
 4. **Packed scene copy.** Suggestion: keep `packed`. For: one storage buffer less, which Apple's limit of 10 needs for hooks and GI. Against: 1-5% on the megakernel, which `split` gives back.
 5. **Hit shading in reflections (P1.5b).** Suggestion: keep probes. For: `rtShade` flickers 1.0-2.2x as much. Against: `rtShade` is the more accurate one.
 6. **`compensated` environment sampling, and luminance sampling of textured emitters.** Suggestion: run both on more scenes. 28% and 68% less time to equal noise, but on one scene each.
