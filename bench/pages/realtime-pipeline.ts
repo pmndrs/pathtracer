@@ -39,7 +39,7 @@
  *       accumulator (`RestTemporalArm`, `RealtimeSessionOptions.restTemporal`) in its place; the values are INTERLEAVED per round (`timingRounds`=5, order alternates, `restWarm`=32
  *       frames after each switch so the accumulator is past its young-history extra blur), keys `<tag>_restOff_time_*` / `<tag>_restOn_time_*`, paired per-round ratios
  *       `<tag>_rest_ratio_<v>_vs_<first>_<stage>`; needs a `frameMedia` kernel, i.e. a media scene: scenes=vol-cornell-fog. Unset: the timing scenario is unchanged)
- *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=1 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  dn=k:v;diffuse.k:v (SVGF options of the static / path chains, bench/realtime/denoiser-arg.ts)  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
+ *       emitThreshold=0 (>0: luminance of the reference above which a pixel is an emitter: per-region relMSE / flicker, `_emit` / `_rest`)  ad=frameEmission:none,k:v (extra adapter settings of the kernel)  candidates=8 spatial=2 historyCap=20 bias=biased|unbiased vis=0|1 (ReSTIR initialVisibility)  reactiveCap=8  dn=k:v;diffuse.k:v (SVGF options of the static / path chains, bench/realtime/denoiser-arg.ts)  timingMin=250  timingVariant=svgf|oidn-fast|none (the chain's denoiser in the timing scenario)
  */
 import type { PtFrame, PtIntegratorOptions, PtLookAtCamera, PtMegakernel, PtRestirOptions } from '@pmndrs/pathtracer';
 import { PtMegakernelAdapter } from '../adapters/pt-megakernel/index.ts';
@@ -525,7 +525,7 @@ try {
   const restirOptions = (mode = 'on'): PtRestirOptions => {
     const unbiased = mode === 'giu';
     const bias = unbiased ? 'unbiased' : ((args.bias ?? 'unbiased') as 'biased' | 'unbiased');
-    return { candidates: numberArg(args, 'candidates', 8), spatial: numberArg(args, 'spatial', 2), bias, ...(unbiased ? { initialVisibility: false } : args.vis !== undefined ? { initialVisibility: args.vis === '1' } : {}), ...(mode === 'gi' || unbiased ? { gi: { bias: unbiased ? 'unbiased' : (args.gi_bias ?? 'biased') as 'biased' | 'unbiased', spatial: numberArg(args, 'gi_spatial', 1), temporal: numberArg(args, 'gi_temporal', 1) === 1, spatialRadius: numberArg(args, 'gi_radius', 16) } } : {}) };
+    return { candidates: numberArg(args, 'candidates', 8), spatial: numberArg(args, 'spatial', 2), ...(args.historyCap !== undefined ? { historyCap: numberArg(args, 'historyCap', 20) } : {}), bias, ...(unbiased ? { initialVisibility: false } : args.vis !== undefined ? { initialVisibility: args.vis === '1' } : {}), ...(mode === 'gi' || unbiased ? { gi: { bias: unbiased ? 'unbiased' : (args.gi_bias ?? 'biased') as 'biased' | 'unbiased', spatial: numberArg(args, 'gi_spatial', 1), temporal: numberArg(args, 'gi_temporal', 1) === 1, spatialRadius: numberArg(args, 'gi_radius', 16) } } : {}) };
   };
   const rows: string[] = [];
   const pathRows: string[] = [];

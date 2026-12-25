@@ -12,7 +12,7 @@
  * rounds, reported per million queries (inference) and per step (training). Ours also reports GPU timestamps of one pass (the N2 number).
  * The WebNN rows pay the hand-off through script (`writeTensor` once, `readTensor` once per sample) amortised over those dispatches.
  *
- * Args: network=default|compact  type=f32|f16 (operand type of every arm)  rows=16384 (queries per inference dispatch)  batch=16384 (training batch)
+ * Args: infer=tiled|portable|sgm (our inference kernel; default tiled)  network=default|compact  type=f32|f16 (operand type of every arm)  rows=16384 (queries per inference dispatch)  batch=16384 (training batch)
  *       warm=20 (Adam steps before the weights are exported)  repeats=5 (rounds)  sampleMs=100 (each sample queues dispatches for at least this long)  maxInner=256  arms=ours,ort,webnn  trainArms=ours,webnn
  *       parityRows=256  parityBatch=1024  paritySteps=3  gemmC=zero|none (WebNN gemm bias; default zero on Windows)  parity=strict|report  seed=1
  */
@@ -157,9 +157,9 @@ try {
     targets.set([0.2 + 3 * u * u, 0.5 + Math.sin(6 * v), 1 + u * v].slice(0, shape.outputs), r * shape.outputs);
   }
 
-  // Our engine: portable tiled kernels, buffer hooks.
+  // Our engine, buffer hooks. `infer=portable` is the old per-record kernel (what rows before 2026-12-25 measured), `sgm` the subgroup matrices.
   const precision: Precision = type;
-  const arm = inferArmOptions('portable', adapter, device, shape, precision, { records: 64, subgroups: 1, tile: 8 });
+  const arm = inferArmOptions(args.infer ?? 'tiled', adapter, device, shape, precision, { records: 64, subgroups: 1, tile: 8 });
   const fwdArm = forwardArmOptions('tiled', adapter, device, shape, arm.precision, {});
   const gradArm = gradientArmOptions('tiled', adapter, device, shape, fwdArm.precision);
   const mlp = await MlpEngine.create(device, {
@@ -174,6 +174,7 @@ try {
     forward: fwdArm.forward,
     forwardOptions: {},
     ...(arm.infer ? { infer: arm.infer } : {}),
+    ...(arm.sgm ? { sgm: arm.sgm } : {}),
   });
   const inputBuffer = storageBuffer(device, inputs, 'inputs');
   const targetBuffer = storageBuffer(device, targets, 'targets');

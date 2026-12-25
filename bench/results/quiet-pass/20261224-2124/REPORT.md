@@ -2,7 +2,7 @@
 
 MacBook with Apple M5 Pro, 18 cores, AC power, Chrome 159.0.8154.113, `main` at 17d696c (bvh 0.1.5, denoiser 2.3.0, upscaler 0.6.2). No thermal
 warning at any point (`pmset -g therm`; a coarse signal). Load1 1.3-5.1 during the steps quoted here, on 18 cores. The maintainer's desktop apps stayed open.
-Covers class A of [QUIET-PASS.md](../../../../docs/internal/QUIET-PASS.md) for the Mac and most Mac rows of B and C. **No default and no DECISIONS row was
+Covers class A of [QUIET-PASS.md](../../../../docs/internal/QUIET-PASS.md) for the Mac and the Mac rows of B and C, except those under [Not run](#not-run). **No default and no DECISIONS row was
 changed.** Ratios are medians of interleaved pairs unless noted; below 1 means faster than the arm it is compared with.
 
 ## Summary
@@ -13,6 +13,9 @@ changed.** Ratios are medians of interleaved pairs unless noted; below 1 means f
 - **The provisional defaults hold:** D42 (BVH4), D45 (auto fog majorant), D44 (transmittance roulette), D38 (fog estimators), R3 (depth cap).
   Two are worth a second look: **CWBVH8 beats the BVH4 default on this Mac** by 10-24% per sample, and **D32's packed scene copy costs 1-5%** on the megakernel.
 - **The neural-cache chain does not fit 60 fps at 960x540** (21.9 ms per frame against 16.7), but is 28% faster than the plain chain and fits at 640x360 (11.4 ms).
+- **One default looks wrong: roulette in `preview` (D46)** costs 0-46% more time to equal noise at that mode's own depth, on six scenes.
+- **The other settings can stay** (wavefront scheduling, exact cutouts, moving-camera caps, probes in reflections). For ReSTIR, 16 candidates look slightly better than 8.
+- **Fog in the real-time chain:** the new accumulator removes most of the bias and is cheaper, but leaves visible blotches, so it is not ready to be the default.
 - **Timing on this Mac needs two locks.** Another project's GPU jobs overlapped our first runs without the runner noticing and moved results by up to 2x.
 
 ## How far to trust these numbers
@@ -21,7 +24,7 @@ The first pass (batches 1-5) was disturbed. Jobs from the `gi` project take thei
 `/tmp/rt-gpu.lock`, so headless Chromes of both projects ran together at load 1-2. The runner's `loaded` flag looks at load and foreign GPU processes only
 before a run, so those rows still read `valid`. Midway through, this session wrongly assumed that the two projects shared one lock.
 
-Batches 6-12 hold both locks (ours first, then gi's), and a watcher saw no foreign headless Chrome in any step. Repeats that had swung up to 2x now agree to
+Batches 6-18 hold both locks (ours first, then gi's), and a watcher saw no foreign headless Chrome in any step. Repeats that had swung up to 2x now agree to
 about 1-2%. Tables marked † come from the earlier batches: they had a tight spread there and were not repeated.
 
 ## A. Class A
@@ -54,7 +57,7 @@ ms per pass, default mode / all rays, reflections 36e206a (the last commit with 
 | box room † | .272 / .441 | .222 / .374 | .224 / .377 |
 | Sponza | 1.481 / 1.769 | .758-.778 / .929-.956 | .761 / .933 |
 
-No regression: within 6% of the wrapper everywhere, and faster than three-mesh-bvh everywhere. The page has no flicker row; that part of P1.5b was not measured.
+No regression: within 6% of the wrapper everywhere, and faster than three-mesh-bvh everywhere. Flicker is in D5.
 
 ### A3. The real-time neural-cache chain (N11, N11.4, N11.7, N11.13, N6e)
 
@@ -111,7 +114,7 @@ estimate (half the pair difference each) was right to 6%, so A1 does not move. 1
 | **D44 transmittance roulette** (M14) | time .628 cloud256, .961 smoke, .962 grid-cloud; variance x1.01 / 1.01 / 1.00; no bias (z under 1.6) | holds; equal-time variance .63-.97 |
 | **D38 forced + equiangular** | equal-time variance against plain: thin-fog-sun .0007, lamp-fog .49, cornell-fog .99, smoke 1.03, milk 1.14; time 1.05-1.16 | holds; it costs 3-14% where fog is thick, and wins by a lot where it is thin |
 | **D38 scatter cap** | cap 1024 takes 2.82x the time of 256 on a white tau-200 sphere; 256 is darker, as designed | holds |
-| **D46 roulette in `preview`** (P2.13) | time to equal noise with `rrStartDepth` 3, megakernel at reference depth. Cornell: 1e-2 .98 to .26 s, 1e-3 1.2 to .59 s. Sponza 1e-2: 42.9 to 50.3 s (extrapolated) | holds on Cornell; **loses 17% on Sponza** (.85x per sample, 1.4x the noise). `preview` itself (`maxDepth` 4) was not timed |
+| **D46 roulette in `preview`** (P2.13) | time to equal noise with `rrStartDepth` 3, megakernel at reference depth. Cornell: 1e-2 .98 to .26 s, 1e-3 1.2 to .59 s. Sponza 1e-2: 42.9 to 50.3 s (extrapolated) | holds on Cornell; **loses 17% on Sponza** (.85x per sample, 1.4x the noise). At `preview`'s own depth it never wins: see D9 |
 | **R3 depth cap** (real time, 4 vertices) | chain frame, cap / rr1 / rr2: Cornell 5.10 / 4.60 / 4.68, Sponza 31.5 / 20.3 / 20.9 ms. At 2 spp: 8.63 / 7.65 / 7.69 and 58.5 / 36.4 / 38.2 | roulette is 35% cheaper on Sponza, but its denoised error is 1.05-2.7x (REALTIME-QUALITY-58), so the cap stays |
 | **P3.1 scheduler** † | wavefront / megakernel: Cornell .55, Sponza .80, quad-light 1.14-1.27, env-sphere 1.38-1.47; `auto` .47 / .80 / about 1 / .48-.50 | `ptwfAutoPolicy` holds: best or tied on all four |
 | **P5.v12 media scheduler** | wavefront / megakernel: cornell-fog .566, smoke .811, milk 1.204 | holds for homogeneous fog; smoke would gain too |
@@ -155,6 +158,157 @@ Medians of 5 ABBA pairs, 32 records per workgroup unless noted.
 On Apple: `blocked` with one subgroup for f16 inference (12% faster), `row` for training. `blocked` nearly doubles a training step, the opposite of NVIDIA.
 Matrix gradients save 0.02 ms but force the `blocked` layout, so they lose overall. The bit mask gains nothing.
 
+## D. The remaining Mac rows (batches 13-18)
+
+Both locks held, no foreign headless Chrome in any step, spread mostly under 1% (Cornell in the scheduler table: up to 13%). None of these decides a default by itself.
+
+### D1. Wavefront scheduling (P3.2, P3.3, P3.4, P3.8, P3.9, P3.10)
+
+ms per sample against the megakernel; images agree to 1.4e-5.
+
+| scene | plain wavefront | `auto` | refill | batch | ordered | refill, 4 layers | primary queue |
+|---|---|---|---|---|---|---|---|
+| Cornell | .547 | .522 | **.498** | .603 | .615 | .621 | .666 |
+| Sponza | **.797** | **.797** | 1.033 | .817 | .931 | .865 | .941 |
+
+- `auto` is best or tied on Sponza, env-sphere (.454), foliage (.686) and quad-light (1.00), and within the spread of the best on Cornell. **`ptwfAutoPolicy` stays as it is.**
+- Subgroup appends change time by 0-3%; the material and octant sorts cost 2-14%. **All stay off.**
+- Time per stage on Cornell, ms per sample: intersect 2.41, shade 2.90, shadow 1.72, camera and args 0.16. Shading is the largest part there, intersection on env-sphere (.84 of 2.0).
+
+### D2. Cutouts (R2, R2b, P3.7)
+
+Time per sample against the exact policy, then the error at the same sample count (relMSE; exact is 0.8-1.0e-4 on the foliage scenes) against our own 16384 spp render with another seed.
+
+| `alphaShadow` | time, megakernel foliage / dense / grid12 / grid16 | brightness | relMSE on the foliage scenes | verdict |
+|---|---|---|---|---|
+| `shadow` (solid cards) | .84 / .77 / .86 / .86 | -9 to -13% | 4-6e-2 | biased |
+| `transmit` (the `preview` / `realtime` preset) | .93 / .84 / .93 / .93 | +1.3 to +4.9% | 1.1-1.8e-1 | right on average, wrong per pixel |
+| `coverage` | .82 / .76 / .83 / .84 | +1.3 to +4.9% | 1.1-1.8e-1 | same image as `transmit`, 9-12% faster on the megakernel |
+| `stochastic` | .94 / .94 / .95 / .96 | -0.1 to -0.4% | 6-9e-2 | wrong per pixel |
+| `firstk` | 1.03 / .98 / 1.07 / 1.07 | -1.7 to -2.6% | 0.8-1.2e-2 | no time saved |
+| `roulette` | 1.05 / 1.00 / 1.11 / 1.11 | unbiased | 5-6e-4 | **5-8x the time to equal noise** |
+| `classified` | 1.07 / 1.03 / 1.18 / **.58** | unbiased | same as exact | **42% faster when the cards line up with the texture (grid16), otherwise 3-18% slower** |
+
+- **`exact` stays the default.** `classified` is worth switching on for grid-aligned cards; no other unbiased mode pays.
+- `coverage` would do the presets' job for less time on the megakernel (.82 against .93 on foliage). On the wavefront the two are level (.90 / .92).
+- The older ray-class policies (R2) take .70-.98x the time on foliage; on `tex-mask` the `opaque` ones are 3-8% too dark. They stay opt-in.
+
+### D3. ReSTIR settings for the real-time chain (P4.2d, P4.2g, #58)
+
+Final image at frame 16 after denoising and upscaling, mean of 4 hashed seeds; times from the timed runs. `cN` = candidates, `kN` = spatial samples, unbiased unless noted.
+
+| scene | | no ReSTIR | c4 k2 | c8 k1 | **c8 k2 (default sizes)** | **c16 k2** | c8 k4 | c8 k2 biased |
+|---|---|---|---|---|---|---|---|---|
+| many-lights-64 | relMSE | .0067 | .0041 | .0037 | .0034 | **.0032** | .0033 | .0035 |
+| | bias | -2.7% | -1.2% | -0.7% | -0.6% | -0.6% | -0.5% | -1.9% |
+| many-lights-256 | relMSE | .0216 | .0201 | .0198 | .0193 | **.0184** | .0188 | .0184 |
+| | bias | -2.4% | -0.6% | -0.9% | -0.7% | -0.7% | -0.5% | -1.9% |
+| lights-mix-lamps | relMSE | .0036 | .0030 | .0030 | .0029 | .0029 | .0029 | .0029 |
+| | bias | -2.2% | -1.2% | -0.8% | -0.8% | -0.5% | -0.7% | -0.8% |
+| sponza-lamps | relMSE | .132 | .135 ± .021 | .113 | .113 ± .007 | .109 ± .004 | .102 | .103 |
+| | bias | -12.6% | -10.7% | -10.6% | -10.3% | **-9.8%** | -10.0% | -13.4% |
+
+- **ReSTIR halves the error with 64 lights** and takes 11-20% off elsewhere, for 0.15-0.2 ms on the small scenes and 2.1 ms on Sponza.
+- **16 candidates are the best value:** the lowest FLIP on every scene (.0495 against .0527, .0392 / .0416, .0125 / .0135, .2323 / .2337) for 0.01-0.15 ms.
+- **The unbiased form is the better one:** `biased` has the same relMSE, is darker by 1.2-3.1 points on three of four scenes, and saves no time (frame 1.19 / 0.83 / 1.08 / 22.05 ms against 1.14 / 0.85 / 1.07 / 20.63).
+- 4 spatial samples gain about as much as 16 candidates, for more time. `historyCap` was not swept.
+
+### D4. Other opt-in features
+
+| item | result |
+|---|---|
+| **Textured emitters in NEE** (P1.4c6), `tex-emitter` | uniform 1.43x, luminance 1.49x the time per sample; relMSE 5.3e-4 / 1.8e-4 / 1.2e-4, so **time to equal noise .49 and .32**. A candidate default, but this is one scene |
+| V-buffer primaries (P3.6) | Cornell 1.01, tex-mask 1.00, Sponza .964 (megakernel) and .952 (wavefront); .92 at depth 2 |
+| Corrected reduced material (R1.v), `lod-corr` against `lod` | megakernel +5-10% Sheen, +24-27% ClearCoat, +13-19% MetalRough; wavefront about 0%. **D37 expected "within noise": true on the wavefront only** |
+| Chunked scene copy (P1.4e) | megakernel Cornell .963, Sponza **1.064**; wavefront 1.00. Over the row's 1.03 line on the megakernel |
+| Walk trip guard (P1.13a) | megakernel +1.4 to +2%, wavefront up to +0.4% |
+| Packed walk (P1.14) | within 0.6% |
+| Second grid (P5.v11) | about 2% |
+| Interval batches (P5.rc6) | 98-99% of the plain clamped rate. `morton` order gains nothing on cascades 0-2, and 14-16% on cascade 3 |
+| Grid storage (#70), time against the dense brick grid: cloud256 / bunny / smoke / WDAS | atlas .66 / .84 / 1.02 / .64; r16 atlas **.64 / .77 / 1.01 / .61**; NanoVDB pool 1.5 / 2.4 / 2.7 / 2.2. `nodeMax` is 1.9-2.9x slower than the pool's own brick majorant. **The r16 atlas is the fastest storage on the Mac; `nodeMax` never pays** |
+| Hash grid, path continued on a miss (N7a) | cut frame 1.8 to 2.3 ms; first frame bias -31.5% to +0.5%, relMSE 5.4 to 14.7. Stays off |
+| Spread termination (N12.4) | +0.2 ms; relMSE +6% at frame 1, -2% (hash) and -8% (network) at frame 256 |
+| Hash encoding (N4) | training step .65 against .50 ms; relMSE after 1024 steps .149-.164 against .152 |
+| tgpt event-loop yield (P0.28) | same 86.9 ms per sample; longest block 4690 to 55 ms |
+
+### D5. Reflections flicker (P1.5b, #59)
+
+Reflections b190d5f, camera orbit, standard deviation over time; two repeats agree.
+
+| region | probes (default) | `rtShade` |
+|---|---|---|
+| reflection of the plate | .125 | .270 |
+| under the plate | .21 | .35 |
+| car paint | .742 | .938 (pixels drifting by more than 8 levels: .18% to 15.6%) |
+| CarConcept reflection | .342 | .374 |
+| Sponza | .514 | .532 |
+
+`rtShade` flickers more wherever the two differ. **Suggestion: keep probes as the default.** The third option, `combined`, is in the unmerged [reflections#3](https://github.com/pmndrs/reflections/pull/3) and this bench has no switch for it.
+
+### D6. Settings while the camera moves (#40)
+
+960x540 to 1080p, final image, camera path of the hero page.
+
+- **Firefly clamp 3 while moving: keep it off.** It darkens (plain -6.7 to -7.8%, cache -5.8 to -6.9%), FLIP gets slightly worse (.0804 to .0842) and relMSE does not improve.
+- **Upscaler history cap 8: keep it.** FLIP at a moving frame: 4 .1087, 8 .1089, 24 .1095 (plain); 24 is also worse with the cache.
+- **Training steps while moving, 1 or 2:** equal within noise (FLIP .1095 / .1084); 1 saves 0.5 ms.
+- **In a live Chrome window** the frame takes 20.4-22.2 ms (39-42 fps), moving or still, for every one of these settings. (The last two of eight runs drifted to 25 ms, a repeat of the default included.)
+- **Dynamic resolution works.** With a 16.7 ms target the film settles at 840x472 and 16.3-16.4 ms, moving or still, with no size change while measured.
+- **The one-time switch for slow GPUs works.** With an extra 60 ms per frame it went from 960x540 to 640x360 once, after 8.5 s, and stayed there.
+- Trailing against grain was judged by numbers (FLIP and relMSE on moving frames), not by a person.
+
+### D7. Fog in the real-time chain (#27)
+
+Bias of the finished image, `rest-temporal` against the current split chain, 3 hashed seeds, still camera at frames 1 / 4 / 16 / 64:
+
+| scene | `rest-temporal` | current |
+|---|---|---|
+| cloud | +.2 / -.05 / -.08 / -.02% | -1.7 / -3.6 / -1.9 / -1.6% |
+| fog | -.7 / -.25 / +.6 / -.2% | -1.4 / -3.2 / -.4 / -1.1% |
+| lamp in fog | -1.3 / -.24 / -.59 / -.15% | -2.1 / -3.0 / -1.5 / -1.0% |
+
+- **Moving camera:** at most .7% off, against up to 2.8%.
+- **Noise is mixed:** the first frame is noisier (fog .034 against .028, cloud .0265 / .0173). At frame 64 the cloud is better (.0034 / .0061), fog level and the lamp slightly worse (2.2e-4 / 1.85e-4). Flicker is equal.
+- **It is also cheaper** (post .21 to .13 ms).
+- **But it looks worse in fog.** Side by side (tonemapped, frames 4 and 64 still, frame 32 moving), `rest-temporal` leaves soft blotches over the walls and the box, still visible at frame 64; the
+  current chain is smooth. On the cloud it keeps more of the shape than the current chain, which smears it, but it is blotchy at frame 4. The error averages do not show this.
+
+**Suggestion: do not make it the default.** The low bias is real; the blotches need fixing first (a wider or longer blur on young history is the obvious thing to try).
+
+### D8. Network kernels against ONNX Runtime and WebNN (N5)
+
+16,384 queries per dispatch, windowed Chrome, medians of 3 runs. The page compared our old per-record kernel until now; it uses our default (`tiled`) from this report on.
+
+| | f32 | f16 |
+|---|---|---|
+| ours, tiled (default), ms per million queries | 22.9 | 12.7 |
+| ours, subgroup matrices, 1 subgroup | 38.0 | 14.2 |
+| ONNX Runtime Web (WebGPU) | **20.5** | **11.9** |
+| WebNN (Core ML) | 27.8 | 21.3 |
+| training step, ours / WebNN, ms | **.79** / 1.06 | **.52** / 1.07 |
+
+ONNX Runtime is about 10% (f32) and 6% (f16) faster than our kernel, but it runs on its own GPU device, so our buffers cannot be handed to it. Our training step is 25% (f32) and 52% (f16) faster than WebNN's.
+The matrix kernels do not pay at this small batch; the kernel table above uses a larger one.
+
+### D9. Roulette in `preview` at its own depth (P2.13, D46)
+
+`mode: 'preview'`, `maxDepth` 4, megakernel, 5 rounds; error against our own preview render without roulette.
+
+| scene | time per sample, roulette / none | time to equal noise |
+|---|---|---|
+| Cornell | .89 | 1.27 |
+| Sponza | .73 | 1.46 |
+| env-sphere | .91 | 1.20 |
+| MetalRoughSpheres | .93 | 1.16 |
+| foliage | .87 | 1.02 |
+| quad-light | 1.00 | 1.00 |
+
+**Roulette never wins at preview's depth:** 3-27% cheaper samples, but 0-46% more time to the same noise. The gain in table B was measured at reference depth (32 bounces). This argues for reopening D46.
+
+### D10. God rays example (V6.4b)
+
+Seconds from start to the denoised image (32 samples, warm runs): 960x540 2.0 (Khronos Sponza) and 2.35 (Intel Sponza); 1280x720 3.4-3.6 and 3.8-4.1. The provisional 4.4-5 and 17-25 s came from a loaded machine and 64 samples.
+
 ## Checked along the way
 
 - **Possible fog bias: ruled out.** Brick majorant on the 128^3 thick cloud read z 3.7 with 8 seeds. With 48 seeds and control pairs, z is 0.08 and 0.85 and the means agree to 4e-5.
@@ -164,26 +318,30 @@ Matrix gradients save 0.02 ms but force the `blocked` layout, so they lose overa
 
 ## Not run
 
-- R2 / R2b cutout policies, P3.2-P3.10 refill and sort settings, the N7a Mac cut, V6.4b, #70 NanoVDB `nodeMax`, tgpt-megakernel at 1024 spp on Sponza, and the class C rows not listed above. None decides a default.
-- P5.5's `historyCap` and `minDistance` sweep: the page has no argument for either. The training-step comparisons of N11.1 on the RTX 3060 (now in the Windows list).
-- Dynamic resolution and the caps while the camera moves (#40): a person has to judge them in a live window.
-- `pt-mk-lod-corr` (R1.v) is not a registered renderer, and compensated sampling needs an environment map, which Sponza does not have.
+- P5.5's `historyCap` and `minDistance` sweep for ReSTIR **GI**: the page has no argument for either.
+- `combined` hit shading in reflections (P1.5b): it is in an unmerged pull request and the flicker bench has no switch for it.
+- Compensated environment sampling on Sponza: it needs an environment map, which Sponza does not have.
+- The training-step comparisons of N11.1 on the RTX 3060 are in the Windows list.
 
 ## Decisions for the maintainer
 
 1. **CWBVH8 as the default on Apple?** Suggestion: yes, chosen per platform, once it has been checked on Bistro-sized scenes. For: 10-24% faster per sample here, 21% on shadow rays.
    Against: two formats to support, and on the 3060 it is only level with binary. The setting exists.
-2. **Packed scene copy.** Suggestion: keep `packed`. For: one storage buffer less, which Apple's limit of 10 needs for hooks and GI. Against: 1-5% on the megakernel, which `split` gives back.
-3. **Roulette in `preview`.** Suggestion: keep it, and time `preview` itself on an open scene before calling it final.
-4. **`compensated` environment sampling.** Suggestion: run it on more maps; 28% less time to equal noise on one scene is promising but not enough to flip.
-5. **Apple's layouts for the network kernels.** Suggestion: `blocked` with one subgroup for f16 inference, `row` for training, as a per-platform choice.
+2. **Roulette in `preview` (D46).** Suggestion: turn it off. For: it loses 0-46% of time to equal noise on six scenes at preview's depth (D9). Against: single frames get 3-27% cheaper, if frame rate matters more than noise.
+3. **ReSTIR in the real-time chain (P4.2d, P4.2g).** Suggestion: 16 candidates instead of 8, 2 spatial samples, unbiased, and switch it on for scenes with many lights. For: lowest FLIP on all four scenes for at most 0.15 ms. Against: small gains over 8.
+4. **Packed scene copy.** Suggestion: keep `packed`. For: one storage buffer less, which Apple's limit of 10 needs for hooks and GI. Against: 1-5% on the megakernel, which `split` gives back.
+5. **Hit shading in reflections (P1.5b).** Suggestion: keep probes. For: `rtShade` flickers 1.0-2.2x as much. Against: `rtShade` is the more accurate one.
+6. **`compensated` environment sampling, and luminance sampling of textured emitters.** Suggestion: run both on more scenes. 28% and 68% less time to equal noise, but on one scene each.
+7. **Apple's layouts for the network kernels.** Suggestion: `blocked` with one subgroup for f16 inference, `row` for training, as a per-platform choice.
 
 ## Next steps
 
 1. Make the runner take both locks, or refuse a timed run while a foreign headless Chrome is alive, checked during the run and not only before it.
-2. A person looks at the moving-camera settings (#40) and the live media page (#27).
+2. Remove the blotches of `rest-temporal` in fog (#27), then look again side by side.
 3. Re-render the Mitsuba fog references that predate V755.
-4. Put `emisT=off,on` and an `spp` list into the page's `timing` scenario, which silently used only the first.
+4. Try `coverage` in place of `transmit` in the presets on the megakernel: same image, 9-12% faster on the foliage scenes (D2).
+5. Put `emisT=off,on` and an `spp` list into the page's `timing` scenario, which silently used only the first.
+6. Windows: the 3060 rows of QUIET-PASS (P4.5b and the training steps).
 
 ## Files
 

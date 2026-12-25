@@ -1,6 +1,6 @@
 # Quiet pass
 
-> **Mac: class A is done (2026-12-24 / 25), with most Mac rows of B and C:** [REPORT](../../bench/results/quiet-pass/20261224-2124/REPORT.md). No default changed. The B / C rows below keep their commands
+> **Mac: done (2026-12-24 / 25), class A and the Mac rows of B and C:** [REPORT](../../bench/results/quiet-pass/20261224-2124/REPORT.md). No default changed. The B / C rows below keep their commands
 > for a rerun; the report's tables hold the numbers and list what was not run.
 
 _Triaged 2026-12-15. The maintainer decided that library defaults go with the best provisional evidence (best-effort timings from the shared
@@ -211,7 +211,7 @@ Rows other TASKS lines point at by name (P1.5, N6, N6.5, P0.27, P3.1, P3.2, R2b,
 
 ## Reported
 
-- 2026-12-24 21:24 to 12-25, Mac (M5 Pro): class A (A1-A5) and most Mac B / C rows, both GPU locks held from batch 6 on: `bench/results/quiet-pass/20261224-2124/REPORT.md`.
+- 2026-12-24 21:24 to 12-25, Mac (M5 Pro): class A (A1-A5) and the Mac B / C rows, both GPU locks held from batch 6 on: `bench/results/quiet-pass/20261224-2124/REPORT.md`.
 - 2026-11-14 14:19: P1.6 (no call), P0.25 (M5 baseline done), P2.15 (extra pt-megakernel row) and X1 (M5):
   `bench/results/quiet-pass/20261114-1419/REPORT.md`.
 - 2026-11-14 15:43: P1.6 rerun with batch timing (defaults best or tied; compact record slower):
