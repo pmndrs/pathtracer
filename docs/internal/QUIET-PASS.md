@@ -97,6 +97,7 @@ Throttling is part of this machine (D48): the 3060 Laptop reaches its thermal li
 
 - Command: `node bench/runner/run.ts --page nrc-pipeline-study --headed --gpu nvidia --timeout 3600000 --args scenarios=static frames=8 checkpoints=8 refFile=<ours or Mitsuba> flip=0 upload=0` (the `time_*` metrics; `--headed` uses the runner's own Chrome stable pinned to the NVIDIA GPU; the app browser pane would run the Intel iGPU; `refFile` = our own 4096 spp render, `reference-ours-4096spp.pfm`, as the Mac PFMs are not here). Provisional (3060 headless, load 16): plain 55, cache 50, denoise 2.5, upscale 4.8 ms.
 - Result 2026-12-19 (sustained, D48): plain arm 56 ms, NRC arm 68 ms per frame at 960x540: the chain does not fit 16.7 ms on the 3060.
+- Still to run (moved from issue #41): the training-step cost, the same command with `steps=1`, `2`, `4` and `16`. Mac: chain 21.9 / 22.4 / 23.4 / 29.7 ms.
 - Backs: whether the chain fits 16.7 ms on the 3060 (nrc-pipeline.md section 5).
 
 **AW4. W13a competitors (long tail, optional in the session)** (est. ~1-2 h)

@@ -21,7 +21,7 @@ The first pass (batches 1-5) was disturbed. Jobs from the `gi` project take thei
 `/tmp/rt-gpu.lock`, so headless Chromes of both projects ran together at load 1-2. The runner's `loaded` flag looks at load and foreign GPU processes only
 before a run, so those rows still read `valid`. Midway through, this session wrongly assumed that the two projects shared one lock.
 
-Batches 6-9 hold both locks (ours first, then gi's), and a watcher saw no foreign headless Chrome in any step. Repeats that had swung up to 2x now agree to
+Batches 6-12 hold both locks (ours first, then gi's), and a watcher saw no foreign headless Chrome in any step. Repeats that had swung up to 2x now agree to
 about 1-2%. Tables marked † come from the earlier batches: they had a tight spread there and were not repeated.
 
 ## A. Class A
@@ -72,6 +72,8 @@ No regression: within 6% of the wrapper everywhere, and faster than three-mesh-b
 - **640x360:** 11.4 ms with the cache, 14.3 ms without. Both fit 16.7 ms.
 - **Training steps** (cache frame / chain ms): 1: 17.4 / 21.9, 2: 17.9 / 22.4, 4: 18.9 / 23.4, 16: 25.2 / 29.7. Going from 2 steps to 1 while moving saves 0.5 ms.
 - **Warm-up modes** (chain ms at 25 / 50 / 75% of the window; plain is 30.4): gate 40.4 / 40.4 / 40.3, share 39.7 / 38.9 / 36.9, depth 36.3 / 36.0 / 30.8, local 30.7 / 30.6 / 30.4.
+- **Denoisers in this chain** (N11.3; plain / cache chain ms, final relMSE at frame 4): SVGF 30.5 / 22.0, .052 / .036; recurrent 31.5 / 22.9, .055 / .053; OIDN 37.8 / 29.3, .016 / .013.
+  The cache with OIDN costs less than the plain chain with SVGF, at a quarter of its error. OIDN's flicker under motion is a separate question (N11.3).
 - **Headless against windowed Chrome (N6e):** plain 27.1 / 25.8, cache 19.7 / 19.0, chain 24.3 / 23.5. The old 2-4x gap is gone.
 
 ### A4. The cache in the VkNRC configuration (N6) †
@@ -130,6 +132,7 @@ estimate (half the pair difference each) was right to 6%, so A1 does not move. 1
 | Fog in the scene (P5.v10) | Cornell with fog 7.04 ms/spp, the same boundary with empty fog 5.41 |
 | Real-time chain (P5.5), Sponza 960x540 | plain 18.1 ms, + ReSTIR DI 19.2, + GI biased 23.8, + GI unbiased 29.0. Cornell 3.5 / 4.1 / 4.6 / 5.4 |
 | ReSTIR GI, quality † | final relMSE on Cornell at frame 16: DI .00134, GI .00158, GI unbiased .00129. After the chain GI buys nothing visible there |
+| ReSTIR GI spatial samples k = 1 / 2 / 4 (P5.5), chain frame, 3 rounds | biased: Sponza 23.5 / 26.1 / 31.0 ms, Cornell 4.6 / 4.9 / 5.5. Unbiased: Sponza 28.7 / 40.1 / 75.4, Cornell 5.3 / 6.5 / 10.4. Final relMSE at frame 16 moves by 1-5% (Sponza biased .0618 / .0613 / .0612, unbiased .0624 / .0611 / .0595), and k = 4 darkens biased Sponza from -10.5% to -13.3%. **k = 1 stays.** Biased against unbiased at k = 1 on Sponza: equal relMSE, bias -10.5% against -7.0%, FLIP .193 against .178, for 5 ms |
 | Texture filter (#52, P1.4c8) † | cone x1.017, + curvature 1.013, anisotropic taps 1.050, hardware `grad` 1.038 |
 | History confidence (R7, #58) | +0.03 ms (local), +0.06 ms (global) per frame |
 | Emission history (P4.5c, #58) | +0.07 ms per frame on `sponza-lamps-visible` (post 2.17 to 2.25 of a 20.0 ms frame) |
@@ -155,12 +158,14 @@ Matrix gradients save 0.02 ms but force the `blocked` layout, so they lose overa
 ## Checked along the way
 
 - **Possible fog bias: ruled out.** Brick majorant on the 128^3 thick cloud read z 3.7 with 8 seeds. With 48 seeds and control pairs, z is 0.08 and 0.85 and the means agree to 4e-5.
+- **One outlier with both locks held:** unbiased GI on Sponza read 39.9 ms per frame in one run and 28.5-29.4 in five others. No other headless job was running, but a normal Chrome tab was busy at 100% of a core. Repeats are still needed.
 - **Stale reference:** the local `vol-cornell-fog` Mitsuba PFM predates the lamp fix V755 (its sidecar does not), so we read +52% against it. Against pbrt we are at +0.75%.
   Re-render it with `--force` before comparing.
 
 ## Not run
 
 - R2 / R2b cutout policies, P3.2-P3.10 refill and sort settings, the N7a Mac cut, V6.4b, #70 NanoVDB `nodeMax`, tgpt-megakernel at 1024 spp on Sponza, and the class C rows not listed above. None decides a default.
+- P5.5's `historyCap` and `minDistance` sweep: the page has no argument for either. The training-step comparisons of N11.1 on the RTX 3060 (now in the Windows list).
 - Dynamic resolution and the caps while the camera moves (#40): a person has to judge them in a live window.
 - `pt-mk-lod-corr` (R1.v) is not a registered renderer, and compensated sampling needs an environment map, which Sponza does not have.
 
