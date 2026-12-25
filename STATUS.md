@@ -1,6 +1,6 @@
 # Status
 
-_Last updated 2026-11-26._
+_Last updated 2026-12-25 (Mac quiet pass: speed line, P1.5 gate); the rest is from 2026-11-26._
 
 **Phase:** P0 passed its gate on the Mac (the RTX 3060 half waits on Windows). P1 (trace core) met its gate: reflections runs
 on it (P1.5, merged here; the reflections branch waits for reflections' own review). P2 (reference path tracer) passed the
@@ -56,8 +56,8 @@ the real 3060 run (P4.5b). Track N (NRC, hash grid, 3.3x faster 3060 walk) is me
   differences are explained float ties; primary rays must match exactly). It now carries the scene's materials and
   lights on the GPU (the "scene copy"), with power-based light picking. One-bounce shading for the sibling repos
   (`rtShade`) is built and checked. Reflections now runs on it, on a reflections branch (P1.5): same hits, same trace cost
-  within the noise, and hit lighting by `rtShade` matches our path tracer's first bounce. Left for the P1 gate: the quiet
-  timing run, the maintainer's call on reflections' default hit shading, and merging that branch.
+  within the noise, and hit lighting by `rtShade` matches our path tracer's first bounce. The P1 timing gate is met (quiet pass 2026-12-25:
+  no slower than the bvh wrapper, faster than three-mesh-bvh); left is the maintainer's call on reflections' default hit shading.
 - **Our path tracer (P2).** `@pmndrs/pathtracer` renders the test scenes and converges to the references: the furnace
   tests hit their exact values, the single-light scene matches its closed form, and Cornell sits within the references'
   own disagreement. Sponza agrees too (means within 0.13% of both references, error at the reference noise floor). The Tier 1 class A gate (D23) passes on all seven scenes (P2.32).
@@ -77,7 +77,7 @@ the real 3060 run (P4.5b). Track N (NRC, hash grid, 3.3x faster 3060 walk) is me
 
 **Next**
 - P2 Tier 1 wave 2: anisotropy (tangents), textured models, sheen, iridescence; the 50 KB kernel limit with layered materials.
-- Reflections onto the core (P1.5, the P1 gate): built on reflections branch `p1.5-raytracer-core`; waits for the quiet timing run, the hit-shading default (P1.5b) and the merge.
+- Reflections onto the core (P1.5, the P1 gate): built on reflections branch `p1.5-raytracer-core`; merged, timing gate met 2026-12-25; the hit-shading default (P1.5b) is open.
 - Track N (merged into main 2026-11-18): the Mac reruns (Mitsuba twin N11.4, hash vs network with subgroup matrices N7b, N2r-e) and the quiet pass (`docs/internal/design/nrc-mac-handoff.md`).
 - Windows: first pass merged 2026-11-26 (W16, W17, NRC Phase 15); the quiet 3060 runs are issue #34 (W10, W13) plus P4.5b and W15.
 - P5 (breadth): 6 of 7 items built. On main: ReSTIR GI, volumes, spectral + dispersion, MaterialX -> WGSL, Split RC interval tracing for gi (all opt-in, default kernels byte-identical), each on both schedulers (per pixel equal except long dispersive glass paths, P5.s9 open). The subgroup-matrix denoiser merged in Denoiser (pmndrs/denoiser#36). Bindless is built too (opt-in, megakernel): this Mac's Canary has the feature but Metal can't use it in compute and SwiftShader gets divergent lookups wrong, so whether it works (and is faster) is a 3060 question (W17). Left: the 3060 runs.
@@ -88,6 +88,6 @@ the real 3060 run (P4.5b). Track N (NRC, hash grid, 3.3x faster 3060 walk) is me
 - Wide BVH: bvh 0.1.0 is on npm and we depend on it (D33, X4); `bvh4` and `cwbvh8` are a setting in every kernel (X1.i), trace-core clean, provisional M5 Pro: cwbvh8 -16..-26% megakernel time on Sponza / Cornell. Default still binary until the 3060 run picks one.
 - GPU texture mips are the library default (D34): `@pmndrs/raytracer` depends on `@pmndrs/downsampler` (npm, D33); texture loads ~10x faster (24 textures at 2048^2: 1469 -> 150 ms, provisional), images unchanged at the default `textureLod`, `mips: 'cpu'` stays a setting. The bench chain uses the same package for auto-exposure (X5).
 
-**Speed vs the web competitors (M5, provisional P3 gate, 2026-11-18):** with the auto scheduler we are fastest on Sponza (1.64x mutracer, 1.76x tgpt-wavefront, 5.0x tgpt-megakernel to equal error); on Cornell mutracer is about 10% faster to relMSE 1e-2 and we are 1.19x faster to 1e-3. Report: bench/results/P3-GATE.md (the quiet baseline of 2026-11-14 is bench/results/quiet-pass/20261114-1419/REPORT.md). Mrays/s on the 3060L: pending Windows (W13).
+**Speed vs the web competitors (M5 Pro, quiet pass 2026-12-25):** with the auto scheduler we are first on both scenes: Cornell 3.13 ms per sample (mutracer 6.22, tgpt-wavefront 10.3), Sponza 27.7 (60.3, 89.8). To equal noise we lead by 1.6x (Cornell 1e-2), 1.8x (Cornell 1e-3) and about 1.5x (Sponza 1e-2, extrapolated). Report: bench/results/quiet-pass/20261224-2124/REPORT.md.
 
 **Waiting on the maintainer:** the quiet 3060 runs (issue #34: W10 DXC compile time, W13 P3 gate; P4.5b 30 fps; W15 wide-BVH formats, where D3D12 any-hit argues against CWBVH8 as a default), the media defaults filed as "Decide" issues (#13, #14, #15, #26, #30), S5 / S18 (look at the deployed site and card images on a real GPU), X7 (ThreeRT fence note in Denoiser's RULES.md). Nothing blocks building meanwhile.

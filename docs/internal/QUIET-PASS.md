@@ -1,5 +1,8 @@
 # Quiet pass
 
+> **Mac: class A is done (2026-12-24 / 25), with most Mac rows of B and C:** [REPORT](../../bench/results/quiet-pass/20261224-2124/REPORT.md). No default changed. The B / C rows below keep their commands
+> for a rerun; the report's tables hold the numbers and list what was not run.
+
 _Triaged 2026-12-15. The maintainer decided that library defaults go with the best provisional evidence (best-effort timings from the shared
 machine, paired ratios, per-pixel image checks), as D32 already said, and that the quiet pass shrinks to what really needs a clean machine:
 **class A**, gates and published claims. Everything else is optional: **B** rows are defaults already decided on the best evidence (a quiet run would
@@ -26,6 +29,8 @@ the session finished early, and say so in the report. The long CPU-only render (
    If not quiet, tell the maintainer what is running and wait for a go. (Windows: no other headless Chrome, card under ~55 C idle, plugged in, GPU
    apps closed; see the Windows table.)
 3. Do not run anything else meanwhile: no builds, no tests, no subagents, no other GPU work.
+   **Hold both GPU locks.** The `gi` project and its agents lock `$TMPDIR/ddgi-gpu-bench.lock`, not our `/tmp/rt-gpu.lock`, and the runner's `loaded` flag misses the overlap
+   (up to 2x, at load 1-2). Wrap every timed step: `GI_BENCH_LOCK=<gi>/tools/reference/bench-lock.ts bash bench/both-locks.sh "<label>" <command>`.
 4. Run the A items in order, each with the exact command given. `bench/quiet-pass.sh --only baseline` is NOT the baseline step any more
    (it leaves `pt-megakernel` out); item A1 spells the commands out. The trace-timing A/Bs of the old default run (workgroup / ray layout / hit
    record) are reported (P1.6) and no longer part of the pass.
@@ -205,6 +210,7 @@ Rows other TASKS lines point at by name (P1.5, N6, N6.5, P0.27, P3.1, P3.2, R2b,
 
 ## Reported
 
+- 2026-12-24 21:24 to 12-25, Mac (M5 Pro): class A (A1-A5) and most Mac B / C rows, both GPU locks held from batch 6 on: `bench/results/quiet-pass/20261224-2124/REPORT.md`.
 - 2026-11-14 14:19: P1.6 (no call), P0.25 (M5 baseline done), P2.15 (extra pt-megakernel row) and X1 (M5):
   `bench/results/quiet-pass/20261114-1419/REPORT.md`.
 - 2026-11-14 15:43: P1.6 rerun with batch timing (defaults best or tied; compact record slower):
