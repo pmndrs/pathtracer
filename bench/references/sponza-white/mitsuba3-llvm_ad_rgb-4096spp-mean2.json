@@ -1,0 +1,12 @@
+{
+  "scene": "sponza-white",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "spp": 8192,
+  "seedsAveraged": [
+    0,
+    1
+  ],
+  "sppPerSeed": 4096,
+  "noiseOfMean": 0.0009649797921339761,
+  "date": "2026-12-25T14:16:58.864Z"
+}

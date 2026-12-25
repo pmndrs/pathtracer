@@ -87,7 +87,15 @@ Half the error in about half the time once warm. From a cold start it is still b
 
 ### A5. Second Sponza reference seed (P0.27)
 
-Rendering when this was written (CPU only, after the last timed step); the result is added here when it is done.
+Rendered after the timed steps: Mitsuba 18 min, pbrt 37 min at 4096 spp.
+
+| reference | noise of one 4096 spp image (relMSE) | mean of two seeds |
+|---|---|---|
+| Mitsuba | 1.93e-3 | 9.7e-4 |
+| pbrt | 2.08e-3 | 1.0e-3 |
+
+The two noises add up to 4.01e-3 of the 4.09e-3 pbrt-against-Mitsuba difference: **98% of it is noise, and the renderers agree on Sponza to within about 1e-4.** The old
+estimate (half the pair difference each) was right to 6%, so A1 does not move. 1e-2 is measurable on Sponza; 1e-3 would need about 4 seeds (a target must be at least twice the reference noise).
 
 ## B. Defaults decided earlier: do they hold?
 

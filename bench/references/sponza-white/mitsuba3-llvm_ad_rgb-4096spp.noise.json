@@ -1,0 +1,18 @@
+{
+  "scene": "sponza-white",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "spp": 4096,
+  "seeds": [
+    0,
+    1
+  ],
+  "noise": 0.0019299595842679521,
+  "se": 0.0000032015899999612115,
+  "pairRelMse": [
+    0.0038599191685359043
+  ],
+  "noiseOfMean": 0.0009649797921339761,
+  "pixels": 921600,
+  "pairSpread": 1,
+  "estimate": "seeds"
+}

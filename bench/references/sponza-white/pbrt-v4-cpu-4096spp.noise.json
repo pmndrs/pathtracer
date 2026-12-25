@@ -1,0 +1,18 @@
+{
+  "scene": "sponza-white",
+  "renderer": "pbrt-v4-cpu",
+  "spp": 4096,
+  "seeds": [
+    0,
+    1
+  ],
+  "noise": 0.002078385274757243,
+  "se": 0.0000031887769481645506,
+  "pairRelMse": [
+    0.004156770549514486
+  ],
+  "noiseOfMean": 0.0010391926373786214,
+  "pixels": 921600,
+  "pairSpread": 1,
+  "estimate": "seeds"
+}
