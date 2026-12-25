@@ -226,6 +226,8 @@ export async function createAdapter(id: string, options: AdapterOptions = {}): P
       return (await import('./pt-megakernel/index.ts')).createPtMegakernel({ ...VBUFFER_PRESETS[id], ...options.pt }, id);
     case 'pt-mk-lod':
     case 'pt-wf-lod':
+    case 'pt-mk-lod-corr':
+    case 'pt-wf-lod-corr':
       return (await import('./pt-megakernel/index.ts')).createPtMegakernel({ ...LOD_PRESETS[id], ...options.pt }, id);
     case 'pt-mk-nf':
     case 'pt-mk-clamp':
