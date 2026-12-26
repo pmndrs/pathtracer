@@ -1,0 +1,12 @@
+{
+  "scene": "sponza-white",
+  "renderer": "pbrt-v4-cpu",
+  "spp": 8192,
+  "seedsAveraged": [
+    0,
+    1
+  ],
+  "sppPerSeed": 4096,
+  "noiseOfMean": 0.0010391926373786214,
+  "date": "2026-12-25T14:16:58.828Z"
+}

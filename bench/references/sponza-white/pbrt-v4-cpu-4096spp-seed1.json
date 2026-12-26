@@ -1,0 +1,34 @@
+{
+  "scene": "sponza-white",
+  "renderer": "pbrt-v4-cpu",
+  "version": "pbrt-v4 b0bdf461ba5dd6504b70ebf0932acc0fe7aa744f (+bench no-RR patch)",
+  "spp": 4096,
+  "seed": 1,
+  "seconds": 2206.07,
+  "command": ".cache/native/pbrt-v4/build/pbrt --quiet --seed 1 --outfile bench/references/sponza-white/pbrt-v4-cpu-4096spp-seed1.pfm .cache/native/work-WHTV0t/scene.pbrt",
+  "settings": {
+    "maxDepth": 8,
+    "rrStartDepth": 4,
+    "film": {
+      "width": 1280,
+      "height": 720,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "rr": true,
+    "sampler": "zsobol",
+    "filter": "box 0.5",
+    "sensor": "cie1931 iso100 (passthrough)",
+    "spectral": true
+  },
+  "approximations": [
+    "pbrt: directional light angularRadius is ignored (pbrt distant lights are delta lights); `L` is used as irradiance."
+  ],
+  "host": {
+    "hostname": "Mac.lan",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-25T14:16:56.754Z"
+}

@@ -1,0 +1,36 @@
+{
+  "scene": "sponza-white",
+  "renderer": "mitsuba3-llvm_ad_rgb",
+  "version": "mitsuba 3.9.1",
+  "spp": 4096,
+  "seed": 1,
+  "seconds": 1098.7,
+  "command": ".cache/native/mitsuba-venv/bin/python bench/references/mitsuba_render.py .cache/native/work-qrAYbo/scene.xml bench/references/sponza-white/mitsuba3-llvm_ad_rgb-4096spp-seed1.pfm llvm_ad_rgb 4096 1",
+  "settings": {
+    "maxDepth": 8,
+    "rrStartDepth": 4,
+    "film": {
+      "width": 1280,
+      "height": 720,
+      "filter": "box"
+    },
+    "integrator": "path",
+    "variant": "llvm_ad_rgb",
+    "rr": true,
+    "max_depth": 9,
+    "sampler": "multijitter",
+    "filter": "box 0.5",
+    "renderSeconds": 1097.2730779647827,
+    "spectral": false
+  },
+  "approximations": [
+    "mitsuba: directional light angularRadius is ignored (delta direction)."
+  ],
+  "host": {
+    "hostname": "Mac.lan",
+    "platform": "darwin 25.6.0",
+    "cpus": 18,
+    "cpuModel": "Apple M5 Pro"
+  },
+  "date": "2026-12-25T13:40:08.700Z"
+}
