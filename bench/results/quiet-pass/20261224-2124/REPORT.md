@@ -16,6 +16,7 @@ changed.** Ratios are medians of interleaved pairs unless noted; below 1 means f
 - **One default looks wrong: roulette in `preview` (D46)** costs 0-46% more time to equal noise at that mode's own depth, on six scenes.
 - **The other settings can stay** (wavefront scheduling, exact cutouts, moving-camera caps, probes in reflections). For ReSTIR, 16 candidates and a history cap of 8 look slightly better than today's 8 and 20.
 - **Fog in the real-time chain:** the new accumulator removes most of the bias and is cheaper, but leaves visible blotches, so it is not ready to be the default.
+- **The denoiser's new firefly limit of 64 holds on the Mac** (D11), and Mac and Windows agree on the fog bias to 0.05 points.
 - **Timing on this Mac needs two locks.** Another project's GPU jobs overlapped our first runs without the runner noticing and moved results by up to 2x.
 
 ## How far to trust these numbers
@@ -24,7 +25,7 @@ The first pass (batches 1-5) was disturbed. Jobs from the `gi` project take thei
 `/tmp/rt-gpu.lock`, so headless Chromes of both projects ran together at load 1-2. The runner's `loaded` flag looks at load and foreign GPU processes only
 before a run, so those rows still read `valid`. Midway through, this session wrongly assumed that the two projects shared one lock.
 
-Batches 6-18 hold both locks (ours first, then gi's), and a watcher saw no foreign headless Chrome in any step. Repeats that had swung up to 2x now agree to
+Batches 6-21 hold both locks (ours first, then gi's), and a watcher saw no foreign headless Chrome in any step. Repeats that had swung up to 2x now agree to
 about 1-2%. Tables marked † come from the earlier batches: they had a tight spread there and were not repeated.
 
 ## A. Class A
@@ -158,7 +159,7 @@ Medians of 5 ABBA pairs, 32 records per workgroup unless noted.
 On Apple: `blocked` with one subgroup for f16 inference (12% faster), `row` for training. `blocked` nearly doubles a training step, the opposite of NVIDIA.
 Matrix gradients save 0.02 ms but force the `blocked` layout, so they lose overall. The bit mask gains nothing.
 
-## D. The remaining Mac rows (batches 13-18)
+## D. The remaining Mac rows (batches 13-21)
 
 Both locks held, no foreign headless Chrome in any step, spread mostly under 1% (Cornell in the scheduler table: up to 13%). None of these decides a default by itself.
 
@@ -222,8 +223,19 @@ Final image at frame 16 after denoising and upscaling, mean of 4 hashed seeds; t
 | lights-mix-lamps | **.0092** / .0107 / .0128 | **.0151** / .0152 / .0168 | .0025 / .0025 / .0026 | .0054 / .0054 / .0058 |
 | sponza-lamps | .1591 / .1598 / .1610 | .2031 / .2037 / .2043 | .0964 / .0790 / **.0737** | **.198** / .264 / .318 |
 
-**A cap of 8 is better than the default 20** on every scene by FLIP, and by a quarter in relMSE on Sponza in motion. The one exception is Sponza's relMSE with a still camera (.096 against .079).
-Flicker does not depend on the cap. 16 candidates and a cap of 8 were not run together.
+**A cap of 8 is better than the default 20** on every scene by FLIP. Flicker does not depend on the cap. Sponza's relMSE is too noisy to rank the caps: the quarter less error in motion above did
+not repeat with four other seeds (.162 against .163, next table), and the still-camera loss is within the seed spread there.
+
+**Both changes together** (mean of 4 hashed seeds, same cameras; candidates / cap):
+
+| scene | still FLIP, 8/20 (now) / 8/8 / **16/8** | moving FLIP | still relMSE | moving relMSE |
+|---|---|---|---|---|
+| many-lights-64 | .0415 / .0385 / **.0381** | .0522 / .0506 / **.0494** | .0028 / .0026 / .0026 | .0045 / .0044 / .0042 |
+| many-lights-256 | .0343 / .0323 / **.0317** | .0440 / .0423 / **.0414** | .0178 / .0173 / .0171 | .0246 / .0243 / .0242 |
+| lights-mix-lamps | .0113 / .0094 / **.0094** | .0165 / .0151 / **.0149** | .0025 / .0026 / .0025 | .0055 / .0054 / .0056 |
+| sponza-lamps | .1582 / .1575 / **.1571** | .2040 / .2035 / **.2030** | .0971 / .1049 / .0961 | .1633 / .1621 / .1576 |
+
+16 candidates with a cap of 8 has a lower FLIP than today's 8 / 20 for every scene and every seed; the means are 1-17% lower still and 0.5-10% moving. relMSE is equal or slightly lower on average. Most of the gain comes from the cap.
 
 ### D4. Other opt-in features
 
@@ -321,6 +333,41 @@ The matrix kernels do not pay at this small batch; the kernel table above uses a
 
 Seconds from start to the denoised image (32 samples, warm runs): 960x540 2.0 (Khronos Sponza) and 2.35 (Intel Sponza); 1280x720 3.4-3.6 and 3.8-4.1. The provisional 4.4-5 and 17-25 s came from a loaded machine and 64 samples.
 
+### D11. Firefly clamp of the denoiser: the Mac repeat of V7.10, V7.12 and V7.13 (#27)
+
+Windows suggested raising SVGF's `fireflyClamp` from 16 to 64, and Denoiser 2.3.0 ships that default. The Mac agrees. Finished image at frame 64, still camera,
+480x270 -> 960x540, median of 4 hashed seeds (bias / FLIP):
+
+| scene | 16 | 32 | **64 (default)** | off |
+|---|---|---|---|---|
+| sponza-lamps | -8.4% / .228 | -6.2% / .201 | **-5.6% / .193** | -5.6% / .189 |
+| sponza-white | -5.6% / .111 | -5.5% / .110 | **-5.6% / .111** | -5.8% / .111 |
+| sponza-lamps-visible, outside the lamps | -3.4% / .139 | -2.8% / .135 | **-2.6% / .134** | -2.4% / .134 |
+| cornell | never fires | | | |
+| Classroom | -14.3% / .169 | -14.1% / .168 | **-14.0% / .168** | -13.8% / .167 |
+
+FLIP is over the whole image in every row.
+
+- **64 is a good default.** On sponza-lamps it removes a third of the darkening at equal relMSE (.249 / .248) for 3% more flicker while the camera moves. Elsewhere it changes almost nothing.
+- **With the neural cache the picture is the same:** sponza-lamps -9.0% (16) to -6.0% (64), FLIP .185 to .164, relMSE .141 / .143, still flicker +13%. Classroom moves by half a point.
+- **No flashes appear:** single-frame spikes stay at 0.005-0.006% on sponza-lamps and 0.015% with visible lamps, at 16 and at 64.
+- **Off is not worse than 64 here.** On Windows it was darker at the final stage. The Mac run has newer packages (Denoiser 2.3.0, upscaler 0.6.2), so the platforms are not the only difference.
+- **The finished image is darker than the denoised one** whatever the clamp: Classroom -4.0% after the denoiser and -14.0% at the end, sponza-white -0.2% and -5.6%. Filed as #213.
+  Fed the noise-free reference, the upscaler does not darken (+1.4% Classroom, +0.8% sponza-white, +0.2% sponza-lamps), so the loss comes with the noise that is left after the denoiser.
+
+**Fog bias (V7.10): the two platforms agree.** Light lost by the denoiser on the multiple-scattering plane, 16 hashed seeds, frames 1 / 4 / 16 / 64:
+
+| scene, clamp | Mac | Windows |
+|---|---|---|
+| fog, off | -1.65 / -5.77 / -1.43 / -1.22% | -1.66 / -5.77 / -1.43 / -1.22% |
+| fog, 16, without the second look | -5.95 / -9.03 / -4.42 / -3.62% | -5.95 / -9.03 / -4.42 / -3.62% |
+| fog, 16, with it (Denoiser 2.3.0) | -3.44 / -7.16 / -3.27 / -3.11% | not run |
+| lamp in fog, off | -2.0 / -31.3 / -12.3 / -12.7% | -2 / -31 / -12.3 / -12.8% |
+| lamp in fog, 16, without the second look | -46.9 / -55.8 / -37.3 / -29.1% | -46.9 / -55.8 / -37.3 / -29.1% |
+
+The earlier gap between the machines was the Denoiser version, as V7.10 said. The wide second look (`fireflyClampWide` 8, on by default since) recovers part of the loss; the chain
+turns the clamp off for fog anyway, which is still the least biased choice.
+
 ## Checked along the way
 
 - **Possible fog bias: ruled out.** Brick majorant on the 128^3 thick cloud read z 3.7 with 8 seeds. With 48 seeds and control pairs, z is 0.08 and 0.85 and the means agree to 4e-5.
@@ -340,7 +387,7 @@ Seconds from start to the denoised image (32 samples, warm runs): 960x540 2.0 (K
 1. **CWBVH8 as the default on Apple?** Suggestion: yes, chosen per platform, once it has been checked on Bistro-sized scenes. For: 10-24% faster per sample here, 21% on shadow rays.
    Against: two formats to support, and on the 3060 it is only level with binary. The setting exists.
 2. **Roulette in `preview` (D46).** Suggestion: turn it off. For: it loses 0-46% of time to equal noise on six scenes at preview's depth (D9). Against: single frames get 3-27% cheaper, if frame rate matters more than noise.
-3. **ReSTIR in the real-time chain (P4.2d, P4.2g).** Suggestion: `historyCap` 8 instead of 20 and 16 candidates instead of 8; keep 2 spatial samples and unbiased; switch ReSTIR on for scenes with many lights. For: each change gives the lowest FLIP on all four scenes; the cap is free, the candidates cost at most 0.15 ms. Against: the gains are small, and the two were not run together.
+3. **ReSTIR in the real-time chain (P4.2d, P4.2g).** Suggestion: `historyCap` 8 instead of 20 and 16 candidates instead of 8; keep 2 spatial samples and unbiased; switch ReSTIR on for scenes with many lights. For: each change gives the lowest FLIP on all four scenes; the cap is free, the candidates cost at most 0.15 ms. Run together they beat today's 8 / 20 for every scene and seed (D3). Against: the gains are small (0.5% on Sponza, up to 17% elsewhere). Tracked in #214.
 4. **Packed scene copy.** Suggestion: keep `packed`. For: one storage buffer less, which Apple's limit of 10 needs for hooks and GI. Against: 1-5% on the megakernel, which `split` gives back.
 5. **Hit shading in reflections (P1.5b).** Suggestion: keep probes. For: `rtShade` flickers 1.0-2.2x as much. Against: `rtShade` is the more accurate one.
 6. **`compensated` environment sampling, and luminance sampling of textured emitters.** Suggestion: run both on more scenes. 28% and 68% less time to equal noise, but on one scene each.
@@ -349,11 +396,13 @@ Seconds from start to the denoised image (32 samples, warm runs): 960x540 2.0 (K
 ## Next steps
 
 1. Make the runner take both locks, or refuse a timed run while a foreign headless Chrome is alive, checked during the run and not only before it.
-2. Remove the blotches of `rest-temporal` in fog (#27), then look again side by side.
+2. Remove the blotches of `rest-temporal` in fog (#212), then look again side by side.
 3. Re-render the Mitsuba fog references that predate V755.
 4. Try `coverage` in place of `transmit` in the presets on the megakernel: same image, 9-12% faster on the foliage scenes (D2).
 5. Put `emisT=off,on` and an `spp` list into the page's `timing` scenario, which silently used only the first.
-6. Windows: the 3060 rows of QUIET-PASS (P4.5b and the training steps).
+6. Find where the real-time chain loses light after the denoiser (#213).
+7. Windows: the 3060 rows of QUIET-PASS (P4.5b, #211, and the training steps).
+8. Development that was tracked in #58: ReSTIR GI (#209); partial light changes, moving objects and lamp edges (#210).
 
 ## Files
 
